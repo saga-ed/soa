@@ -85,6 +85,16 @@ app facts.
    per-queue `MessagesReady` without any app change. This needs a separate
    iac PR, outside this decision's implementation.
 
+### Exception: per-queue consumer failures (2026-11-30)
+
+`@saga-ed/soa-event-stats` 0.2.0 (`withConsumerFailureMetrics`) publishes
+`SagaSoa/EventConsumer` with dimensions `[Environment, Queue]`, plus `Reason` on
+`MessagesFailed`. `Reason` is a fixed six-value enum from the consumer's `observe`
+hook, so a queue has at most 7 series per environment. It writes to stdout per
+failure rather than reading the registry, because a registry holds at most one
+consumer and its failure label is not that enum. `event_type` and `event_version`
+stay root properties. Emitted only by mainline dev and prod tasks.
+
 ### Interval and DB load
 
 The gauges run a `count(*)` on each collect. Today nothing collects, so turning

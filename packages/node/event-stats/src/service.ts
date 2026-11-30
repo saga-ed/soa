@@ -6,6 +6,7 @@ import type { OutboxRelayOpts } from '@saga-ed/soa-event-outbox';
 import { EventStats } from './accumulator.js';
 import { EventStatsReporter, type ReportTransport } from './reporter.js';
 import { RabbitMqReportTransport } from './rabbitmq-transport.js';
+import { withConsumerFailureMetrics } from './consumer-failure-metrics.js';
 
 /** Owns a short-lived reporting connection per flush; never borrows business resources. */
 export class IsolatedRabbitMqReportTransport implements ReportTransport {
@@ -93,7 +94,8 @@ export function createServiceEventStats(options: ServiceStatsOptions) {
         onError: options.onError,
       })
     : undefined;
-  function consumer<T extends EventConsumerOpts>(config: T): T {
+  function consumer<T extends EventConsumerOpts>(input: T): T {
+    const config = withConsumerFailureMetrics(input, { env });
     if (!stats) return config;
     // Register exact handler identities, not wildcard strings, for explicit idle zeros.
     for (const binding of config.bindings)

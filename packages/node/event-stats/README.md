@@ -86,7 +86,7 @@ Release the observer-bearing event-consumer 0.2.0 and event-outbox 0.3.0 package
 returns `consumer(options)`, `outbox(options)`, `start()` and async `stop()`.
 Wrap existing constructor options, start after business resources are initialized,
 and stop after consumers/relays stop. Existing observers and metrics remain active.
-When disabled, options pass through and no reporting resources are allocated.
+When disabled, no reporting resources are allocated; only the consumer failure metrics below remain.
 
 Enable with `EVENT_STATS_ENABLED=true`. Enabled services require
 `EVENT_STATS_ENVIRONMENT`, `EVENT_STATS_DEPLOYMENT`, `EVENT_STATS_REVISION`,
@@ -102,3 +102,35 @@ Service schema parsers expose `parse(data: unknown)` structurally so existing
 Zod 3 handlers can coexist with Zod 4 packages without changing the wire envelope.
 Connection managers expose only the `ensureConnected` and `newChannel` methods
 required by these adapters; unrelated class-private fields do not constrain adopters.
+
+## Consumer failure metrics (CloudWatch)
+
+`withConsumerFailureMetrics(config)` returns `EventConsumer` options whose `observe` hook also
+writes CloudWatch EMF lines to stdout. `createServiceEventStats().consumer()` applies it, whether
+or not `EVENT_STATS_ENABLED` is set; do not apply both to one consumer. Other services wrap directly:
+
+```ts
+new EventConsumer(withConsumerFailureMetrics({ queue, consumerName, observe, /* … */ }));
+```
+
+| Metric (`SagaSoa/EventConsumer`, Count, use `Sum`) | Dimensions | Meaning |
+| --- | --- | --- |
+| `MessagesRejected` | `Environment`, `Queue` | `nackIssued` with `requeue=false`: dead-lettered, or dropped without a DLQ. |
+| `MessagesFailed` | `Environment`, `Queue`, `Reason` | Processing failure; `Reason` is envelope, unsupported, schema, database, handler or commit. |
+
+Both are written as zero once when the config is wrapped, so a restart produces a datapoint and a
+quiet consumer does not. Treat missing data as not breaching; liveness comes from the
+zero-consumer alarms. `consumerName`, `eventType` and `eventVersion` are log properties, not dimensions.
+
+Both count attempts, not distinct messages: without a DLQ a failing message is requeued and counted
+on every redelivery. `observability.event_stats.*` events are never counted, even when a consumer
+bound to `#` dead-letters them. `dispatchEnvelope` failures count as `MessagesFailed`.
+
+Metrics are emitted only when all hold, otherwise `config` is returned unchanged:
+
+- `EXEC_ENV` is `dev` or `prod` (the `Environment` dimension).
+- `OTEL_RESOURCE_ATTRIBUTES` has `deployment.identifier` of `main`, `blue` or `green`.
+- `EVENT_PREVIEW_TAG` is empty and `LANE` is unset or `none`.
+- `EVENT_CONSUMER_METRICS_ENABLED` is not `false`.
+
+stdout must reach CloudWatch Logs (awslogs driver) as unmodified lines.

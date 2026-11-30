@@ -1,6 +1,6 @@
 import type { ConsumerObservation, EventConsumerOpts } from '@saga-ed/soa-event-consumer';
 
-export const CONSUMER_METRIC_NAMESPACE = 'Saga/EventConsumer';
+export const CONSUMER_METRIC_NAMESPACE = 'SagaSoa/EventConsumer';
 
 export const CONSUMER_FAILURE_REASONS = [
   'envelope',
@@ -23,6 +23,15 @@ export interface ConsumerFailureMetricsOptions {
 const MAINLINE_IDENTIFIERS = new Set(['main', 'blue', 'green']);
 const ENVIRONMENTS = new Set(['dev', 'prod']);
 
+function deploymentIdentifier(env: NodeJS.ProcessEnv): string | undefined {
+  for (const pair of env.OTEL_RESOURCE_ATTRIBUTES?.split(',') ?? []) {
+    const eq = pair.indexOf('=');
+    if (eq !== -1 && pair.slice(0, eq).trim() === 'deployment.identifier')
+      return pair.slice(eq + 1).trim();
+  }
+  return undefined;
+}
+
 /** The `Environment` dimension, or undefined when this process must not mint metrics. */
 export function consumerMetricEnvironment(
   env: NodeJS.ProcessEnv = process.env
@@ -33,10 +42,8 @@ export function consumerMetricEnvironment(
   if (env.EVENT_PREVIEW_TAG?.trim()) return undefined;
   const lane = env.LANE?.trim();
   if (lane && lane !== 'none') return undefined;
-  const identifier = /(?:^|,)\s*deployment\.identifier=([^,]*)/.exec(
-    env.OTEL_RESOURCE_ATTRIBUTES ?? ''
-  )?.[1];
-  return identifier && MAINLINE_IDENTIFIERS.has(identifier.trim()) ? environment : undefined;
+  const identifier = deploymentIdentifier(env);
+  return identifier && MAINLINE_IDENTIFIERS.has(identifier) ? environment : undefined;
 }
 
 /**

@@ -113,7 +113,7 @@ or not `EVENT_STATS_ENABLED` is set; do not apply both to one consumer. Other se
 new EventConsumer(withConsumerFailureMetrics({ queue, consumerName, observe, /* … */ }));
 ```
 
-| Metric (`Saga/EventConsumer`, Count, use `Sum`) | Dimensions | Meaning |
+| Metric (`SagaSoa/EventConsumer`, Count, use `Sum`) | Dimensions | Meaning |
 | --- | --- | --- |
 | `MessagesRejected` | `Environment`, `Queue` | `nackIssued` with `requeue=false`: dead-lettered, or dropped without a DLQ. |
 | `MessagesFailed` | `Environment`, `Queue`, `Reason` | Processing failure; `Reason` is envelope, unsupported, schema, database, handler or commit. |
@@ -121,6 +121,10 @@ new EventConsumer(withConsumerFailureMetrics({ queue, consumerName, observe, /* 
 Both are written as zero once when the config is wrapped, so a restart produces a datapoint and a
 quiet consumer does not. Treat missing data as not breaching; liveness comes from the
 zero-consumer alarms. `consumerName`, `eventType` and `eventVersion` are log properties, not dimensions.
+
+Both count attempts, not distinct messages: without a DLQ a failing message is requeued and counted
+on every redelivery. `observability.event_stats.*` events are never counted, even when a consumer
+bound to `#` dead-letters them. `dispatchEnvelope` failures count as `MessagesFailed`.
 
 Metrics are emitted only when all hold, otherwise `config` is returned unchanged:
 

@@ -62,6 +62,14 @@ describe('consumerMetricEnvironment', () => {
       consumerMetricEnvironment({ ...PROD, OTEL_RESOURCE_ATTRIBUTES: attrs(identifier) })
     ).toBe('prod');
   });
+  it('trims resource attribute keys and values', () => {
+    expect(
+      consumerMetricEnvironment({
+        ...PROD,
+        OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=prod, deployment.identifier = blue ',
+      })
+    ).toBe('prod');
+  });
   it('emits for dev mainline', () => {
     expect(consumerMetricEnvironment({ ...PROD, EXEC_ENV: 'dev' })).toBe('dev');
   });

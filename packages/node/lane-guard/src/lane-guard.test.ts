@@ -615,6 +615,10 @@ describe('prod-named S3 buckets', () => {
         ['UPLOAD_BUCKETS', '["example-assets-prod"]'],
         ['DATA_URI', 's3://example-store-prod/key'],
         ['SPARK_PATH', 's3a://example-lake-prod'],
+        ['SPARK_PATH', 's3a://key:secret@example-lake-prod/path'],
+        ['EXPORT_BUCKET', 'example-data-prod/exports'],
+        ['EXPORT_BUCKET', 'Example-Data-PROD'],
+        ['BUCKET_MAP', '{"main":"example-data-prod"}'],
         ['POLICY_RESOURCE', 'arn:aws:s3:::example-assets-prod/*'],
         ['CDN_URL', 'https://example-assets-prod.s3.us-west-2.amazonaws.com/a.png'],
         ['CDN_URL', 'https://s3.us-west-2.amazonaws.com/example-assets-prod/a.png'],
@@ -628,6 +632,9 @@ describe('prod-named S3 buckets', () => {
         ['SESSION_BUCKET', '/shared/infra/prod/bucket-name'],
         ['DATA_URI', 's3://example-drop-dev/prod/file'],
         ['SERVICE_NAME', 'example-assets-prod'],
+        ['UPLOAD_BUCKET_ENV', 'prod'],
+        ['LAKE_BUCKET_PREFIX', 'exports-prod'],
+        ['BUCKET_MAP', '{"prod":"example-data-dev"}'],
     ])('allows %s=%s', (name, value) => {
         expect(hit({ [name]: value })).toHaveLength(0);
     });

@@ -39,9 +39,15 @@ assertLaneSafe(process.env, { accountId });
 | `prod-secret-path` | env value referencing a `/prod/` or `/shared/infra/prod/` SSM path while the account is not a verified allowed account. Allowed in the dev account; the guard cannot verify the value points at lane resources. |
 | `prod-host` | `amqp(s)://`, `redis(s)://`, `mongodb(+srv)://`, `postgres(ql)://` URL (any host in the list), or `PGHOST`/`*_HOST` var for postgres/redis/mongo/rabbit, matching `prodHostPatterns` (default: a `prod`/`production` label segment) |
 | `prod-public-host` | any host equal to or under a prod public apex (default `saga.org`, `sagaops.org`) in a URL of any scheme in any env value, or in a bare-host value of a var named `*HOST`, `*HOSTNAME`, `*DOMAIN` or `*ENDPOINT`. See [Prod public hosts](#prod-public-hosts-030). |
+| `prod-bucket` | S3 bucket matching `prodBucketPatterns` (default: a `prod`/`production` name segment), from `s3://`/`s3a://`/`s3n://` URLs, `arn:aws*:s3:::` ARNs and S3 HTTPS URLs in any value, or bare names (optionally followed by `/path`) in a var whose name contains `BUCKET` and does not end in `_ENV`, `_STAGE`, `_PREFIX`, `_REGION`, `_PATH`, `_PARAM` or `_PARAM_NAME`. Applies in every account. |
 | `amqp-vhost` | `LANE=twin` only: any `amqp(s)://` URL in env whose percent-decoded vhost is empty, `/`, undecodable, or lacks the lane name (`twin`) as a delimited token (case-insensitive; `/twin`, `/authz-twin` pass; `/dev`, `/twinkle` fail). No path = default vhost `/` = fail. Override only via `opts.amqpVhostPattern` (never env); `/` and empty always fail. No AMQP URL = pass. |
 | `ses` | `MAIL_PROVIDER=ses` or any non-empty `MAIL_SES_*` (no sandbox signal is defined yet) |
 | `partner-egress` | non-empty `CLEVER_*`, `*PARTNER*WEBHOOK*`, or `*WEBHOOK*URL*` |
+
+### 0.4.0
+
+- New check `prod-bucket`; configs that passed 0.3.x can now be rejected (e.g. `SESSION_BUCKET=example-data-prod`). TypeScript consumers with an exhaustive `switch` on `LaneViolation['check']` need a new case.
+- Not covered: prod buckets without a `prod` name segment, bare names in vars not named `*BUCKET*`, and S3 access-point ARNs.
 
 ### 0.3.0
 

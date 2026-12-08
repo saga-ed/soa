@@ -603,3 +603,51 @@ describe('amqp vhost (twin)', () => {
         expect(msg).not.toContain('mq.dev.internal');
     });
 });
+
+describe('prod-named S3 buckets', () => {
+    const hit = (env: Record<string, string>, opts?: object) =>
+        checks({ ...clean, ...env }, opts).filter((c) => c === 'prod-bucket');
+
+    it.each([
+        ['SESSION_BUCKET', 'example-data-prod'],
+        ['S3_BUCKET_NAME', 'example-prod-mail'],
+        ['UPLOAD_BUCKETS', 'example-assets-dev,example-assets-prod'],
+        ['UPLOAD_BUCKETS', '["example-assets-prod"]'],
+        ['DATA_URI', 's3://example-store-prod/key'],
+        ['SPARK_PATH', 's3a://example-lake-prod'],
+        ['SPARK_PATH', 's3a://key:secret@example-lake-prod/path'],
+        ['EXPORT_BUCKET', 'example-data-prod/exports'],
+        ['EXPORT_BUCKET', 'Example-Data-PROD'],
+        ['BUCKET_MAP', '{"main":"example-data-prod"}'],
+        ['POLICY_RESOURCE', 'arn:aws:s3:::example-assets-prod/*'],
+        ['CDN_URL', 'https://example-assets-prod.s3.us-west-2.amazonaws.com/a.png'],
+        ['CDN_URL', 'https://s3.us-west-2.amazonaws.com/example-assets-prod/a.png'],
+    ])('rejects %s=%s', (name, value) => {
+        expect(hit({ [name]: value })).toHaveLength(1);
+    });
+
+    it.each([
+        ['SESSION_BUCKET', 'example-data-dev'],
+        ['SESSION_BUCKET', 'products-prodvet'],
+        ['SESSION_BUCKET', '/shared/infra/prod/bucket-name'],
+        ['DATA_URI', 's3://example-drop-dev/prod/file'],
+        ['SERVICE_NAME', 'example-assets-prod'],
+        ['UPLOAD_BUCKET_ENV', 'prod'],
+        ['LAKE_BUCKET_PREFIX', 'exports-prod'],
+        ['BUCKET_MAP', '{"prod":"example-data-dev"}'],
+    ])('allows %s=%s', (name, value) => {
+        expect(hit({ [name]: value })).toHaveLength(0);
+    });
+
+    it('is a no-op without a lane', () => {
+        expect(checkLaneSafety({ SESSION_BUCKET: 'example-data-prod' })).toEqual([]);
+    });
+
+    it('rejects on mirror too', () => {
+        expect(hit({ LANE: 'mirror', SESSION_BUCKET: 'example-assets-prod' })).toHaveLength(1);
+    });
+
+    it('honours prodBucketPatterns', () => {
+        expect(hit({ SESSION_BUCKET: 'example-assets-prod' }, { accountId: DEV, prodBucketPatterns: [/never/] })).toHaveLength(0);
+    });
+});

@@ -9,6 +9,7 @@ export interface LaneViolation {
         | 'prod-secret-path'
         | 'prod-host'
         | 'prod-public-host'
+        | 'prod-bucket'
         | 'ses'
         | 'partner-egress'
         | 'aws-account'
@@ -19,6 +20,8 @@ export interface LaneViolation {
 export interface LaneGuardOptions {
     /** Host patterns treated as prod. Replaces the default. */
     prodHostPatterns?: RegExp[];
+    /** S3 bucket-name patterns treated as prod. Replaces the default (`DEFAULT_PROD_HOST_PATTERNS`). */
+    prodBucketPatterns?: RegExp[];
     /** Caller-resolved account id (ECS task metadata or STS). Omitted on a lane = fail closed. */
     accountId?: string;
     /** Accounts a lane may run in. Default: dev only. */
@@ -65,6 +68,17 @@ const BARE_HOST_VAR_RE = /(HOST|HOSTNAME|DOMAIN|ENDPOINT)$/i;
 const PARTNER_VAR_RES = [/^CLEVER_/i, /PARTNER.*WEBHOOK|WEBHOOK.*URL/i];
 
 const AMQP_URL_RE = /\bamqps?:\/\/[^\s]*/gi;
+
+const BUCKET_REF_RES = [
+    /\bs3[an]?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]+)(?![a-z0-9._-])/gi,
+    /\barn:aws[a-z-]*:s3:::([a-z0-9.-]+)/gi,
+    // virtual-hosted and path-style S3 URLs
+    /\/\/(?:[^\s/@]*@)?([a-z0-9.-]+)\.s3(?:[.-][a-z0-9]+)*\.amazonaws\.com/gi,
+    /\/\/s3(?:[.-][a-z0-9]+)*\.amazonaws\.com(?::\d+)?\/([a-z0-9.-]+)/gi,
+];
+const BUCKET_VAR_RE = /BUCKET/i;
+const NON_NAME_BUCKET_VAR_RE = /_(ENV|STAGE|PREFIX|REGION|PATH|PARAM|PARAM_NAME)$/i;
+const BUCKET_NAME_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
 const isSet = (v: string | undefined): v is string => v !== undefined && v.trim() !== '';
 
@@ -116,6 +130,16 @@ function egressHosts(name: string, value: string): string[] {
 
 const normalizeDomains = (list: string[]): string[] => list.map((d) => d.trim().replace(/^\.+|\.+$/g, '').toLowerCase()).filter(Boolean);
 const underDomain = (host: string, domain: string): boolean => host === domain || host.endsWith(`.${domain}`);
+
+/** Bucket names referenced by S3 URLs/ARNs in the value, plus bare names when the var name marks it as a bucket. */
+function bucketNames(name: string, value: string): string[] {
+    const names = BUCKET_REF_RES.flatMap((re) => [...value.matchAll(re)].map((m) => m[1] ?? ''));
+    if (BUCKET_VAR_RE.test(name) && !NON_NAME_BUCKET_VAR_RE.test(name)) {
+        const tokens = value.replace(/"[^"]*"\s*:/g, ' ').split(/[\s,;"'[\]{}]+/);
+        names.push(...tokens.map((t) => (t.split('/')[0] ?? '').toLowerCase()).filter((t) => BUCKET_NAME_RE.test(t)));
+    }
+    return names.map((n) => n.toLowerCase()).filter(Boolean);
+}
 
 /** AMQP vhost per the amqp-uri spec: no path = default "/", otherwise the percent-decoded path after the first "/". undefined = undecodable. */
 function amqpVhost(url: string): string | undefined {
@@ -204,6 +228,8 @@ export function checkLaneSafety(env: Env, opts: LaneGuardOptions = {}): LaneViol
     const patterns = opts.prodHostPatterns ?? DEFAULT_PROD_HOST_PATTERNS;
     const isProdHost = (host: string): boolean => testAny(patterns, host);
 
+    const bucketPatterns = opts.prodBucketPatterns ?? DEFAULT_PROD_HOST_PATTERNS;
+
     const apexes = normalizeDomains(opts.prodPublicApexes ?? DEFAULT_PROD_PUBLIC_APEXES);
     const allowedSuffixes = normalizeDomains(opts.allowedHostSuffixes ?? DEFAULT_ALLOWED_HOST_SUFFIXES);
     const nonEgress = opts.nonEgressVarPatterns ?? DEFAULT_NON_EGRESS_VAR_PATTERNS;
@@ -246,6 +272,12 @@ export function checkLaneSafety(env: Env, opts: LaneGuardOptions = {}): LaneViol
                 if (isProdPublicHost(host)) {
                     v.push({ check: 'prod-public-host', message: `${name} references prod public host "${host}"` });
                 }
+            }
+        }
+
+        for (const bucket of new Set(bucketNames(name, value))) {
+            if (testAny(bucketPatterns, bucket)) {
+                v.push({ check: 'prod-bucket', message: `${name} references prod-named S3 bucket "${bucket}"` });
             }
         }
 

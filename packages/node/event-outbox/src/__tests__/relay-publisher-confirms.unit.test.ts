@@ -173,6 +173,25 @@ describe('OutboxRelay publisher confirms', () => {
         expect(ch.close).toHaveBeenCalled();
     });
 
+    it('records a failure metric for every unconfirmed row when the batch is abandoned', async () => {
+        const first = makeConfirmChannel();
+        const onPublished = vi.fn();
+        const onPublishFailed = vi.fn();
+        const { relay } = makeRelay([first.ch], 3, {
+            metrics: { onPublished, onPublishFailed },
+        });
+
+        const failed = drain(relay);
+        await flush();
+        first.pending[0]!(null);
+        first.ch.emit('close');
+        await expect(failed).rejects.toThrow(/channel closed/);
+        await flush();
+
+        expect(onPublished).toHaveBeenCalledTimes(1);
+        expect(onPublishFailed).toHaveBeenCalledTimes(2);
+    });
+
     it('fails with a clear error when the connection manager has no newConfirmChannel', async () => {
         const { relay } = makeRelay([]);
         (relay as unknown as { opts: { connectionManager: unknown } }).opts.connectionManager = {

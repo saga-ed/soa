@@ -525,14 +525,22 @@ export class OutboxRelay {
                     return;
                 }
 
-                const confirms: Promise<void>[] = [];
-                for (const row of result.rows) {
-                    confirms.push((await this.publishRow(channel, row)).confirmed);
+                const published: Array<{ confirmed: Promise<void>; abort: (err: Error) => void }> = [];
+                try {
+                    for (const row of result.rows) {
+                        published.push(await this.publishRow(channel, row));
+                    }
+                    // published_at is written only once the broker has acked every
+                    // message; any nack/close/timeout throws into the ROLLBACK path.
+                    await this.awaitConfirms(channel, published.map((p) => p.confirmed));
+                } catch (err) {
+                    // Settle still-unconfirmed rows so their spans end and failure
+                    // metrics record; a no-op for rows already acked or nacked.
+                    const abortErr = err instanceof Error ? err : new Error(String(err));
+                    for (const p of published) p.abort(abortErr);
+                    throw err;
                 }
                 const publishedIds = result.rows.map((r) => r.event_id);
-                // published_at is written only once the broker has acked every
-                // message; any nack/close/timeout throws into the ROLLBACK path.
-                await this.awaitConfirms(channel, confirms);
 
                 // Batch the published_at update — one round-trip instead of N.
                 await client.query(
@@ -947,6 +955,7 @@ export class OutboxRelay {
             const timer = setTimeout(() => {
                 reject(new Error(`timed out after ${ms}ms awaiting ${what}`));
             }, ms);
+            timer.unref?.();
             channel.once('error', onError);
             channel.once('close', onClose);
             dispose = (): void => {
@@ -1011,7 +1020,7 @@ export class OutboxRelay {
     private async publishRow(
         channel: ConfirmChannel,
         row: OutboxRow,
-    ): Promise<{ confirmed: Promise<void> }> {
+    ): Promise<{ confirmed: Promise<void>; abort: (err: Error) => void }> {
         let failureReason: OutboxObservation['reason'] = 'transport';
         this.observe('attempted', row);
         // Restore the trace context the publisher captured at outbox-write
@@ -1124,7 +1133,7 @@ export class OutboxRelay {
                     },
                 );
                 confirmed.catch(() => {});
-                return { confirmed };
+                return { confirmed, abort: onConfirm };
             } catch (err) {
                 throw this.failRow(row, span, err, failureReason);
             }

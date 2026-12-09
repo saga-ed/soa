@@ -26,7 +26,10 @@ function makeChannel() {
         close: ReturnType<typeof vi.fn>;
     };
     ch.assertExchange = vi.fn().mockResolvedValue({});
-    ch.publish = vi.fn().mockReturnValue(true);
+    ch.publish = vi.fn().mockImplementation((...args: unknown[]) => {
+        (args[4] as ((err: Error | null) => void) | undefined)?.(null);
+        return true;
+    });
     ch.close = vi.fn().mockResolvedValue(undefined);
     return ch;
 }
@@ -34,7 +37,7 @@ function makeChannel() {
 function makeConnectionManager() {
     return {
         ensureConnected: vi.fn().mockResolvedValue(undefined),
-        newChannel: vi.fn().mockImplementation(async () => makeChannel()),
+        newConfirmChannel: vi.fn().mockImplementation(async () => makeChannel()),
     };
 }
 

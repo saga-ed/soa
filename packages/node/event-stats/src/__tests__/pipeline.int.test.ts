@@ -61,6 +61,7 @@ it('reconciles real fanout, duplicate and rollback evidence with independently t
   const manager = {
     ensureConnected: async () => {},
     newChannel: () => business.createChannel(),
+    newConfirmChannel: () => business.createConfirmChannel(),
   } as unknown as ConnectionManager;
   const producer = new EventStats({ identity, capabilities: ['producer'] });
   const stats = ['one', 'two'].map(

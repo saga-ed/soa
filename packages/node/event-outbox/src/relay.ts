@@ -1,9 +1,10 @@
-import type { Channel } from 'amqplib';
+import type { ConfirmChannel } from 'amqplib';
 import type { Pool, PoolClient } from 'pg';
 import type { ILogger } from '@saga-ed/soa-logger';
 import type { ConnectionManager } from '@saga-ed/soa-rabbitmq';
 import {
     SpanKind,
+    type Span,
     SpanStatusCode,
     context,
     propagation,
@@ -69,7 +70,7 @@ export interface OutboxRelayOpts {
     /** Dedicated pg pool for the relay (separate from the service's Prisma client). */
     pool: Pool;
     /** Connection manager from @saga-ed/soa-rabbitmq for resilient AMQP. */
-    connectionManager: Pick<ConnectionManager, 'ensureConnected' | 'newChannel'>;
+    connectionManager: Pick<ConnectionManager, 'ensureConnected' | 'newConfirmChannel'>;
     /** Topic exchange to publish into (e.g., "identity.events"). */
     exchange: string;
     /** Polling cadence. Defaults to 500ms (matches ledger-api). */
@@ -84,6 +85,13 @@ export interface OutboxRelayOpts {
      * Defaults to 30s.
      */
     drainTimeoutMs?: number;
+    /**
+     * Max time to wait for the broker to confirm (ack) every message in a
+     * batch before the batch is abandoned: the transaction rolls back, the
+     * channel is discarded, and the rows are re-published on a later poll.
+     * Defaults to 30s.
+     */
+    confirmTimeoutMs?: number;
     /**
      * Per-transaction `idle_in_transaction_session_timeout` (ms) for the relay's
      * drain transaction. The relay holds ONE transaction open across the whole
@@ -206,7 +214,8 @@ const tracer = trace.getTracer('@saga-ed/soa-event-outbox');
  * next tick. Per-row retry budgets + DLQ wiring are not yet implemented.
  */
 export class OutboxRelay {
-    private channel: Channel | null = null;
+    private channel: ConfirmChannel | null = null;
+    private readonly closedChannels = new WeakSet<ConfirmChannel>();
     private timer: NodeJS.Timeout | null = null;
     private running = false;
     private consecutiveFailures = 0;
@@ -257,13 +266,6 @@ export class OutboxRelay {
             }
             throw err;
         }
-        // Publishes use `persistent: true` for durability but do NOT wait for
-        // publisher confirms — `@saga-ed/soa-rabbitmq` exposes only a plain
-        // Channel today, not a ConfirmChannel. A broker crash between
-        // `channel.publish` and disk persistence could drop messages. Widen
-        // soa-rabbitmq with `newConfirmChannel()` to restore strict
-        // at-least-once.
-
         if (this.opts.retention) {
             this.retention = new OutboxRetention({
                 pool: this.opts.pool,
@@ -291,28 +293,32 @@ export class OutboxRelay {
      * connection forever (one IllegalOperationError per tick until the task
      * restarts, with outbox rows backing up the whole time).
      */
-    private async ensureChannel(): Promise<Channel> {
+    private async ensureChannel(): Promise<ConfirmChannel> {
         if (this.channel) {
             return this.channel;
         }
         // Covers the case where the manager's own post-'close' reconnect
         // exhausted its retries — nothing else would retry the connection.
         // Older soa-rabbitmq versions predate ensureConnected(); the relay
-        // then falls through to newChannel(), which fails descriptively on a
-        // dead connection and is retried next tick.
+        // then falls through to newConfirmChannel(), which fails descriptively
+        // on a dead connection and is retried next tick.
         if (typeof this.opts.connectionManager.ensureConnected === 'function') {
             await this.opts.connectionManager.ensureConnected();
         }
-        const channel = await this.opts.connectionManager.newChannel();
+        if (typeof this.opts.connectionManager.newConfirmChannel !== 'function') {
+            throw new Error(
+                'connectionManager.newConfirmChannel is missing; upgrade @saga-ed/soa-rabbitmq (publisher confirms required)',
+            );
+        }
+        const channel = await this.opts.connectionManager.newConfirmChannel();
         // 'error' must have a listener (an unhandled EventEmitter 'error'
         // crashes the process); the terminal signal is the 'close' that
         // follows, where the channel is dropped for next-tick re-acquisition.
         channel.on('error', (err: Error) => {
             this.opts.logger.warn(`[OutboxRelay] channel error: ${err.message}`);
         });
-        let closed = false;
         channel.on('close', () => {
-            closed = true;
+            this.closedChannels.add(channel);
             if (this.channel === channel) {
                 this.channel = null;
                 if (this.running) {
@@ -327,11 +333,9 @@ export class OutboxRelay {
         // Setup can race a channel death ('close' fired before the
         // assignment above, so the listener's identity guard missed it) or
         // a concurrent stop(). Either way this channel must not be cached.
+        const closed = this.closedChannels.has(channel);
         if (closed || !this.running) {
-            this.channel = null;
-            void Promise.resolve()
-                .then(() => channel.close())
-                .catch(() => {});
+            this.discardChannel(channel);
             throw new Error(
                 closed
                     ? 'channel closed during setup'
@@ -521,11 +525,14 @@ export class OutboxRelay {
                     return;
                 }
 
-                const publishedIds: string[] = [];
+                const confirms: Promise<void>[] = [];
                 for (const row of result.rows) {
-                    await this.publishRow(channel, row);
-                    publishedIds.push(row.event_id);
+                    confirms.push((await this.publishRow(channel, row)).confirmed);
                 }
+                const publishedIds = result.rows.map((r) => r.event_id);
+                // published_at is written only once the broker has acked every
+                // message; any nack/close/timeout throws into the ROLLBACK path.
+                await this.awaitConfirms(channel, confirms);
 
                 // Batch the published_at update — one round-trip instead of N.
                 await client.query(
@@ -912,7 +919,99 @@ export class OutboxRelay {
         } catch { failed(); }
     }
 
-    private async publishRow(channel: Channel, row: OutboxRow): Promise<void> {
+    /** Uncache `channel` (if current) and close it best-effort. */
+    private discardChannel(channel: ConfirmChannel): void {
+        if (this.channel === channel) this.channel = null;
+        void Promise.resolve()
+            .then(() => channel.close())
+            .catch(() => {});
+    }
+
+    /**
+     * Rejects when `channel` errors, closes (or already closed), or `ms`
+     * elapses; `dispose()` detaches the listeners and timer.
+     */
+    private rejectOnChannelDeath(
+        channel: ConfirmChannel,
+        ms: number,
+        what: string,
+    ): { promise: Promise<never>; dispose: () => void } {
+        let dispose = (): void => {};
+        const promise = new Promise<never>((_, reject) => {
+            if (this.closedChannels.has(channel)) {
+                reject(new Error(`channel closed before ${what}`));
+                return;
+            }
+            const onError = (err: Error): void => reject(err);
+            const onClose = (): void => reject(new Error(`channel closed while awaiting ${what}`));
+            const timer = setTimeout(() => {
+                reject(new Error(`timed out after ${ms}ms awaiting ${what}`));
+            }, ms);
+            channel.once('error', onError);
+            channel.once('close', onClose);
+            dispose = (): void => {
+                clearTimeout(timer);
+                channel.removeListener('error', onError);
+                channel.removeListener('close', onClose);
+            };
+        });
+        promise.catch(() => {});
+        return { promise, dispose };
+    }
+
+    /**
+     * Resolves when every confirm has been acked. Rejects on a nack, a
+     * channel error/close, or `confirmTimeoutMs`, and in that case discards
+     * the channel so the next poll re-acquires a fresh confirm channel
+     * (confirm sequence numbers on a failed channel are not trustworthy).
+     */
+    private async awaitConfirms(
+        channel: ConfirmChannel,
+        confirms: Promise<void>[],
+    ): Promise<void> {
+        const dead = this.rejectOnChannelDeath(
+            channel,
+            this.opts.confirmTimeoutMs ?? 30_000,
+            'publisher confirms',
+        );
+        try {
+            await Promise.race([Promise.all(confirms), dead.promise]);
+        } catch (err) {
+            this.discardChannel(channel);
+            throw err;
+        } finally {
+            dead.dispose();
+        }
+    }
+
+    /** Records a failed publish on telemetry and the span; returns the normalized error to throw. */
+    private failRow(
+        row: OutboxRow,
+        span: Span,
+        err: unknown,
+        reason: OutboxObservation['reason'],
+    ): Error {
+        const e = err instanceof Error ? err : new Error(String(err));
+        this.observe('failed', row, reason);
+        this.metric(() =>
+            this.opts.metrics?.onPublishFailed(row.event_type, row.event_version, e.message),
+        );
+        span.recordException(e);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: e.message });
+        span.end();
+        return e;
+    }
+
+    /**
+     * Publishes one row. The returned `confirmed` promise settles when the
+     * broker acks (resolve) or nacks (reject) it; the method itself returns
+     * once the message is written to the channel, so confirms pipeline across
+     * a batch. The span ends when `confirmed` settles.
+     */
+    private async publishRow(
+        channel: ConfirmChannel,
+        row: OutboxRow,
+    ): Promise<{ confirmed: Promise<void> }> {
         let failureReason: OutboxObservation['reason'] = 'transport';
         this.observe('attempted', row);
         // Restore the trace context the publisher captured at outbox-write
@@ -923,7 +1022,7 @@ export class OutboxRelay {
             ? propagation.extract(context.active(), row.meta as Record<string, string>)
             : context.active();
 
-        await context.with(parentCtx, async () => {
+        return context.with(parentCtx, async () => {
             const span = tracer.startSpan(
                 `publish ${row.event_type}.v${row.event_version}`,
                 {
@@ -965,6 +1064,14 @@ export class OutboxRelay {
                     ...(Object.keys(wireMeta).length > 0 ? { meta: wireMeta } : {}),
                 };
 
+                // No `mandatory`: the broker acks unroutable messages, and an
+                // event type with no bound queue is legitimate (consumers may
+                // not exist yet), so basic.return must not block the outbox.
+                let onConfirm!: (err?: unknown) => void;
+                const acked = new Promise<void>((resolve, reject) => {
+                    onConfirm = (err) => (err ? reject(err) : resolve());
+                });
+                acked.catch(() => {});
                 const ok = channel.publish(
                     this.opts.exchange,
                     row.event_type,
@@ -974,6 +1081,7 @@ export class OutboxRelay {
                         persistent: true,
                         messageId: row.event_id,
                     },
+                    onConfirm,
                 );
 
                 if (!ok) {
@@ -984,57 +1092,41 @@ export class OutboxRelay {
                     // relay because none of those events arrive until
                     // amqplib's heartbeat eventually closes the connection,
                     // and the row stays locked under FOR UPDATE SKIP LOCKED.
-                    const ch = channel;
-                    const timeoutMs = this.opts.drainTimeoutMs ?? 30_000;
-                    await new Promise<void>((resolve, reject) => {
-                        const cleanup = (): void => {
-                            clearTimeout(timer);
-                            ch.removeListener('drain', onDrain);
-                            ch.removeListener('error', onError);
-                            ch.removeListener('close', onClose);
-                        };
-                        const onDrain = (): void => {
-                            cleanup();
-                            resolve();
-                        };
-                        const onError = (err: Error): void => {
-                            cleanup();
-                            reject(err);
-                        };
-                        const onClose = (): void => {
-                            cleanup();
-                            reject(new Error('channel closed while awaiting drain'));
-                        };
-                        const timer = setTimeout(() => {
-                            cleanup();
-                            reject(
-                                new Error(
-                                    `timed out after ${timeoutMs}ms awaiting channel drain`,
-                                ),
-                            );
-                        }, timeoutMs);
-                        ch.once('drain', onDrain);
-                        ch.once('error', onError);
-                        ch.once('close', onClose);
+                    const dead = this.rejectOnChannelDeath(
+                        channel,
+                        this.opts.drainTimeoutMs ?? 30_000,
+                        'channel drain',
+                    );
+                    let onDrain!: () => void;
+                    const drained = new Promise<void>((resolve) => {
+                        onDrain = resolve;
+                        channel.once('drain', onDrain);
                     });
+                    try {
+                        await Promise.race([drained, dead.promise]);
+                    } finally {
+                        dead.dispose();
+                        channel.removeListener('drain', onDrain);
+                    }
                 }
 
                 this.observe('accepted', row);
-                this.metric(() => this.opts.metrics?.onPublished(row.event_type, row.event_version));
-                span.setStatus({ code: SpanStatusCode.OK });
+                const confirmed = acked.then(
+                    () => {
+                        this.metric(() =>
+                            this.opts.metrics?.onPublished(row.event_type, row.event_version),
+                        );
+                        span.setStatus({ code: SpanStatusCode.OK });
+                        span.end();
+                    },
+                    (err: unknown) => {
+                        throw this.failRow(row, span, err, 'transport');
+                    },
+                );
+                confirmed.catch(() => {});
+                return { confirmed };
             } catch (err) {
-                const reason = err instanceof Error ? err.message : String(err);
-                this.observe('failed', row, failureReason);
-                this.metric(() => this.opts.metrics?.onPublishFailed(
-                    row.event_type,
-                    row.event_version,
-                    reason,
-                ));
-                span.recordException(err instanceof Error ? err : new Error(reason));
-                span.setStatus({ code: SpanStatusCode.ERROR, message: reason });
-                throw err;
-            } finally {
-                span.end();
+                throw this.failRow(row, span, err, failureReason);
             }
         });
     }

@@ -30,8 +30,9 @@ function fixture(
     release: vi.fn(),
   });
   const channel = Object.assign(new EventEmitter(), {
-    publish: vi.fn(() => {
+    publish: vi.fn((_e: string, _k: string, _c: Buffer, _o: unknown, cb?: (err: Error | null) => void) => {
       if (options.publishFails) throw new Error('transport failed');
+      cb?.(null);
       return true;
     }),
   });

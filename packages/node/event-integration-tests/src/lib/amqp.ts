@@ -12,6 +12,10 @@ export function makeConnectionManager(url: string) {
             await ensureConnected();
             return conn!.createChannel();
         },
+        newConfirmChannel: async () => {
+            await ensureConnected();
+            return conn!.createConfirmChannel();
+        },
         close: async () => {
             await conn?.close();
             conn = null;

@@ -89,7 +89,10 @@ export interface OutboxRelayOpts {
      * Max time to wait for the broker to confirm (ack) every message in a
      * batch before the batch is abandoned: the transaction rolls back, the
      * channel is discarded, and the rows are re-published on a later poll.
-     * Defaults to 30s.
+     * Defaults to 30s. Fixed, not scaled by `batchSize`: it must exceed the
+     * time the broker needs to confirm a full batch, or that batch retries
+     * forever. It must also stay below `txIdleTimeoutMs`, since the drain
+     * transaction sits idle while waiting.
      */
     confirmTimeoutMs?: number;
     /**
@@ -118,7 +121,7 @@ export interface OutboxRelayOpts {
     onFatalError?: (err: Error) => void;
     /** Optional Prometheus hooks. No-op when undefined. */
     metrics?: OutboxMetrics;
-    /** Client transport outcomes, never broker confirmation or outbox transaction completion. */
+    /** Per-attempt publish outcomes: `accepted` means broker-acked, never outbox transaction completion. */
     observe?: (observation: OutboxObservation) => void | Promise<void>;
     logger: ILogger;
     /**
@@ -275,6 +278,13 @@ export class OutboxRelay {
             this.startRetentionTimer();
         }
 
+        const txIdleMs = this.opts.txIdleTimeoutMs ?? 300_000;
+        const confirmMs = this.opts.confirmTimeoutMs ?? 30_000;
+        if (txIdleMs > 0 && txIdleMs <= confirmMs) {
+            this.opts.logger.warn(
+                `[OutboxRelay] txIdleTimeoutMs (${txIdleMs}) <= confirmTimeoutMs (${confirmMs}); the drain transaction may be killed while awaiting confirms`,
+            );
+        }
         this.opts.logger.info(`[OutboxRelay] started (exchange=${this.opts.exchange})`);
         this.startLeaderWatchdog();
         this.wireGate();
@@ -538,6 +548,7 @@ export class OutboxRelay {
                     // metrics record; a no-op for rows already acked or nacked.
                     const abortErr = err instanceof Error ? err : new Error(String(err));
                     for (const p of published) p.abort(abortErr);
+                    this.discardChannel(channel);
                     throw err;
                 }
                 const publishedIds = result.rows.map((r) => r.event_id);
@@ -1119,9 +1130,9 @@ export class OutboxRelay {
                     }
                 }
 
-                this.observe('accepted', row);
                 const confirmed = acked.then(
                     () => {
+                        this.observe('accepted', row);
                         this.metric(() =>
                             this.opts.metrics?.onPublished(row.event_type, row.event_version),
                         );

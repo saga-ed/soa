@@ -76,15 +76,19 @@ describe('OutboxRelay publisher confirms (integration)', () => {
                 (channel as unknown as { publish: (...a: unknown[]) => boolean }).publish = (...a) => {
                     const ok = publish(...a);
                     if (++publishes === killAfterPublishes) {
-                        // Drop the connection with publishes still unconfirmed.
-                        void connection.close().catch(() => {});
+                        // Hard socket kill: a graceful close() would let the broker confirm in-flight publishes.
+                        (connection as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy();
                     }
                     return ok;
                 };
                 return channel;
             },
             close: async () => {
-                await conn?.close().catch(() => {});
+                // close() on a hard-killed socket never completes its handshake.
+                await Promise.race([
+                    conn?.close().catch(() => {}),
+                    new Promise((r) => setTimeout(r, 1_000)),
+                ]);
             },
         };
     }
@@ -105,6 +109,7 @@ describe('OutboxRelay publisher confirms (integration)', () => {
                 connectionManager: killing as unknown as OutboxRelayOpts['connectionManager'],
                 exchange: EXCHANGE,
                 logger: loggerA as unknown as OutboxRelayOpts['logger'],
+                confirmTimeoutMs: 2_000,
                 indexAssert: 'off',
                 batchSize: TOTAL,
                 pollIntervalMs: 50,

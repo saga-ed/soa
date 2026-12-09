@@ -192,6 +192,24 @@ describe('OutboxRelay publisher confirms', () => {
         expect(onPublishFailed).toHaveBeenCalledTimes(2);
     });
 
+    it('reports a nacked row as failed, never accepted', async () => {
+        const first = makeConfirmChannel();
+        const kinds: string[] = [];
+        const { relay } = makeRelay([first.ch], 1, {
+            observe: (o) => {
+                kinds.push(o.kind);
+            },
+        });
+
+        const failed = drain(relay);
+        await flush();
+        first.pending[0]!(new Error('nack'));
+        await expect(failed).rejects.toThrow('nack');
+        await flush();
+
+        expect(kinds).toEqual(['attempted', 'failed']);
+    });
+
     it('fails with a clear error when the connection manager has no newConfirmChannel', async () => {
         const { relay } = makeRelay([]);
         (relay as unknown as { opts: { connectionManager: unknown } }).opts.connectionManager = {

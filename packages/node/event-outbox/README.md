@@ -200,7 +200,7 @@ legitimate, so a returned message does not block the outbox.
 ### Event statistics observer (0.3.0)
 
 The optional `observe` callback reports transport attempts, client acceptance and
-transport failure independently of existing metrics. Acceptance is not broker
-confirmation or outbox transaction completion. Observer and publish-metrics callback
+transport failure independently of existing metrics. Since 0.4.0 acceptance means
+broker-acked (not outbox transaction completion); a rolled-back batch is re-attempted. Observer and publish-metrics callback
 failures are isolated from business publishing. See
 [event-stats](../event-stats/README.md) for integration and counting semantics.

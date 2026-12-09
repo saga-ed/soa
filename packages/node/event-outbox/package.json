@@ -33,6 +33,9 @@
     "amqplib": "^0.10.4",
     "pg": "^8.13.0"
   },
+  "peerDependencies": {
+    "@saga-ed/soa-rabbitmq": ">=1.2.0 <2"
+  },
   "devDependencies": {
     "@saga-ed/soa-typescript-config": "workspace:*",
     "@types/amqplib": "^0.10.4",

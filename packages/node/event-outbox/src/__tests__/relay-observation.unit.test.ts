@@ -30,8 +30,9 @@ function fixture(
     release: vi.fn(),
   });
   const channel = Object.assign(new EventEmitter(), {
-    publish: vi.fn(() => {
+    publish: vi.fn((_e: string, _k: string, _c: Buffer, _o: unknown, cb?: (err: Error | null) => void) => {
       if (options.publishFails) throw new Error('transport failed');
+      cb?.(null);
       return true;
     }),
   });
@@ -60,12 +61,12 @@ function fixture(
 }
 
 describe('outbox observations (I#535)', () => {
-  it('reports client acceptance without inventing broker confirmation', async () => {
+  it('reports acceptance once the broker acks', async () => {
     const f = fixture();
     await f.drain();
     expect(f.observations.map(o => o.kind)).toEqual(['attempted', 'accepted']);
   });
-  it('retains transport acceptance when the outbox transaction subsequently fails', async () => {
+  it('retains broker acceptance when the outbox transaction subsequently fails', async () => {
     const f = fixture({ commitFails: true });
     await expect(f.drain()).rejects.toThrow('commit failed');
     expect(f.observations.map(o => o.kind)).toEqual(['attempted', 'accepted']);

@@ -66,7 +66,7 @@ function makeRelay(
         pool: pool as OutboxRelayOpts['pool'],
         connectionManager: {
             ensureConnected: vi.fn().mockResolvedValue(undefined),
-            newChannel: vi.fn().mockResolvedValue(channel),
+            newConfirmChannel: vi.fn().mockResolvedValue(channel),
         } as unknown as OutboxRelayOpts['connectionManager'],
         exchange: 'test.events',
         logger: logger as unknown as OutboxRelayOpts['logger'],

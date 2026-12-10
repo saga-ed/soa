@@ -1,6 +1,6 @@
 {
   "name": "@saga-ed/soa-event-outbox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": false,
   "type": "module",
   "main": "dist/index.js",
@@ -32,6 +32,9 @@
     "@opentelemetry/api": "^1.9.0",
     "amqplib": "^0.10.4",
     "pg": "^8.13.0"
+  },
+  "peerDependencies": {
+    "@saga-ed/soa-rabbitmq": ">=1.2.0 <2"
   },
   "devDependencies": {
     "@saga-ed/soa-typescript-config": "workspace:*",

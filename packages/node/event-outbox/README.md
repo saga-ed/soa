@@ -181,10 +181,26 @@ processed the event to re-run their handler, that's a distinct operation
 (delete the matching `consumed_events` rows for that consumer first) and
 carries its own idempotency risk — not something this recipe does for you.
 
+## Publisher confirms (0.4.0)
+
+The relay publishes on a confirm channel (`connectionManager.newConfirmChannel()`,
+`@saga-ed/soa-rabbitmq` >= 1.2.0) and writes `published_at` only after the broker
+has acked every message in the batch. A nack, a channel error/close, or no ack
+within `confirmTimeoutMs` (default 30s) rolls the transaction back, discards the
+channel, and leaves the rows unmarked, so a later poll re-acquires a confirm
+channel and re-publishes them. Re-publishing can duplicate messages; consumers
+dedupe on `event_id` via `consumed_events`.
+
+`connectionManager` must now provide `newConfirmChannel` (and `ensureConnected`);
+a manager exposing only `newChannel` makes the relay fail with a descriptive error
+rather than silently publishing without confirms. Publishing is not `mandatory`:
+the broker acks unroutable messages, and an event type with no bound queue is
+legitimate, so a returned message does not block the outbox.
+
 ### Event statistics observer (0.3.0)
 
 The optional `observe` callback reports transport attempts, client acceptance and
-transport failure independently of existing metrics. Acceptance is not broker
-confirmation or outbox transaction completion. Observer and publish-metrics callback
+transport failure independently of existing metrics. Since 0.4.0 acceptance means
+broker-acked (not outbox transaction completion); a rolled-back batch is re-attempted. Observer and publish-metrics callback
 failures are isolated from business publishing. See
 [event-stats](../event-stats/README.md) for integration and counting semantics.

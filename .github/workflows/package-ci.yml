@@ -592,7 +592,7 @@ jobs:
             ${{ runner.os }}-pnpm-store-
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter @saga-ed/soa-event-stats... --filter @saga-ed/saga-stack-cli...
+        run: pnpm install --frozen-lockfile --filter @saga-ed/soa-event-stats... --filter @saga-ed/saga-stack-cli... --filter @saga-ed/soa-event-integration-tests...
 
       - name: Build event statistics and dependencies
         run: pnpm --filter @saga-ed/soa-event-stats... run build
@@ -612,6 +612,13 @@ jobs:
 
       - name: Test Postgres and RabbitMQ pipeline
         run: pnpm --filter @saga-ed/soa-event-stats test:int
+
+      # Real-broker proof that a connection killed mid-batch never leaves a row marked published without an ack.
+      # Only this file: the rest of event-integration-tests spawns services and is not run in CI.
+      - name: Test outbox publisher confirms against a real broker
+        run: |
+          pnpm --filter @saga-ed/soa-event-integration-tests^... run build
+          pnpm --filter @saga-ed/soa-event-integration-tests exec vitest run --config vitest.int.config.ts src/__tests__/outbox-publisher-confirms.int.test.ts
 
       # ss (saga-stack-cli) dist/runtime/mesh-view.js and dist/core/derive-instance.js are loaded
       # at runtime by the saga-ed/vishnu checkout (VISHNU_SOA_ROOT), so keep building and testing them here.

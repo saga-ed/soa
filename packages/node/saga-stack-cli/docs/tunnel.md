@@ -5,6 +5,10 @@ Tunnel mode exposes the browser-facing services of your **local** stack at
 profile) can reach the stack running on **your** machine — "dev VMs are back." The services keep
 running locally under `pnpm dev` with HMR; the tunnel is a front door, not a deploy.
 
+Because a tunnelled stack is publicly reachable, `--tunnel` turns the local mock service
+verifier **off**: service-only calls into programs-api and authz-api are refused
+([service-identity.md](./service-identity.md)).
+
 The canonical use case: **run a live Connect session and invite coworkers to join it** over a
 publicly-reachable URL. That whole flow is the concierge below.
 

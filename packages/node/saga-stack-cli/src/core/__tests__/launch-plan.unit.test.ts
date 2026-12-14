@@ -40,7 +40,7 @@ const ctx: LaunchContext = defaultLaunchContext({
 // child inherits them. They are not on any `launch_if` line, so the per-service
 // fidelity tests below assert the launch_if-line vars only — we strip the two
 // globals here and cover them separately in the "global PINO logger env" block.
-const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL'] as const;
+const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL', 'SAGA_LOCAL_SERVICE_IDENTITY'] as const;
 const rawEnv = (id: ServiceId) => resolveLaunchEnv(id, 'stack', ctx);
 const env = (id: ServiceId) => {
   const e = { ...rawEnv(id) };
@@ -317,6 +317,7 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       // is still occurrence — only the override gate opens.
       ADM_ALLOW_ROSTER_MODE_OVERRIDE: 'true',
       IAM_API_CLIENT_BASEURL: 'http://localhost:3010/trpc',
+      AUTHZ_API_CLIENT_BASEURL: 'http://localhost:3200',
       IAM_API_URL: 'http://localhost:3010',
       JWT_ISSUER: 'https://iam.wootdev.com',
       SERVICE_TOKEN_SERVICESLUG: 'ads-adm-api',

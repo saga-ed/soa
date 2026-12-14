@@ -1,0 +1,96 @@
+# Service identity in a local stack — the mock verifier
+
+Deployed, one Saga service calls another with a token minted by iam-api, sent as
+`x-service-token`, and the callee verifies it. **A local `ss` stack does not run that path.**
+Instead `ss` sets one switch on every process it launches:
+
+```
+SAGA_LOCAL_SERVICE_IDENTITY=mock
+```
+
+and each API that would otherwise refuse the call binds a **mock verifier**: it takes the
+`x-service-token` value as the caller's client id, verbatim. Callers do not change — locally
+they already send their bare service name (ads-adm-api sends `ads-adm-api`).
+
+No token is minted, iam-api is not involved, and nothing is fetched from outside the slot: no
+cloud login, no credentials on your machine, works offline and in CI.
+
+## What the mock is
+
+- **Who binds it:** programs-api and authz-api — the two services whose service-only
+  procedures (`programs.listByOrganization`, `authz.valuesAt`, …) answer 401 without it.
+  sessions-api and iam-api already accept a bare name locally and have no mock.
+- **What it accepts:** a plain client id (letters, digits, `_`, `-`). No header still means
+  401; anything token-shaped is rejected. Per-client allow-lists in the callee keep running
+  on that id.
+- **The gate is in the service, not in `ss`.** A service binds the mock only when the switch
+  is exactly `mock` **and** the process is a local one (`SAGA_LOCAL=1`, no container or
+  function runtime) **and** real verification is not switched on; otherwise it refuses to
+  boot. Each service logs one warning at start-up when the mock is bound.
+
+## What it does NOT exercise
+
+The mock trusts the header. Locally you are **not** testing:
+
+- token minting (`client_credentials` at iam-api),
+- issuer and audience checks,
+- expiry,
+- scopes.
+
+A misconfigured issuer or a missing grant will pass locally and fail in a deployed
+environment. Those paths are covered only there.
+
+## Deployed environments never set the switch
+
+`SAGA_LOCAL` and `SAGA_LOCAL_SERVICE_IDENTITY` are set by `ss` at launch and by nothing else.
+They must never appear in an infra template, a workflow, a deploy config, a Dockerfile or an
+entrypoint — and a service that found the switch set outside a local process would refuse to
+start rather than bind the mock.
+
+## `--tunnel` turns it off
+
+A tunnelled stack is reachable from outside, so `ss` does not hand any process the mock:
+under `--tunnel` the switch is forced empty (the services read that as unset) and `up` prints
+
+```
+service identity: the mock verifier is OFF under --tunnel (…) — service-only calls into programs-api and authz-api will be refused.
+```
+
+The command is not refused; browser-driven flows work as before. `--sandbox` keeps the switch.
+The switch is part of programs-api's and authz-api's adoption contract, so moving between a
+plain and a tunnelled stack refuses the already-running process instead of adopting it — stop
+it (`ss stack down`) and re-run.
+
+## Seeing it
+
+```bash
+ss stack up --only ads-adm-api --dry-run           # "service identity: SAGA_LOCAL_SERVICE_IDENTITY=mock on every launched service …"
+ss stack up --only ads-adm-api --dry-run --output-json | jq .serviceIdentity
+ss stack verify --only ads-adm-api --service-identity
+```
+
+`verify --service-identity` makes two real calls per service-to-service link whose callee
+binds the mock: the callee's service-only probe with the caller's bare name (must be
+accepted) and the same call with no header (must be refused). Links into a callee without a
+mock are listed as skipped. It is slot-aware (`--slot N`), honours `--only`/`--with`, and
+exits 1 on any failed link.
+
+| Row | Meaning |
+|---|---|
+| `✓ ads-adm-api → programs-api` | bare name accepted, no header refused |
+| `✗ … bare name was REFUSED` | the callee did not bind the mock: it was started without the switch (stop it and `ss stack up` again), or its checkout predates the mock |
+| `✗ … NO header was not refused` | the callee is not gating its service-only procedure at all |
+| `· … no mock verifier yet` | skipped — the callee accepts a bare name without one |
+
+## The sessions read secret (separate, also local-only)
+
+sessions-api's lifecycle read (`sessions.lifecycle.batchGet`) is gated by a shared value, not
+by service identity. `ss` generates one value per slot, keeps it in
+`<state dir>/sessions-read-secret` (mode 0600) and hands it to sessions-api
+(`LIFECYCLE_READ_SHARED_SECRET`) and its readers, connect-api and ads-adm-api
+(`SESSIONS_READ_SECRET`), whenever sessions-api is launching. `up` prints the file path, a
+short digest and the holders — never the value. For a hand-run reader (the ads-adm attendance
+sweep), take the value from that file. `SAGA_STACK_SESSIONS_READ_SECRET=off` leaves the
+variables unset.
+
+← [verify](./verify.md) · [tunnel](./tunnel.md)

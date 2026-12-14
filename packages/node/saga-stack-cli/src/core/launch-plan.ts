@@ -33,6 +33,7 @@
 import { launchOrder } from './launch-order.js';
 import { getDb, getMesh, getService, manifest } from './manifest/index.js';
 import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
+import { serviceIdentityEnv } from './service-identity.js';
 
 // ── token / context contract ────────────────────────────────────────────────
 
@@ -555,10 +556,13 @@ export function resolveLaunchEnv(
   // Laid down FIRST so a per-service launch.env key could override it (none do).
   // SAGA_LOCAL=1 is the soa-env local declaration (packages/node/env DESIGN §4);
   // every lane here is a locally-run process, so it applies to all of them.
+  // SAGA_LOCAL_SERVICE_IDENTITY=mock (soa#605) asks each API to bind its mock
+  // service verifier; forced empty under --tunnel (core/service-identity.ts).
   const env: Record<string, string> = {
     PINO_LOGGER_LEVEL: ctx.tokens.PINO_LOGGER_LEVEL,
     PINO_LOGGER_ISEXPRESSCONTEXT: ctx.tokens.PINO_LOGGER_ISEXPRESSCONTEXT,
     SAGA_LOCAL: '1',
+    ...serviceIdentityEnv(Boolean(ctx.tokens.TUNNEL_DOMAIN)),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
     env[key] = expand(template, tokens, `${service}.launch.env.${key}`);

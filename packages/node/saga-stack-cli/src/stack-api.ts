@@ -37,6 +37,8 @@
 
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { launchPlan } from './core/launch-plan.js';
+import { READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
+import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
 import { recordPlan } from './core/record-plan.js';
 import type { RecordPlan } from './core/record-plan.js';
@@ -106,6 +108,14 @@ export interface Runtime {
   lane: Lane;
   /** Resolved launch context (ports / repoRoots / tokens) for the pure launch planner. */
   launchContext: LaunchContext;
+  /**
+   * The slot's sessions lifecycle read secret (qboard#967), resolved LAZILY —
+   * only an `up` that actually launches sessions-api calls this, so commands
+   * that merely build a runtime (reset, seed) never create the file. `undefined`
+   * (seam absent, or it returns undefined: the opt-out) ⇒ the variable stays
+   * unset everywhere, as before.
+   */
+  sessionsReadSecret?: () => SlotReadSecret | undefined;
   /** Absolute soa checkout root — `make up` runs in `<soaRoot>/infra`. */
   soaRoot: string;
   /** Resolved saga-dash root for the `sync-dash-local-defaults` prelaunch hook. */
@@ -366,6 +376,11 @@ export interface UpResult {
   dashConfigEnv?: { mode: 'tunnel' | 'stack-slot'; slot: number };
   /** What the coach-web `.env.local` prelaunch hook did (only when coach-web was launchable + the seam wired). */
   coachWeb?: CoachWebSyncResult;
+  /**
+   * The per-slot sessions read secret handed out on this run (qboard#967): the
+   * file it lives in and who received it. Never the value.
+   */
+  sessionsReadSecret?: { path: string; id: string; services: ServiceId[] };
   /** Per-service launch results, in the order launched (topo waves flattened). */
   launched: LaunchResult[];
   /** Services skipped because their repo checkout dir is absent (warn, not fail). */
@@ -1000,6 +1015,15 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
       // neither planned nor ordered against.
       const byId = new Map(launchPlan(manifest, launchable, lane, launchContext).map((s) => [s.id, s]));
       const waves = launchOrder(launchable, manifest);
+      // Sessions lifecycle read secret (qboard#967) — one generated value per slot,
+      // given to sessions-api and each of its readers in this launch set.
+      const readSecretServices = readSecretHolders(launchable);
+      const readSecret = readSecretServices.length > 0 ? runtime.sessionsReadSecret?.() : undefined;
+      const sessionsReadSecret: UpResult['sessionsReadSecret'] = readSecret
+        ? { path: readSecret.path, id: readSecret.id, services: readSecretServices }
+        : undefined;
+      const readSecretFor = (id: ServiceId): Record<string, string> =>
+        readSecret && readSecretServices.includes(id) ? readSecretEnv(id, readSecret) : {};
       const launched: LaunchResult[] = [];
       for (const wave of waves) {
         const results = await Promise.all(
@@ -1029,22 +1053,29 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
               args,
               // soa#328: saga-dash carries its own routing JSON in its launch env
               // (tunnel / slot > 0 only — dashConfigJson is null otherwise).
-              env:
-                id === 'saga-dash' && dashConfigJson !== null
-                  ? { ...spec.env, [DASH_CONFIG_ENV_VAR]: dashConfigJson }
-                  : spec.env,
+              env: {
+                ...spec.env,
+                ...(id === 'saga-dash' && dashConfigJson !== null ? { [DASH_CONFIG_ENV_VAR]: dashConfigJson } : {}),
+                // qboard#967: the slot's sessions read secret + its digest marker.
+                ...readSecretFor(id),
+              },
               healthUrl: spec.healthUrl,
               // Guard the `alreadyUp` adoption on the service's contract keys (iam-api's
               // JWT_ISSUER) so a drifted/foreign already-up process is refused, not adopted
               // with a stale env the CLI's stamp never reached (soa#305).
-              adoptEnv: getService(id, manifest).adoptEnv,
+              // qboard#967: a read-secret holder also fingerprints the value's DIGEST
+              // (never the value), so a process holding another generation is refused.
+              adoptEnv:
+                READ_SECRET_ID_KEY in readSecretFor(id)
+                  ? [...(getService(id, manifest).adoptEnv ?? []), READ_SECRET_ID_KEY]
+                  : getService(id, manifest).adoptEnv,
             });
           }),
         );
         launched.push(...results);
         const failed = results.find((r) => !r.ok);
         if (failed) {
-          return { ok: false, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: failed.id as ServiceId, failedReason: failed.reason };
+          return { ok: false, sessionsReadSecret, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: failed.id as ServiceId, failedReason: failed.reason };
         }
       }
 
@@ -1089,7 +1120,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
         }
       }
 
-      return { ok: true, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, record };
+      return { ok: true, sessionsReadSecret, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, record };
     },
 
     async down(services: ServiceId[]): Promise<DownResult> {

@@ -64,6 +64,14 @@ import { resolveVendorScript } from '../../runtime/index.js';
 import { cloneUrl } from '../../runtime/ensure-repos.js';
 import { REPO_ENV_VAR } from '../../runtime/repos.js';
 import { REPO_DEFAULT_DIR, resolveRepoRoot } from '../../runtime/scripts.js';
+import {
+  SERVICE_IDENTITY_ENV_KEY,
+  SERVICE_IDENTITY_MOCK,
+  TUNNEL_NOTICE,
+  serviceIdentityEnv,
+  serviceIdentityMode,
+} from '../../core/service-identity.js';
+import type { ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi } from '../../stack-api.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
@@ -370,6 +378,9 @@ export default class StackUp extends BaseCommand {
       const moniker = await this.getTunnelMoniker()(resolveVendorScript('tunnel.sh'));
       const domain = `${moniker}.${vmsBase}`;
       overlays.tunnel = { domain };
+      // soa#605: a tunnelled stack is publicly reachable, so no process gets the
+      // mock service verifier switch (core/service-identity.ts).
+      this.warn(TUNNEL_NOTICE);
 
       // BLOCKER-2 (Phase 2): GENERATE `<stateDir>/rtsm-fleet-tunnel.json` (node endpoint
       // swapped to `rtsm.<domain>`) and point `overlays.tunnel.rtsmFleetPath` at it, so
@@ -461,8 +472,12 @@ export default class StackUp extends BaseCommand {
       ? composeSeedPlan(this.seedSelection(flags), new Set(closure.services), new Set<ServiceId>())
       : undefined;
 
+    // soa#605: the switch every launched process would get (off under --tunnel).
+    const identity = describeServiceIdentity(flags.tunnel === true);
+
     const json: Record<string, unknown> = {
       dryRun: true,
+      serviceIdentity: identity.json,
       requested: resolvedRequest,
       services: closure.services,
       databases: closure.databases,
@@ -500,6 +515,7 @@ export default class StackUp extends BaseCommand {
               `(${sandboxHosted.join(', ')} hosted${prune.sandboxName ? ` at sandbox '${prune.sandboxName}'` : ''}, not launched locally)`,
           ]
         : []),
+      identity.line,
     ];
     if (seedPlan) {
       textLines.push(
@@ -576,6 +592,7 @@ export default class StackUp extends BaseCommand {
     }
 
     const runtime = this.buildRuntime(flags, profile, overlays);
+    const identity = describeServiceIdentity(runtime.tunnel === true);
     const api = makeStackApi(manifest, runtime);
 
     // 1. native bring-up (mesh + topo-wave service launch + M9 auto-pull + AV).
@@ -752,6 +769,10 @@ export default class StackUp extends BaseCommand {
         mesh: { ok: up.mesh.ok, units: up.mesh.units.map((u) => ({ id: u.id, ok: u.ok })) },
         dash: up.dash?.action ?? null,
         dashConfigEnv: up.dashConfigEnv ?? null,
+        // soa#605: the mock service verifier switch every launched process got.
+        serviceIdentity: identity.json,
+        // qboard#967: the file and the holders — never the value.
+        sessionsReadSecret: up.sessionsReadSecret ?? null,
         seed: {
           ok: seeded.ok,
           offline: seeded.ran.offline,
@@ -769,6 +790,13 @@ export default class StackUp extends BaseCommand {
         // soa#328: the per-instance dash routing env (same JSON as the file write).
         ...(up.dashConfigEnv
           ? [`dash config env: DASH_CONFIG_LOCAL_JSON injected (${up.dashConfigEnv.mode}, slot ${up.dashConfigEnv.slot})`]
+          : []),
+        // Under --tunnel the notice was already printed once, up front.
+        ...(identity.json.mode === 'mock' ? [identity.line] : []),
+        ...(up.sessionsReadSecret
+          ? [
+              `sessions read secret: per-slot value in ${up.sessionsReadSecret.path} (0600, id ${up.sessionsReadSecret.id}) -> ${up.sessionsReadSecret.services.join(', ')}`,
+            ]
           : []),
         `seed offline: ${seeded.ran.offline.join(', ') || '(none)'}`,
         `seed online:  ${seeded.ran.online.join(', ') || '(none)'}`,
@@ -897,6 +925,7 @@ export function forbidForeignMessage(
 
 // Local flag shapes (subset of the parsed StackUp flags each path reads).
 type DryRunFlags = WorkspaceFlags & {
+  tunnel?: boolean;
   porcelain: boolean;
   'output-json': boolean;
   slot: number;
@@ -982,4 +1011,22 @@ export function resolveFlagOverlays(
   if (withAuthz) overlays.authz = { withAuthz: true };
   if (withJanusMock) overlays.janusMock = { withJanusMock: true };
   return overlays;
+}
+
+/**
+ * The mock service verifier switch as `up` reports it (soa#605): the env every
+ * launched process gets, for `--dry-run`, `--output-json` and the text summary.
+ */
+function describeServiceIdentity(tunnelled: boolean): {
+  json: { mode: ServiceIdentityMode; env: Record<string, string> };
+  line: string;
+} {
+  const mode = serviceIdentityMode(tunnelled);
+  return {
+    json: { mode, env: serviceIdentityEnv(tunnelled) },
+    line:
+      mode === 'mock'
+        ? `service identity: ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} on every launched service (local mock verifier; no tokens)`
+        : TUNNEL_NOTICE,
+  };
 }

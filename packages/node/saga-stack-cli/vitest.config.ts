@@ -10,6 +10,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    setupFiles: ['src/__tests__/helpers/hermetic-setup.ts'],
     include: [
       'src/**/__tests__/**/*.unit.test.ts',
       'src/**/__tests__/**/*.int.test.ts',

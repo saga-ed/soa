@@ -50,6 +50,10 @@ import { deriveInstance } from './core/derive-instance.js';
 import type { InstanceProfile } from './core/derive-instance.js';
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
+import { makeSlotSecretStore } from './runtime/slot-secret.js';
+import type { SlotSecretStore } from './runtime/slot-secret.js';
+import { makeRealIdentityFetch } from './runtime/service-identity.js';
+import type { IdentityFetch } from './runtime/service-identity.js';
 import { resolveIamUrl } from './core/login.js';
 import type { RepoKey as ManifestRepoKey } from './core/manifest/index.js';
 import type { RecordUp, Runtime } from './stack-api.js';
@@ -902,6 +906,19 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * The per-slot secret store seam (qboard#967) — production is the only place
+   * the slot's sessions read secret is generated and its 0600 file written.
+   */
+  protected getSlotSecretStore(): SlotSecretStore {
+    return makeSlotSecretStore();
+  }
+
+  /** The HTTP seam for `stack verify --service-identity` (soa#605). */
+  protected getIdentityFetch(): IdentityFetch {
+    return makeRealIdentityFetch();
+  }
+
+  /**
    * Resolve the M9 auto-pull mode from the native flags + env: `--pull` ⇒ `'all'`;
    * `--no-auto-pull` OR `NO_AUTO_PULL=1` ⇒ `false` (opt out); otherwise `'auto'` (the
    * default pre-build sync). Mirrors up.sh's precedence (`DO_PULL` wins; `NO_AUTO_PULL`
@@ -1012,6 +1029,8 @@ export abstract class BaseCommand extends Command {
     return {
       lane: 'stack',
       launchContext,
+      // qboard#967: lazy — only an `up` that launches sessions-api resolves it.
+      sessionsReadSecret: () => this.getSlotSecretStore()(stateDir),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

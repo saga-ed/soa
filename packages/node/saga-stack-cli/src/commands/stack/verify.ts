@@ -42,6 +42,9 @@ import type { ForeignProc } from '../../core/foreign-procs.js';
 import { DATA_SQL, assessData } from '../../core/verify-data.js';
 import type { DataAssessment, DataReadings } from '../../core/verify-data.js';
 import { parseOverlayTsv } from '../../core/overlay-tsv.js';
+import { identityLinks, manifestLinkSource } from '../../core/service-identity.js';
+import type { LinkCheck } from '../../core/service-identity.js';
+import { checkLinks } from '../../runtime/service-identity.js';
 import type { PostureLine } from '../../core/verify-posture.js';
 import { assessPosture, meshContainer, resolveOverlayRepo, resolveRepoRoot } from '../../runtime/index.js';
 import type { ScriptContext } from '../../runtime/index.js';
@@ -85,6 +88,11 @@ export default class StackVerify extends BaseCommand {
         'run the CANONICAL complete check FULLY NATIVELY: native health gate + native DATA (D1–D5) + native source-posture (P1–P4). --health-only skips the posture/freshness pass.',
       default: false,
     }),
+    'service-identity': Flags.boolean({
+      description:
+        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. No token is minted; nothing leaves the slot.',
+      default: false,
+    }),
     'all-slots': Flags.boolean({
       description:
         'report EVERY active slot (0..9) instead of a single --slot. A slot is active when its state dir holds a live service pid or its soa-s<N> compose project has running containers (the `ss set list` ACTIVE probe). Each slot gets its own health section (offset ports); with --full each also gets its own DATA section read against THAT slot’s soa-s<N> mesh, and the shared source-posture runs ONCE. Cannot be combined with --slot N>0 or --set (those target one slot). --only/--with are ignored.',
@@ -126,6 +134,26 @@ export default class StackVerify extends BaseCommand {
         this.warn('--only is ignored with --full (the native DATA + posture checks cover the whole stack).');
       }
       await this.runFull(flags);
+      return;
+    }
+
+    // ── --service-identity: the per-link mock verifier check, at any slot (soa#605). ──
+    if (flags['service-identity']) {
+      const profile = deriveInstance({ slot: flags.slot });
+      const excluded = new Set(profile.slot > 0 ? profile.excludedServices : []);
+      const ids = resolveServiceSet(flags.only, flags.with, (m) => this.error(m)).filter((id) => !excluded.has(id));
+      const links = await checkLinks(
+        this.getIdentityFetch(),
+        identityLinks(manifestLinkSource(manifest), ids),
+        (id) => `http://localhost:${profile.portOverrides[id] ?? manifest.services[id].port}`,
+      );
+      const passed = links.every((l) => l.verdict !== 'fail');
+      if (flags['output-json']) {
+        this.log(JSON.stringify({ serviceIdentity: { passed, links } }, null, 2));
+      } else {
+        for (const line of renderServiceIdentity(links, flags.porcelain)) this.log(line);
+      }
+      if (!passed) this.exit(1);
       return;
     }
 
@@ -588,6 +616,22 @@ export default class StackVerify extends BaseCommand {
     });
     return { overlayPresent: text !== null, result };
   }
+}
+
+/** Render the service-identity report: one row per link, then a verdict line (PURE). */
+export function renderServiceIdentity(links: readonly LinkCheck[], porcelain: boolean): string[] {
+  const failed = links.filter((l) => l.verdict === 'fail').length;
+  if (porcelain) return [...links.map((l) => `${l.caller}->${l.callee}=${l.verdict}`), `passed=${failed === 0}`];
+  const glyph = { pass: green('✓'), fail: red('✗'), skip: dim('·') };
+  const rows = links.map((l) => `${glyph[l.verdict]} ${`${l.caller} → ${l.callee}`.padEnd(30)} ${dim(l.detail)}`);
+  if (links.length === 0) return [dim('· no service-to-service link in this service set')];
+  const probed = links.filter((l) => l.verdict !== 'skip').length;
+  return [
+    ...rows,
+    failed === 0
+      ? `verify --service-identity: PASS — ${probed} link(s) probed, ${links.length - probed} skipped`
+      : `verify --service-identity: FAIL — ${failed} of ${probed} probed link(s). See docs/service-identity.md.`,
+  ];
 }
 
 /** Render one posture line with verify.sh's ✓/⚠/· glyphs. */

@@ -244,12 +244,13 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['authz_local'],
-    // iam-api is BOTH an s2s edge (authz-api fetches its JWKS to verify the
+    // iam-api is BOTH a synchronous edge (authz-api fetches its JWKS to verify the
     // relayed cookie) and an event source (the iam.* projection over rabbitmq
-    // fills authz_local's projection tables). Declared `s2s` because that is the
-    // synchronous, request-path coupling; the async edge is covered by `mesh`.
+    // fills authz_local's projection tables). Declared `url`: `s2s` means "this
+    // service SENDS its service identity to that one" (core/service-identity.ts),
+    // and authz-api's only iam-api call forwards the staff cookie.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 's2s' },
+    depKinds: { 'iam-api': 'url' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -296,7 +297,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // already had authz-api up, presenting as "the CORS fix didn't work".
     // Fingerprinting the key refuses the stale process instead. One-time
     // "stop and re-run" cost, same as iam-api/saga-dash/ads-adm-api paid.
-    adoptEnv: ['CORS_ORIGIN'],
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): an authz-api started without the
+    // switch still refuses every service-only call, and one started with it must
+    // not be adopted into a tunnelled stack — fingerprinted for both reasons.
+    adoptEnv: ['CORS_ORIGIN', 'SAGA_LOCAL_SERVICE_IDENTITY'],
   },
   'programs-api': {
     id: 'programs-api',
@@ -306,8 +310,11 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['programs'],
+    // `s2s`: programs-api calls iam-api's `service.*` surface with its own
+    // service identity. Its authz-api `authz.check` call is not modelled: it is
+    // inert unless AUTHZ_CHECK_MODES turns it on.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -368,7 +375,8 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // `adoptEnv ⊇ tunnelOverlay() rewrite set` invariant test.
     // Same one-time "stop the process and re-run" cost iam-api/saga-dash
     // already pay for processes stamped by an older CLI.
-    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST'],
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): see authz-api's adoptEnv note.
+    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST', 'SAGA_LOCAL_SERVICE_IDENTITY'],
   },
   'scheduling-api': {
     id: 'scheduling-api',
@@ -517,12 +525,17 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // surveys_api_local: the Student Surveys sector's OWN database (sds#495),
     // hosted in this process but never sharing ads_adm's schema.
     databases: ['ads_adm_local', 'ledger_local', 'surveys_api_local'],
-    // programs-api: ads-adm resolves program display NAMES from it (`programs.get`,
-    // a publicProcedure → 'url', not 's2s' like sessions-api's service-gated reads).
-    // sessions-api projects no display strings, so the occurrence wire's programName
-    // is only the programId echo; ads-adm resolves names itself (sds#275).
-    dependsOn: ['iam-api', 'sessions-api', 'programs-api'],
-    depKinds: { 'iam-api': 'url', 'sessions-api': 's2s', 'programs-api': 'url' },
+    // Every edge is `s2s`: each of these calls carries ads-adm-api's service
+    // identity (`x-service-token`).
+    //  - programs-api: program display NAMES (`programs.get`, user-or-service) and
+    //    the sweep's district listing (`programs.listByOrganization`, service-only).
+    //    sessions-api projects no display strings, so the occurrence wire's
+    //    programName is only the programId echo (sds#275).
+    //  - iam-api: `service.users.getBulk` (display names for attendance rows).
+    //  - authz-api: `authz.valuesAt`, service-only — the per-program settings
+    //    read. authz-api was already in every ads-adm closure through sessions-api.
+    dependsOn: ['iam-api', 'sessions-api', 'programs-api', 'authz-api'],
+    depKinds: { 'iam-api': 's2s', 'sessions-api': 's2s', 'programs-api': 's2s', 'authz-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -551,6 +564,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         SESSIONS_API_CLIENT_BASEURL: 'http://localhost:${SESSIONS_PORT}',
         PROGRAMS_API_CLIENT_BASEURL: 'http://localhost:${PROGRAMS_PORT}',
         IAM_API_CLIENT_BASEURL: '${IAM_URL}/trpc',
+        // authz-api ORIGIN (the client appends /trpc). Its code default is a
+        // LITERAL http://localhost:3200, so an unset var at slot > 0 dials slot
+        // 0's authz-api.
+        AUTHZ_API_CLIENT_BASEURL: 'http://localhost:${AUTHZ_PORT}',
         IAM_API_URL: '${IAM_URL}',
         // Same iss iam-api stamps — see programs-api's JWT_ISSUER note. Was the
         // prod literal, which 401'd once iam began minting ${IAM_ISSUER} (58d58e4).
@@ -596,6 +613,8 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'ADM_ALLOW_ROSTER_MODE_OVERRIDE',
       'ADS_ADM_SESSION_DATA_PROVIDER',
       'ADS_ADM_MOCK_SESSION_DATA_ENABLED',
+      // soa#605: a process launched before this key existed dials slot 0's authz-api.
+      'AUTHZ_API_CLIENT_BASEURL',
     ],
   },
   vishnu: {
@@ -877,8 +896,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // coach-api mounts /health at the app ROOT (not under its /coach/v1 basepath).
     healthPath: '/health',
     databases: ['coach_api'],
+    // `s2s`: coach-api calls iam-api's `service.*` procedures with its own
+    // service identity.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     // SINGLE-STORE: coach_api pg only (via `databases`). Mongo is RETIRED — coach's
     // curriculum read path is Postgres now (PostgresContentReadStore over
     // content_release), coach-api carries no mongo dependency and reads no MONGO_*

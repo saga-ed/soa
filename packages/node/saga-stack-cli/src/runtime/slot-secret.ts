@@ -10,15 +10,25 @@
  *
  *   <stateDir>/sessions-read-secret     mode 0600, owner-only
  *
- * created exclusively (`wx`) so a symlink or a pre-existing file is never
- * written through. It is generated here, per slot, from 32 random bytes; it is
- * not a deployed credential and opens nothing outside the slot's own
- * sessions-api. The state dir lives under /tmp, so the value is regenerated
- * after a reboot — when every process that held the old one is gone too.
+ * The state dir is a predictable path under world-writable /tmp, so on a shared
+ * host another user can get there first. Nothing is read from or written
+ * through a path this user does not own:
+ *  - the state dir must be a real directory owned by the current user;
+ *  - the file is opened with `O_NOFOLLOW` and checked ON THE OPEN DESCRIPTOR: a
+ *    symlink, a non-regular file or a file owned by someone else is REFUSED (an
+ *    error naming the path), never read, written or chmod-ed;
+ *  - a new value is created exclusively (`wx`), which never follows a link; a
+ *    malformed file of our own is unlinked first, not overwritten in place.
+ *
+ * The value is generated here, per slot, from 32 random bytes; it is not a
+ * deployed credential and opens nothing outside the slot's own sessions-api. The
+ * state dir lives under /tmp, so the value is regenerated after a reboot — when
+ * every process that held the old one is gone too.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { join } from 'node:path';
 import { READ_SECRET_ENV_VAR, SESSIONS_READ_SECRET_FILE } from '../core/sessions-read-secret.js';
 import type { SlotReadSecret } from '../core/sessions-read-secret.js';
@@ -31,29 +41,68 @@ const digest = (value: string): string => createHash('sha256').update(value).dig
 /** A plausible generated value: 64 hex characters, nothing else. */
 const VALID = /^[0-9a-f]{64}$/;
 
+/** Not ours to trust: the caller is told which path and what to do. */
+function refuse(path: string, why: string): never {
+  throw new Error(
+    `sessions read secret: refusing to use ${path} — ${why}. Remove it (or set ${READ_SECRET_ENV_VAR}=off) and re-run.`,
+  );
+}
+
+/** Owned by the current user (always true where the platform has no uids). */
+function mine(st: Stats): boolean {
+  return typeof process.getuid !== 'function' || st.uid === process.getuid();
+}
+
+/**
+ * Read the existing file's content through a descriptor that provably names a
+ * regular file of ours. `null` ⇒ absent. Re-tightens a loosened mode.
+ */
+function readOwned(path: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    // ELOOP (EMLINK on some BSDs): the path is a symlink.
+    if (code === 'ELOOP' || code === 'EMLINK') refuse(path, 'it is a symbolic link');
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) refuse(path, 'it is not a regular file');
+    if (!mine(st)) refuse(path, 'it is owned by another user');
+    if ((st.mode & 0o077) !== 0) fchmodSync(fd, 0o600);
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env): SlotSecretStore {
   return (stateDir: string): SlotReadSecret | undefined => {
     if (env[READ_SECRET_ENV_VAR]?.trim().toLowerCase() === 'off') return undefined;
     const path = join(stateDir, SESSIONS_READ_SECRET_FILE);
-    try {
-      const existing = readFileSync(path, 'utf8').trim();
-      if (VALID.test(existing)) {
-        // Re-tighten in case the file was copied or its mode loosened.
-        if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
-        return { value: existing, id: digest(existing), path };
-      }
-    } catch {
-      // absent — generate below.
+
+    mkdirSync(stateDir, { recursive: true });
+    const dir = lstatSync(stateDir);
+    if (!dir.isDirectory()) refuse(stateDir, 'the state dir is not a real directory');
+    if (!mine(dir)) refuse(stateDir, 'the state dir is owned by another user');
+
+    const existing = readOwned(path);
+    if (existing !== null) {
+      const value = existing.trim();
+      if (VALID.test(value)) return { value, id: digest(value), path };
+      // A malformed file of OUR OWN is in the way: remove it, then create afresh.
+      unlinkSync(path);
     }
     const value = randomBytes(32).toString('hex');
-    mkdirSync(stateDir, { recursive: true });
     try {
       writeFileSync(path, `${value}\n`, { mode: 0o600, flag: 'wx' });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      // A malformed file is in the way: replace its CONTENT, keep owner-only mode.
-      writeFileSync(path, `${value}\n`, { mode: 0o600 });
-      chmodSync(path, 0o600);
+      // Something appeared at the path between the check and the create.
+      refuse(path, 'something else created it while the value was being generated');
     }
     return { value, id: digest(value), path };
   };

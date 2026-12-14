@@ -23,6 +23,7 @@ import { computeClosure } from '../../core/closure.js';
 import { deriveInstance } from '../../core/derive-instance.js';
 import type { InstanceProfile } from '../../core/derive-instance.js';
 import { manifest } from '../../core/manifest/index.js';
+import { TUNNEL_ATTACHED_NOTICE } from '../../core/service-identity.js';
 import { makeStackApi } from '../../stack-api.js';
 import type { Runtime } from '../../stack-api.js';
 
@@ -56,7 +57,11 @@ export default class StackRestart extends BaseCommand {
       .map((s) => s.id);
     const services = computeClosure(manifest, requested, {}).services;
 
-    const api = makeStackApi(manifest, this.buildRuntime(flags, profile));
+    const runtime = this.buildRuntime(flags, profile);
+    // soa#605: restart never passes --tunnel, but frpc outlives the bounce — a
+    // relaunch while it is running gets the mock service verifier switch off.
+    if (runtime.launchContext.tunnelAttached) this.warn(TUNNEL_ATTACHED_NOTICE);
+    const api = makeStackApi(manifest, runtime);
     const outcome = await api.restart(services);
 
     // Report the three phases.

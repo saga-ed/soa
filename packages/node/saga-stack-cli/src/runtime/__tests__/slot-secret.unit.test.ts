@@ -3,10 +3,10 @@
  * point of the module is the file it writes and that file's permissions.
  */
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   READ_SECRET_ENV_KEYS,
   READ_SECRET_ID_KEY,
@@ -61,6 +61,55 @@ describe('makeSlotSecretStore', () => {
     const replaced = store(dir)!;
     expect(replaced.value).toMatch(/^[0-9a-f]{64}$/);
     expect(statSync(replaced.path).mode & 0o777).toBe(0o600);
+  });
+
+  it('refuses a pre-planted symlink: the link target is neither written, chmod-ed nor trusted', () => {
+    const stateDir = join(dir, 'state');
+    mkdirSync(stateDir);
+    const link = join(stateDir, SESSIONS_READ_SECRET_FILE);
+
+    // (1) a link to someone's file — the old fallback overwrote it and set it 0600.
+    const victim = join(dir, 'victim.txt');
+    writeFileSync(victim, 'do not touch\n', { mode: 0o644 });
+    symlinkSync(victim, link);
+    expect(() => makeSlotSecretStore({})(stateDir)).toThrow(/refusing to use .*sessions-read-secret — it is a symbolic link/);
+    expect(readFileSync(victim, 'utf8')).toBe('do not touch\n');
+    expect(statSync(victim).mode & 0o777).toBe(0o644);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+
+    // (2) a link to a well-formed value the planter knows — it must not be adopted.
+    writeFileSync(victim, `${'a'.repeat(64)}\n`);
+    expect(() => makeSlotSecretStore({})(stateDir)).toThrow(/symbolic link/);
+
+    // (3) a dangling link — the exclusive create must not follow it.
+    rmSync(victim);
+    expect(() => makeSlotSecretStore({})(stateDir)).toThrow(/refusing to use/);
+    expect(() => statSync(victim)).toThrow();
+  });
+
+  it('refuses a non-regular file at the path, and a state dir that is itself a symlink', () => {
+    const stateDir = join(dir, 'state');
+    mkdirSync(join(stateDir, SESSIONS_READ_SECRET_FILE), { recursive: true });
+    expect(() => makeSlotSecretStore({})(stateDir)).toThrow(/not a regular file/);
+
+    const real = join(dir, 'real');
+    mkdirSync(real);
+    symlinkSync(real, join(dir, 'linked'));
+    expect(() => makeSlotSecretStore({})(join(dir, 'linked'))).toThrow(/not a real directory/);
+    expect(() => statSync(join(real, SESSIONS_READ_SECRET_FILE))).toThrow();
+  });
+
+  it.runIf(typeof process.getuid === 'function')('refuses a file or state dir owned by another user', () => {
+    const store = makeSlotSecretStore({});
+    const first = store(dir)!;
+    const uid = process.getuid!();
+    const spy = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    try {
+      expect(() => store(dir)).toThrow(/owned by another user/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readFileSync(first.path, 'utf8')).toBe(`${first.value}\n`);
   });
 
   it('SAGA_STACK_SESSIONS_READ_SECRET=off writes nothing and returns undefined', () => {

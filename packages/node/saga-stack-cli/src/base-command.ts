@@ -54,6 +54,10 @@ import { makeSlotSecretStore } from './runtime/slot-secret.js';
 import type { SlotSecretStore } from './runtime/slot-secret.js';
 import { makeRealIdentityFetch } from './runtime/service-identity.js';
 import type { IdentityFetch } from './runtime/service-identity.js';
+import { makeTunnelState } from './runtime/tunnel-state.js';
+import type { TunnelState } from './runtime/tunnel-state.js';
+import { tunnelRefusal } from './core/service-identity.js';
+import { getService } from './core/manifest/index.js';
 import { resolveIamUrl } from './core/login.js';
 import type { RepoKey as ManifestRepoKey } from './core/manifest/index.js';
 import type { RecordUp, Runtime } from './stack-api.js';
@@ -913,6 +917,41 @@ export abstract class BaseCommand extends Command {
     return makeSlotSecretStore();
   }
 
+  /**
+   * The tunnel-state seam (soa#605) — production reads tunnel.sh's `frpc.pid` and
+   * the launcher's recorded adopt contracts (runtime/tunnel-state.ts).
+   */
+  protected getTunnelState(): TunnelState {
+    return makeTunnelState();
+  }
+
+  /**
+   * Is the tunnel attached to THIS slot's processes right now (soa#605)? The
+   * tunnel fronts the fixed slot-0 ports, so a peer slot is never behind it.
+   * Every launch path asks this, so a launch made while frpc is running gets the
+   * mock service verifier switch forced empty whether or not it passed `--tunnel`.
+   */
+  protected tunnelAttached(slot: number): boolean {
+    return slot === 0 && this.getTunnelState().live();
+  }
+
+  /**
+   * Refuse to attach the tunnel while a mock-capable service that was launched
+   * WITH the switch may still be running (soa#605) — called before every
+   * `tunnel.sh up`. "May still be running" = its recorded pid is alive, or its
+   * slot-0 health endpoint answers (a watch child can outlive its recorded pid).
+   */
+  protected async refuseTunnelOverMock(stateDir: string): Promise<void> {
+    const prober = this.getProber();
+    const running: string[] = [];
+    for (const { id, pidAlive } of this.getTunnelState().mockLaunched(stateDir)) {
+      const def = getService(id);
+      const healthUrl = `http://localhost:${def.port}/${def.healthPath.replace(/^\/+/, '')}`;
+      if (pidAlive || (await prober.probe(healthUrl)).ok) running.push(id);
+    }
+    if (running.length > 0) this.error(tunnelRefusal(running));
+  }
+
   /** The HTTP seam for `stack verify --service-identity` (soa#605). */
   protected getIdentityFetch(): IdentityFetch {
     return makeRealIdentityFetch();
@@ -1024,6 +1063,8 @@ export abstract class BaseCommand extends Command {
       withAuthz: authzOverlay?.withAuthz,
       openfgaStoreId: authzOverlay?.storeId,
       withJanusMock: overlays.janusMock?.withJanusMock,
+      // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
+      tunnelAttached: this.tunnelAttached(profile.slot),
     });
 
     return {

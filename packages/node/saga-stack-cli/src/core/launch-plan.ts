@@ -302,6 +302,13 @@ export interface LaunchContext {
   repoRoots: Record<RepoKey, string>;
   /** The up.sh scalar variables, resolved to final strings. */
   tokens: LaunchTokens;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot, so every
+   * process launched from this context is publicly reachable even without
+   * `--tunnel` (no `TUNNEL_DOMAIN`). Forces the mock service verifier switch
+   * empty, exactly as `TUNNEL_DOMAIN` does. Absent ⇒ false.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** One fully-resolved native launch: ready for the runtime to spawn + health-poll. */
@@ -557,12 +564,13 @@ export function resolveLaunchEnv(
   // SAGA_LOCAL=1 is the soa-env local declaration (packages/node/env DESIGN §4);
   // every lane here is a locally-run process, so it applies to all of them.
   // SAGA_LOCAL_SERVICE_IDENTITY=mock (soa#605) asks each API to bind its mock
-  // service verifier; forced empty under --tunnel (core/service-identity.ts).
+  // service verifier; forced empty under --tunnel AND whenever the tunnel is
+  // attached to this slot (core/service-identity.ts).
   const env: Record<string, string> = {
     PINO_LOGGER_LEVEL: ctx.tokens.PINO_LOGGER_LEVEL,
     PINO_LOGGER_ISEXPRESSCONTEXT: ctx.tokens.PINO_LOGGER_ISEXPRESSCONTEXT,
     SAGA_LOCAL: '1',
-    ...serviceIdentityEnv(Boolean(ctx.tokens.TUNNEL_DOMAIN)),
+    ...serviceIdentityEnv(Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
     env[key] = expand(template, tokens, `${service}.launch.env.${key}`);
@@ -710,6 +718,12 @@ export interface LaunchContextInputs {
    * `resolveOverlays()`. Absent/`''` ⇒ cold start (see `OPENFGA_STORE_ID`).
    */
   openfgaStoreId?: string;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot (the runtime
+   * reads it from runtime/tunnel-state.ts BEFORE calling `defaultLaunchContext`).
+   * Carried to `LaunchContext.tunnelAttached`.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** `postgresql://<owner>:<pw>@localhost:<meshPgPort>/<dbname>` — derived from the manifest DatabaseDef. */
@@ -853,5 +867,5 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
       : {}),
   };
 
-  return { ports, repoRoots: inputs.repoRoots, tokens };
+  return { ports, repoRoots: inputs.repoRoots, tokens, ...(inputs.tunnelAttached ? { tunnelAttached: true } : {}) };
 }

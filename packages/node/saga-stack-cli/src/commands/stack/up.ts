@@ -67,6 +67,7 @@ import { REPO_DEFAULT_DIR, resolveRepoRoot } from '../../runtime/scripts.js';
 import {
   SERVICE_IDENTITY_ENV_KEY,
   SERVICE_IDENTITY_MOCK,
+  TUNNEL_ATTACHED_NOTICE,
   TUNNEL_NOTICE,
   serviceIdentityEnv,
   serviceIdentityMode,
@@ -473,7 +474,7 @@ export default class StackUp extends BaseCommand {
       : undefined;
 
     // soa#605: the switch every launched process would get (off under --tunnel).
-    const identity = describeServiceIdentity(flags.tunnel === true);
+    const identity = describeServiceIdentity(flags.tunnel === true, this.tunnelAttached(flags.slot));
 
     const json: Record<string, unknown> = {
       dryRun: true,
@@ -592,7 +593,9 @@ export default class StackUp extends BaseCommand {
     }
 
     const runtime = this.buildRuntime(flags, profile, overlays);
-    const identity = describeServiceIdentity(runtime.tunnel === true);
+    const identity = describeServiceIdentity(runtime.tunnel === true, runtime.launchContext.tunnelAttached === true);
+    // A tunnel this run did not ask for is attached: say once, up front, that the mock is off.
+    if (identity.json.mode === 'off' && runtime.tunnel !== true) this.warn(TUNNEL_ATTACHED_NOTICE);
     const api = makeStackApi(manifest, runtime);
 
     // 1. native bring-up (mesh + topo-wave service launch + M9 auto-pull + AV).
@@ -684,6 +687,9 @@ export default class StackUp extends BaseCommand {
     if (overlays.tunnel && seeded.ok) {
       const script = resolveVendorScript('tunnel.sh');
       const plan = flagMap.tunnel('up');
+      // soa#605: a mock-capable service OUTSIDE this launch set (e.g. `--only`) that an
+      // earlier plain `up` started with the mock switch must not end up behind the tunnel.
+      await this.refuseTunnelOverMock(flags['state-dir'] ?? profile.stateDir);
       await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
       this.log(`tunnel mode: browser plane at https://<svc>.${overlays.tunnel.domain}`);
     }
@@ -1017,16 +1023,22 @@ export function resolveFlagOverlays(
  * The mock service verifier switch as `up` reports it (soa#605): the env every
  * launched process gets, for `--dry-run`, `--output-json` and the text summary.
  */
-function describeServiceIdentity(tunnelled: boolean): {
+function describeServiceIdentity(
+  tunnelFlag: boolean,
+  tunnelAttached: boolean,
+): {
   json: { mode: ServiceIdentityMode; env: Record<string, string> };
   line: string;
 } {
+  const tunnelled = tunnelFlag || tunnelAttached;
   const mode = serviceIdentityMode(tunnelled);
   return {
     json: { mode, env: serviceIdentityEnv(tunnelled) },
     line:
       mode === 'mock'
         ? `service identity: ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} on every launched service (local mock verifier; no tokens)`
-        : TUNNEL_NOTICE,
+        : tunnelFlag
+          ? TUNNEL_NOTICE
+          : TUNNEL_ATTACHED_NOTICE,
   };
 }

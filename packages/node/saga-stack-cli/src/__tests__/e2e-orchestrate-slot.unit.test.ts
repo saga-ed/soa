@@ -56,6 +56,8 @@ function seams(): StackSeams {
     prepIsFresh: () => true,
     prepDbGenerateScan: () => [],
     repoDirExists: () => true,
+    slotSecretStore: () => undefined,
+    tunnelAttached: false,
   };
 }
 

@@ -47,19 +47,34 @@ They must never appear in an infra template, a workflow, a deploy config, a Dock
 entrypoint — and a service that found the switch set outside a local process would refuse to
 start rather than bind the mock.
 
-## `--tunnel` turns it off
+## A tunnel turns it off
 
-A tunnelled stack is reachable from outside, so `ss` does not hand any process the mock:
-under `--tunnel` the switch is forced empty (the services read that as unset) and `up` prints
+A tunnelled stack is reachable from outside, so `ss` does not hand any process the mock. What
+counts is whether the tunnel is **attached**, not which flag one command was given — the tunnel
+(`frpc`) is its own process, started and stopped by `ss stack tunnel up|down`, and it keeps
+running across `ss stack down` and `ss stack restart`.
 
-```
-service identity: the mock verifier is OFF under --tunnel (…) — service-only calls into programs-api and authz-api will be refused.
-```
+- **`ss stack up --tunnel`** forces the switch empty (the services read that as unset) and prints
 
-The command is not refused; browser-driven flows work as before. `--sandbox` keeps the switch.
-The switch is part of programs-api's and authz-api's adoption contract, so moving between a
-plain and a tunnelled stack refuses the already-running process instead of adopting it — stop
-it (`ss stack down`) and re-run.
+  ```
+  service identity: the mock verifier is OFF under --tunnel (…) — service-only calls into programs-api and authz-api will be refused.
+  ```
+
+- **Any slot-0 launch while the tunnel is running** — a plain `ss stack up`, `ss stack restart`,
+  `ss e2e run`, `ss develop …` — does the same, and says the mock is off *because the tunnel is
+  attached*. To get the mock back: `ss stack tunnel down`, then relaunch.
+- **`ss stack tunnel up` refuses** (and `up --tunnel` refuses to start the tunnel) while
+  programs-api or authz-api was launched with the switch and may still be running. Run
+  `ss stack down`, then `ss stack up --tunnel`.
+
+The launch commands themselves are not refused; browser-driven flows work as before.
+`--sandbox` keeps the switch. Peer slots (`--slot N`) are never behind the tunnel — it fronts
+the fixed slot-0 ports — so they keep it too. The switch is part of programs-api's and
+authz-api's adoption contract, so moving between a plain and a tunnelled stack refuses the
+already-running process instead of adopting it — stop it (`ss stack down`) and re-run.
+
+`ss` knows the tunnel is running from the pid file `tunnel.sh` writes. A tunnel client started
+by hand, outside `ss stack tunnel` / `tunnel.sh`, is not seen.
 
 ## Seeing it
 
@@ -86,9 +101,11 @@ exits 1 on any failed link.
 
 sessions-api's lifecycle read (`sessions.lifecycle.batchGet`) is gated by a shared value, not
 by service identity. `ss` generates one value per slot, keeps it in
-`<state dir>/sessions-read-secret` (mode 0600) and hands it to sessions-api
+`<state dir>/sessions-read-secret` (mode 0600; `ss` refuses a state dir or file it does not
+own, or a symbolic link at that path, rather than read or write through it) and hands it to sessions-api
 (`LIFECYCLE_READ_SHARED_SECRET`) and its readers, connect-api and ads-adm-api
-(`SESSIONS_READ_SECRET`), whenever sessions-api is launching. `up` prints the file path, a
+(`SESSIONS_READ_SECRET`), whenever sessions-api is launching — from `ss stack up`, `ss e2e run`
+and `ss develop …` alike. `up` prints the file path, a
 short digest and the holders — never the value. For a hand-run reader (the ads-adm attendance
 sweep), take the value from that file. `SAGA_STACK_SESSIONS_READ_SECRET=off` leaves the
 variables unset.

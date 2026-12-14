@@ -14,9 +14,14 @@
  * `SVCCRED_ENABLED=true`), so the switch is inert anywhere else. Callers do not
  * change: they already send their bare service name locally.
  *
- * `ss` never sets the switch on a stack reachable from outside: under
- * `--tunnel` it is forced empty (which the services read as "unset"), because a
- * mock-verifying process must not sit behind a public name.
+ * `ss` never sets the switch on a stack reachable from outside, because a
+ * mock-verifying process must not sit behind a public name. "Reachable" is the
+ * tunnel's real state, not one command's flag (runtime/tunnel-state.ts):
+ *  - a launch under `--tunnel`, OR any slot-0 launch made while the tunnel
+ *    process is running (`up`, `restart`, `e2e run`, `develop`), forces the
+ *    switch empty, which the services read as "unset";
+ *  - attaching the tunnel (`stack tunnel up`, `up --tunnel`) is refused while a
+ *    mock-capable service launched with the switch may still be running.
  *
  * What the mock does NOT exercise: token minting, issuer and audience checks,
  * expiry, scopes. Those are only covered in a deployed environment — which never
@@ -51,10 +56,42 @@ export function serviceIdentityEnv(tunnelled: boolean): Record<string, string> {
   return { [SERVICE_IDENTITY_ENV_KEY]: tunnelled ? '' : SERVICE_IDENTITY_MOCK };
 }
 
+const REFUSED = 'service-only calls into programs-api and authz-api will be refused.';
+
 /** The one line `up --tunnel` prints. */
 export const TUNNEL_NOTICE =
   `service identity: the mock verifier is OFF under --tunnel (${SERVICE_IDENTITY_ENV_KEY} is not set on a publicly ` +
-  'reachable stack) — service-only calls into programs-api and authz-api will be refused.';
+  `reachable stack) — ${REFUSED}`;
+
+/** The one line a launch prints when it was not asked for a tunnel but one is attached. */
+export const TUNNEL_ATTACHED_NOTICE =
+  `service identity: the mock verifier is OFF because the tunnel is attached (its frpc process is running, so ` +
+  `${SERVICE_IDENTITY_ENV_KEY} is not set) — ${REFUSED} To get it back: \`ss stack tunnel down\`, then relaunch.`;
+
+/**
+ * Does a recorded adopt contract (the launcher's `<id>.env-contract` body: a
+ * JSON object of the guarded launch-env keys) say the service was launched with
+ * the mock switch? Absent or unreadable ⇒ no: nothing this CLI launched.
+ */
+export function contractRecordsMock(body: string | null): boolean {
+  if (body === null) return false;
+  try {
+    const recorded = JSON.parse(body) as Record<string, unknown> | null;
+    return recorded?.[SERVICE_IDENTITY_ENV_KEY] === SERVICE_IDENTITY_MOCK;
+  } catch {
+    return false;
+  }
+}
+
+/** Why attaching the tunnel is refused, and what to do instead. */
+export function tunnelRefusal(services: readonly string[]): string {
+  return (
+    `refusing to attach the tunnel: ${services.join(', ')} ${services.length === 1 ? 'was' : 'were'} launched with ` +
+    `${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} (the local mock service verifier) and may still be running — ` +
+    'a mock-verifying process must not sit behind a public name. Run `ss stack down`, then `ss stack up --tunnel` ' +
+    '(it relaunches every service with the mock off, then starts the tunnel).'
+  );
+}
 
 // ── the topology input ───────────────────────────────────────────────────────
 //

@@ -73,7 +73,7 @@ export default class StackRestart extends BaseCommand {
     only: Flags.string({
       description:
         'restart JUST these services (comma-separated ids), in any slot: stop each, relaunch it with the env the slot gives it. ' +
-        'No other service is stopped or started; no data, cache or checkout is touched. `--slot N` resolves the set bound to slot N.',
+        'No other service is stopped or started; no seed, reset, cache clear or pull happens (the service\'s own launch prep and migrations run as on any launch). `--slot N` resolves the set bound to slot N.',
     }),
     'dry-run': Flags.boolean({
       default: false,

@@ -23,9 +23,11 @@ Nothing is assembled by hand:
   slot's sessions read secret. On top come the few keys the job itself declares. As for a
   service, all of that is layered over your shell's environment.
 - **Checkout — the service's.** The job runs from the service's directory in the checkout this
-  command resolves (`--set`, the per-repo pins, `--dev` — the same flags as `up`). If the slot's
-  running service is serving from a *different* checkout, the run is refused: pass the slot's
-  `--set` (or the pin) so the job runs the code the slot runs.
+  command resolves. **`--slot N` alone is enough when a [worktree set](./worktree-sets.md) is
+  bound to slot N**: the set is resolved from the slot, exactly as `--set <name>` would (and the
+  command says which set). Per-repo pins still win, and `--dev` applies to the rest — the same
+  flags as `up`. If the slot's running service is serving from a *different* checkout than the
+  one resolved, the run is still refused: pass the pin that points at what the slot runs.
 - **Arguments — only the listed ones.** Anything after `--` goes to the job, and must be an
   argument the job declares (`ss stack jobs` shows them):
 
@@ -90,10 +92,33 @@ unset and the command says so.
 | ads-adm-api | `attendance-sweep-plan` | the attendance sweep's plan pass (today and tomorrow) |
 | ads-adm-api | `attendance-sweep` | the sweep pass (re-plan what changed, reconcile closed sessions); accepts `-- --orphan-since YYYY-MM-DD` |
 | ads-adm-api | `attendance-sweep-audit` | the audit pass (rolling recheck of recent days) |
+| programs-api | `scope-edges-backfill` | re-emit the scope-edge snapshot of every live program, period and pod |
+| programs-api | `school-mapping-snapshot` | emit the program-to-school bindings as one snapshot |
 
-Each sets `ADS_ADM_ATTENDANCE_SWEEP_ENABLED=true` — without it the entrypoint logs "skipped" and
+Each sweep job sets `ADS_ADM_ATTENDANCE_SWEEP_ENABLED=true` — without it the entrypoint logs "skipped" and
 exits 0. The sweep's other switches are left alone: export one in your shell to turn it on for a
 run (`--dry-run` lists them and which are set).
+
+### Warming authz-api's programs projection
+
+authz-api answers program-scoped checks from a read model built out of programs-api's events,
+and denies them (`authz_unavailable`) until the first is projected. A seed that writes programs
+rows straight to the database emits nothing, so a freshly seeded or hydrated slot is cold. The
+two programs-api jobs re-emit what the database holds, through programs-api's own outbox in
+**that slot's** programs database:
+
+```bash
+ss stack run-job programs-api scope-edges-backfill --slot 8
+ss stack run-job programs-api school-mapping-snapshot --slot 8
+ss stack verify --slot 8        # "authz programs projection: warm since …"
+```
+
+Both need programs-api **and authz-api** up (the snapshot is lost if nothing is consuming yet),
+set the backfill's apply switch with an explicitly non-production environment, and emit
+snapshots only — running them again is safe. `ss stack up` and `ss stack seed` run the same two
+as online seed steps (`programs-scope-edges-backfill`, `programs-school-mapping-snapshot`) after
+both services are up; `--no-seed` skips them. A checkout whose build lacks the script is skipped
+with a message, not failed.
 
 ## Adding a job
 

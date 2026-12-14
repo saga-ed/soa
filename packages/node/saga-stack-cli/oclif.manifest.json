@@ -5081,10 +5081,12 @@
     "stack:restart": {
       "aliases": [],
       "args": {},
-      "description": "Cleanly bounce the stack NATIVELY (down → clear vite caches → up; no data wipe).",
+      "description": "Cleanly bounce the stack NATIVELY (down → clear vite caches → up; no data wipe; slot 0). With --only <service>: stop and relaunch just that service in any slot, leaving the others and all data alone.",
       "enableJsonFlag": false,
       "examples": [
-        "<%= config.bin %> <%= command.id %>"
+        "<%= config.bin %> <%= command.id %>",
+        "<%= config.bin %> <%= command.id %> --slot 8 --only ads-adm-api",
+        "<%= config.bin %> <%= command.id %> --slot 8 --only sessions-api,ads-adm-api --dry-run"
       ],
       "flags": {
         "coach": {
@@ -5102,6 +5104,12 @@
           "noCacheDefault": true,
           "type": "option"
         },
+        "dry-run": {
+          "allowNo": false,
+          "description": "with --only: print what would be stopped and relaunched, and from which checkout; change nothing",
+          "name": "dry-run",
+          "type": "boolean"
+        },
         "fleek": {
           "description": "override path to the fleek repo checkout",
           "hasDynamicHelp": false,
@@ -5114,6 +5122,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "janus",
+          "type": "option"
+        },
+        "only": {
+          "description": "restart JUST these services (comma-separated ids), in any slot: stop each, relaunch it with the env the slot gives it. No other service is stopped or started; no seed, reset, cache clear or pull happens (the service's own launch prep and migrations run as on any launch). `--slot N` resolves the set bound to slot N.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "only",
           "type": "option"
         },
         "output-json": {

@@ -8,7 +8,7 @@ running locally under `pnpm dev` with HMR; the tunnel is a front door, not a dep
 Because a tunnelled stack is publicly reachable, the local mock service verifier is **off**
 whenever the tunnel is attached: under `--tunnel`, and for anything launched on slot 0 while
 the tunnel is still running (`ss stack down` and `ss stack restart` do not stop it).
-Service-only calls into programs-api and authz-api are refused
+Service-only calls into the services that bind it are refused
 ([service-identity.md](./service-identity.md)).
 
 The canonical use case: **run a live Connect session and invite coworkers to join it** over a

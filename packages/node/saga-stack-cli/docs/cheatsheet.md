@@ -178,7 +178,32 @@ ss stack jobs --slot 8
 ss stack run-job ads-adm-api attendance-sweep-plan --slot 8
 ss stack run-job ads-adm-api attendance-sweep --slot 8
 ss stack run-job ads-adm-api attendance-sweep --slot 8 --every 15m    # until Ctrl-C, never overlapping
+ss stack run-job programs-api scope-edges-backfill --slot 8           # warm authz-api's programs projection (1 of 2)
+ss stack run-job programs-api school-mapping-snapshot --slot 8        # … (2 of 2); `ss stack verify --slot 8` reports warm/cold
 ```
+
+---
+
+## Restart one service (any slot)
+
+```bash
+ss stack restart --slot 8 --only ads-adm-api              # stop it, relaunch it; nothing else is touched
+ss stack restart --slot 8 --only sessions-api,ads-adm-api # several, relaunched in dependency order
+ss stack restart --slot 8 --only ads-adm-api --dry-run    # what would be stopped, and from which checkout
+```
+
+The service comes back with the env the slot's bring-up gives it — the slot's URLs, the
+[mock verifier switch and loopback bind](./service-identity.md), the slot's existing sessions
+read secret, and the `--with` overlay the slot is running. `--slot N` resolves the
+[set](./worktree-sets.md) bound to slot N, so the relaunch is from the slot's checkouts. **No
+other service is stopped or started; no seed, reset, cache clear or pull happens.** It refuses
+(before stopping anything) when a dependency is down, when the service is serving from a
+different checkout than the one resolved, under the tunnel, and for `authz-sync`. The service's
+own migrations and build prep run as on any launch.
+
+Use it after pulling a service's checkout in a slot. The whole-stack `ss stack restart` (no
+`--only`) is still slot 0 only: it takes no set or overlay, and clears caches and pulls
+checkouts that are shared.
 
 ---
 
@@ -191,6 +216,7 @@ ss stack run-job ads-adm-api attendance-sweep --slot 8 --every 15m    # until Ct
 | Port band | base | base + `N×1000` |
 | State dir | `/tmp/sds-synthetic` | `/tmp/sds-synthetic-sN` |
 | `cold-start`/`restart`/`overlay`/`--tunnel` | ✓ | ✗ (backend sub-stack only) |
+| `restart --only <service>` | ✓ | ✓ |
 
 There's no global "which slots are up" view: `ss set list` (ACTIVE column) covers slots with a
 defined set; `ss stack status --slot N` probes one slot.

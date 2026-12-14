@@ -1,0 +1,108 @@
+# Jobs — running a service's short-lived task in a slot
+
+Some of a service's work is not its long-running process. Deployed, it is a short-lived task
+started on a schedule from the same image with a different command — a planning pass, a sweep, a
+nightly sync. `ss stack up` launches each service as one long-running process and never runs
+these. **`ss stack run-job` does**: once, in the foreground, against a slot that is already up.
+
+```bash
+ss stack jobs --slot 8                                        # what can run here, and is the slot ready
+ss stack run-job ads-adm-api attendance-sweep-plan --slot 8   # the plan pass
+ss stack run-job ads-adm-api attendance-sweep --slot 8        # the sweep pass
+```
+
+The job's output streams to your terminal and **the job's exit code is the command's exit code**.
+
+## What the job gets
+
+Nothing is assembled by hand:
+
+- **Environment — the service's own.** The env is resolved by the same code that launches the
+  service in that slot: the slot's URLs and databases, the
+  [mock service identity switch](./service-identity.md), and — for a service that holds it — the
+  slot's sessions read secret. On top come the few keys the job itself declares. As for a
+  service, all of that is layered over your shell's environment.
+- **Checkout — the service's.** The job runs from the service's directory in the checkout this
+  command resolves (`--set`, the per-repo pins, `--dev` — the same flags as `up`). If the slot's
+  running service is serving from a *different* checkout, the run is refused: pass the slot's
+  `--set` (or the pin) so the job runs the code the slot runs.
+- **Arguments — only the listed ones.** Anything after `--` goes to the job, and must be an
+  argument the job declares (`ss stack jobs` shows them):
+
+  ```bash
+  ss stack run-job ads-adm-api attendance-sweep --slot 8 -- --orphan-since 2026-11-01
+  ```
+
+## Preconditions: it refuses, it never fixes
+
+Before starting, `run-job` checks that the service and everything it depends on answer their
+health checks, and that the job's built entrypoint exists. If not, it says which service is down
+(or that the slot is not up) and exits. **A job never starts, restarts, stops or builds anything**
+— bring the slot up with `ss stack up` first.
+
+## Looking before running
+
+```bash
+ss stack run-job ads-adm-api attendance-sweep --slot 8 --dry-run
+```
+
+prints the resolved command, the checkout, the services that must be healthy, and the env **key
+names** grouped by where they come from. No value is printed — not a URL, not a connection
+string — and secret-backed keys are marked `(masked)`; the sessions read secret is shown only as
+its short id, as `up` shows it. `--json` (or `--output-json`) gives the same as JSON; on a real
+run it also sends the job's own stdout to stderr, so stdout carries the JSON summary alone.
+
+## Repeating: `--every`
+
+```bash
+ss stack run-job ads-adm-api attendance-sweep --slot 8 --every 15m
+```
+
+repeats the job in the foreground until you interrupt it (Ctrl-C), printing each run's exit code.
+Units are `s`, `m`, `h`. Runs never overlap: the next starts only after the previous has exited —
+at the interval after the previous start, or at once if a run took longer than the interval. A
+failed run does not stop the loop. There is no scheduler, no daemon and nothing written to disk;
+when the command ends (exit 130), so does the repetition.
+
+## Jobs, the tunnel and the mock verifier
+
+A job is a client, not a listener: it binds no port and no mock verifier, so the listen-address
+checks `up` makes on a service do not apply to it. The switch itself is decided exactly as for
+the service. With [the tunnel attached](./service-identity.md#a-tunnel-turns-it-off) to slot 0, a
+job gets the same **empty** switch its service gets, and says so. A job definition cannot set the
+switch, the bind key or a secret-backed key.
+
+One limit: a job resolves the plain local env. If the slot was started with `--sandbox` or
+`--tunnel`, the service also carries that lane's URL overrides, which a job does not get.
+
+## The sessions read secret
+
+sessions-api and its readers share one generated value per slot
+([details](./service-identity.md#the-sessions-read-secret-separate-also-local-only)). A job of a
+holder is handed the slot's **existing** value — `run-job` never generates one, since a new value
+would be one the running sessions-api does not hold. If the slot has none, the variable stays
+unset and the command says so.
+
+## The jobs today
+
+| Service | Job | What it is |
+|---|---|---|
+| ads-adm-api | `attendance-sweep-plan` | the attendance sweep's plan pass (today and tomorrow) |
+| ads-adm-api | `attendance-sweep` | the sweep pass (re-plan what changed, reconcile closed sessions); accepts `-- --orphan-since YYYY-MM-DD` |
+| ads-adm-api | `attendance-sweep-audit` | the audit pass (rolling recheck of recent days) |
+
+Each sets `ADS_ADM_ATTENDANCE_SWEEP_ENABLED=true` — without it the entrypoint logs "skipped" and
+exits 0. The sweep's other switches are left alone: export one in your shell to turn it on for a
+run (`--dry-run` lists them and which are set).
+
+## Adding a job
+
+A job is an entry in `src/core/manifest/jobs.ts`: the service it belongs to, an id, a description,
+the command (argv, run from the service's directory — the deployed task's command, relative to
+it), the arguments it accepts, any env beyond the service's own, and the built files it needs. Add
+one only when its entrypoint and arguments are certain from the owning repo's default branch. The
+commands read jobs through a `JobSource`, so another source can supply them later.
+
+`ss stack verify` does not run jobs.
+
+← [service identity](./service-identity.md) · [verify](./verify.md)

@@ -21,7 +21,7 @@ byte-identical; the rest diverge, each with its own comment
 
 ## Reference surface
 
-This package's own [`docs/`](./docs/) (18 files) is the reference — start
+This package's own [`docs/`](./docs/) (20 files) is the reference — start
 at [`docs/getting-started.md`](./docs/getting-started.md); don't
 duplicate that ground here.
 

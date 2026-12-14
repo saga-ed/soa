@@ -338,7 +338,7 @@ const TOKEN_RE = /\$\{([A-Z0-9_]+)\}/g;
  * /context drift, never a silent passthrough. `where` is folded into the error
  * so the audit pinpoints which launch env var broke.
  */
-function expand(template: string, tokens: Record<string, string | undefined>, where: string): string {
+export function expandLaunchTokens(template: string, tokens: Record<string, string | undefined>, where: string): string {
   return template.replace(TOKEN_RE, (_match, name: string) => {
     const value = tokens[name];
     if (value === undefined) {
@@ -575,7 +575,7 @@ export function resolveLaunchEnv(
     ...identityLaunchEnv(service, def.bind, Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
-    env[key] = expand(template, tokens, `${service}.launch.env.${key}`);
+    env[key] = expandLaunchTokens(template, tokens, `${service}.launch.env.${key}`);
   }
 
   // M13 LISTEN-PORT FIX: a backend whose listen port is env-driven
@@ -624,7 +624,7 @@ function laneBaseUrl(service: ServiceId, lane: Lane, ctx: LaunchContext, m: Mani
     return `http://localhost:${port}`;
   }
   const tokens = ctx.tokens as unknown as Record<string, string | undefined>;
-  return expand(def.lane[lane], tokens, `${service}.lane.${lane}`);
+  return expandLaunchTokens(def.lane[lane], tokens, `${service}.lane.${lane}`);
 }
 
 /** Concatenate a lane base URL and a health path, collapsing the seam slash. */
@@ -653,7 +653,7 @@ export function launchPlan(
     return {
       id,
       cwd: joinPath(ctx.repoRoots[def.repo], def.subpath),
-      command: expand(def.launch.cmd, ctx.tokens as unknown as Record<string, string>, `${id}.launch.cmd`),
+      command: expandLaunchTokens(def.launch.cmd, ctx.tokens as unknown as Record<string, string>, `${id}.launch.cmd`),
       env: resolveLaunchEnv(id, lane, ctx, m),
       healthUrl: healthUrlFor(base, def.healthPath),
       healthPath: def.healthPath,

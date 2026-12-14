@@ -56,6 +56,9 @@ import { makeMockExposureProbe, makeRealIdentityFetch } from './runtime/service-
 import type { IdentityFetch, MockExposureProbe } from './runtime/service-identity.js';
 import { makeTunnelState } from './runtime/tunnel-state.js';
 import type { TunnelState } from './runtime/tunnel-state.js';
+import { makeProcessInterrupt, makeRealJobRunner } from './runtime/job-runner.js';
+import type { Interrupt, JobRunner } from './runtime/job-runner.js';
+import type { LaunchContext } from './core/launch-plan.js';
 import { tunnelRefusal } from './core/service-identity.js';
 import { getService } from './core/manifest/index.js';
 import { resolveIamUrl } from './core/login.js';
@@ -999,6 +1002,73 @@ export abstract class BaseCommand extends Command {
     return repoContextFromFlags(flags as Record<string, unknown>);
   }
 
+  /**
+   * The ONE place a slot's `LaunchContext` is assembled from resolved inputs —
+   * shared by `buildNativeRuntime` (every launch path) and `jobLaunchContext`
+   * (`stack run-job`), so a job resolves its env against exactly what a launch
+   * of its service does.
+   */
+  private slotLaunchContext(a: {
+    profile: InstanceProfile;
+    stateDir: string;
+    repoRoots: Record<ManifestRepoKey, string>;
+    vendorDir: string;
+    overlays: NativeOverlays;
+    authzOverlay?: { withAuthz: boolean; storeId?: string };
+    rtsmFleetPath?: string;
+  }): LaunchContext {
+    const { profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath } = a;
+    return defaultLaunchContext({
+      stateDir,
+      repoRoots,
+      vendorDir,
+      portOverrides: profile.portOverrides,
+      meshOffset: profile.meshOffset,
+      pinoLevel: process.env.PINO_LOGGER_LEVEL,
+      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
+      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
+      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
+      sandbox: overlays.sandbox,
+      tunnel: overlays.tunnel,
+      rtsmFleetPath,
+      withAuthz: authzOverlay?.withAuthz,
+      openfgaStoreId: authzOverlay?.storeId,
+      withJanusMock: overlays.janusMock?.withJanusMock,
+      // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
+      tunnelAttached: this.tunnelAttached(profile.slot),
+    });
+  }
+
+  /**
+   * The launch context a JOB of this slot resolves against (soa#605) — the plain
+   * stack-lane context of `buildNativeRuntime`, built WITHOUT its side effects: a
+   * job joins a running slot, so nothing is generated, written or claimed here.
+   * The slot's generated rtsm fleet file is referenced only when `up` already
+   * wrote it. The tunnel is read live, as for every launch.
+   */
+  protected jobLaunchContext(flags: NativeRuntimeFlags, profile: InstanceProfile): { ctx: LaunchContext; stateDir: string } {
+    const sctx: ScriptContext = this.scriptContextFromFlags(flags);
+    const repoRoots = {} as Record<ManifestRepoKey, string>;
+    for (const repo of Object.keys(REPO_DEFAULT_DIR) as ManifestRepoKey[]) {
+      repoRoots[repo] = resolveRepoRoot(repo, sctx);
+    }
+    const vendorDir = dirname(resolveVendorScript('rtsm-fleet-local.json'));
+    const stateDir = flags['state-dir'] ?? profile.stateDir;
+    const slotFleet = `${stateDir}/rtsm-fleet-s${profile.slot}.json`;
+    const rtsmFleetPath = profile.slot > 0 && this.getRepoDirCheck()(slotFleet) ? slotFleet : undefined;
+    return { ctx: this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays: {}, rtsmFleetPath }), stateDir };
+  }
+
+  /** The job process seam (soa#605) — production is the only place a job is spawned. */
+  protected getJobRunner(): JobRunner {
+    return makeRealJobRunner();
+  }
+
+  /** The interruption seam for `stack run-job` (soa#605) — production listens for SIGINT / SIGTERM. */
+  protected getInterrupt(): Interrupt {
+    return makeProcessInterrupt();
+  }
+
   protected buildNativeRuntime(
     flags: NativeRuntimeFlags,
     profile: InstanceProfile,
@@ -1056,25 +1126,7 @@ export abstract class BaseCommand extends Command {
       }
     }
 
-    const launchContext = defaultLaunchContext({
-      stateDir,
-      repoRoots,
-      vendorDir,
-      portOverrides: profile.portOverrides,
-      meshOffset: profile.meshOffset,
-      pinoLevel: process.env.PINO_LOGGER_LEVEL,
-      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
-      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
-      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
-      sandbox: overlays.sandbox,
-      tunnel: overlays.tunnel,
-      rtsmFleetPath,
-      withAuthz: authzOverlay?.withAuthz,
-      openfgaStoreId: authzOverlay?.storeId,
-      withJanusMock: overlays.janusMock?.withJanusMock,
-      // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
-      tunnelAttached: this.tunnelAttached(profile.slot),
-    });
+    const launchContext = this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath });
 
     return {
       lane: 'stack',

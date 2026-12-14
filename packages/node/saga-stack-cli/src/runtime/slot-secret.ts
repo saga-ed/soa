@@ -34,7 +34,17 @@ import { READ_SECRET_ENV_VAR, SESSIONS_READ_SECRET_FILE } from '../core/sessions
 import type { SlotReadSecret } from '../core/sessions-read-secret.js';
 
 /** Resolve (creating on first use) the slot's read secret; `undefined` when opted out. */
-export type SlotSecretStore = (stateDir: string) => SlotReadSecret | undefined;
+export type SlotSecretStore = (stateDir: string, opts?: SlotSecretOptions) => SlotReadSecret | undefined;
+
+export interface SlotSecretOptions {
+  /**
+   * `false` ⇒ READ ONLY: return the slot's existing value, or `undefined` when
+   * there is none — nothing is created, removed or re-generated. For a caller
+   * that joins a running slot (`ss stack run-job`): a value generated now would
+   * be one the slot's sessions-api does not hold. Default `true`.
+   */
+  create?: boolean;
+}
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 12);
 
@@ -80,12 +90,19 @@ function readOwned(path: string): string | null {
 }
 
 export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env): SlotSecretStore {
-  return (stateDir: string): SlotReadSecret | undefined => {
+  return (stateDir: string, opts: SlotSecretOptions = {}): SlotReadSecret | undefined => {
     if (env[READ_SECRET_ENV_VAR]?.trim().toLowerCase() === 'off') return undefined;
     const path = join(stateDir, SESSIONS_READ_SECRET_FILE);
+    const create = opts.create !== false;
 
-    mkdirSync(stateDir, { recursive: true });
-    const dir = lstatSync(stateDir);
+    if (create) mkdirSync(stateDir, { recursive: true });
+    let dir: Stats;
+    try {
+      dir = lstatSync(stateDir);
+    } catch (err) {
+      if (!create && (err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw err;
+    }
     if (!dir.isDirectory()) refuse(stateDir, 'the state dir is not a real directory');
     if (!mine(dir)) refuse(stateDir, 'the state dir is owned by another user');
 
@@ -93,9 +110,11 @@ export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env): SlotS
     if (existing !== null) {
       const value = existing.trim();
       if (VALID.test(value)) return { value, id: digest(value), path };
+      if (!create) return undefined;
       // A malformed file of OUR OWN is in the way: remove it, then create afresh.
       unlinkSync(path);
     }
+    if (!create) return undefined;
     const value = randomBytes(32).toString('hex');
     try {
       writeFileSync(path, `${value}\n`, { mode: 0o600, flag: 'wx' });

@@ -118,6 +118,33 @@ describe('makeSlotSecretStore', () => {
   });
 });
 
+describe('read-only (`create: false`) — a job joining a running slot', () => {
+  it('returns the existing value and changes nothing', () => {
+    const made = makeSlotSecretStore({})(dir)!;
+    expect(makeSlotSecretStore({})(dir, { create: false })).toEqual(made);
+  });
+
+  it('never creates: no state dir, no file, a malformed file — all undefined, all left as found', () => {
+    const missing = join(dir, 'state-s8');
+    expect(makeSlotSecretStore({})(missing, { create: false })).toBeUndefined();
+    expect(() => statSync(missing)).toThrow();
+
+    expect(makeSlotSecretStore({})(dir, { create: false })).toBeUndefined();
+    expect(() => statSync(join(dir, SESSIONS_READ_SECRET_FILE))).toThrow();
+
+    writeFileSync(join(dir, SESSIONS_READ_SECRET_FILE), 'not a secret\n', { mode: 0o600 });
+    expect(makeSlotSecretStore({})(dir, { create: false })).toBeUndefined();
+    expect(readFileSync(join(dir, SESSIONS_READ_SECRET_FILE), 'utf8')).toBe('not a secret\n');
+  });
+
+  it('still refuses a symbolic link, and honours the opt-out', () => {
+    writeFileSync(join(dir, 'elsewhere'), `${'a'.repeat(64)}\n`);
+    symlinkSync(join(dir, 'elsewhere'), join(dir, SESSIONS_READ_SECRET_FILE));
+    expect(() => makeSlotSecretStore({})(dir, { create: false })).toThrow(/symbolic link/);
+    expect(makeSlotSecretStore({ SAGA_STACK_SESSIONS_READ_SECRET: 'off' })(dir, { create: false })).toBeUndefined();
+  });
+});
+
 describe('who holds the read secret', () => {
   const secret = { value: 'a'.repeat(64), id: 'abcdef012345', path: '/x/sessions-read-secret' };
 

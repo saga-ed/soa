@@ -37,9 +37,9 @@ export const READ_SECRET_ENV_VAR = 'SAGA_STACK_SESSIONS_READ_SECRET';
  *    `apps/node/connectv3-api/src/config.ts:146`, `SESSIONS_READ_SECRET`).
  *  - ads-adm-api  — the attendance sweep's reconcile pass (sds
  *    `apps/node/ads-adm-api/src/bin/attendance-sweep.ts:170`, `SESSIONS_READ_SECRET`).
- *    The sweep is a separate bin a developer runs by hand; the API process never
- *    reads the variable, so the launch-env entry is there for anything spawned
- *    FROM that environment and the file is what a hand-run sweep uses.
+ *    The sweep is a separate bin; the API process never reads the variable. The
+ *    sweep is run with `ss stack run-job` (core/jobs.ts), which resolves the
+ *    service's env and hands the job the slot's EXISTING value.
  * No other reader exists in program-hub, qboard, coach, sds or saga-dash
  * (searched 2026-12-14).
  */

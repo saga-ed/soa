@@ -165,8 +165,8 @@ own, or a symbolic link at that path, rather than read or write through it) and 
 (`LIFECYCLE_READ_SHARED_SECRET`) and its readers, connect-api and ads-adm-api
 (`SESSIONS_READ_SECRET`), whenever sessions-api is launching — from `ss stack up`, `ss e2e run`
 and `ss develop …` alike. `up` prints the file path, a
-short digest and the holders — never the value. For a hand-run reader (the ads-adm attendance
-sweep), take the value from that file. `SAGA_STACK_SESSIONS_READ_SECRET=off` leaves the
+short digest and the holders — never the value. The ads-adm attendance sweep is run with
+`ss stack run-job` ([jobs](./jobs.md)), which hands it the slot's value. `SAGA_STACK_SESSIONS_READ_SECRET=off` leaves the
 variables unset.
 
-← [verify](./verify.md) · [tunnel](./tunnel.md)
+← [verify](./verify.md) · [tunnel](./tunnel.md) · [jobs](./jobs.md)

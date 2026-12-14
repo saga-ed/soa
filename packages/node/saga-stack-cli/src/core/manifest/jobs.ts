@@ -1,0 +1,89 @@
+/**
+ * The job manifest (soa#605) — PURE data, today's one source of jobs.
+ *
+ * A job is work a service does as a short-lived task instead of in its
+ * long-running process. Deployed, each of these is a scheduled task started from
+ * the service's own image with a different command; here it is the same
+ * entrypoint run from the service's checkout (docs/jobs.md).
+ *
+ * Add a job ONLY when its entrypoint, arguments and switches are certain from
+ * the owning repo's default branch — name the files you read in the comment.
+ * `core/jobs.ts` consumes a `JobSource`, so a composed mesh manifest can supply
+ * the list later without touching the callers.
+ */
+
+import type { JobDef } from './types.js';
+
+/**
+ * ads-adm-api's attendance sweep. Read from student-data-system main:
+ *  - `apps/node/ads-adm-api/src/bin/attendance-sweep.ts` — the entrypoint. Exit
+ *    0 = done or skipped, 1 = failed, 2 = bad usage. It returns before touching
+ *    anything unless `ADS_ADM_ATTENDANCE_SWEEP_ENABLED` is `true`.
+ *  - `apps/node/ads-adm-api/src/bin/attendance-sweep-args.ts` — `--mode
+ *    plan|sweep|audit`; `--orphan-since YYYY-MM-DD` with `--mode sweep` only.
+ *  - `infra/ads-adm-api/attendance-sweep-schedule-template.yaml` — the deployed
+ *    task: `node apps/node/ads-adm-api/dist/bin/attendance-sweep.js --mode <mode>`
+ *    from the image root, one schedule per mode.
+ *  - `apps/node/ads-adm-api/tsup.config.ts` — every `src/**` file is a build
+ *    entry, so the service's own `pnpm dev` / `pnpm build` produces
+ *    `dist/bin/attendance-sweep.js`.
+ *
+ * It reads sessions-api's lifecycle surface with the slot's sessions read
+ * secret (`SESSIONS_READ_SECRET`, core/sessions-read-secret.ts), which the
+ * service's launch env already carries; nothing here names it.
+ */
+const SWEEP_ENTRY = 'dist/bin/attendance-sweep.js';
+
+/** Off unless exported in the caller's shell — each is a rollout switch of the sweep. */
+const SWEEP_SWITCHES = [
+  'ADS_ADM_SWEEP_OUTCOMES_ENABLED',
+  'ADS_ADM_SWEEP_SETTLED_FIGURES_ENABLED',
+  'ADS_ADM_SWEEP_ROW_WRITES_ENABLED',
+  'ADS_ADM_SWEEP_ROW_WRITES_FROM',
+  'ADS_ADM_SWEEP_REPLAN_GUARD_ENABLED',
+  'ADS_ADM_PAGE_READ_NO_WRITE_ENABLED',
+] as const;
+
+function sweep(id: string, mode: 'plan' | 'sweep' | 'audit', description: string, schedule: string): JobDef {
+  return {
+    id,
+    service: 'ads-adm-api',
+    description,
+    command: ['node', SWEEP_ENTRY, '--mode', mode],
+    // The job is dark without it: the entrypoint logs "skipped" and exits 0.
+    env: { ADS_ADM_ATTENDANCE_SWEEP_ENABLED: 'true' },
+    switches: SWEEP_SWITCHES,
+    requires: [SWEEP_ENTRY],
+    schedule,
+  };
+}
+
+export const JOBS: readonly JobDef[] = [
+  sweep(
+    'attendance-sweep-plan',
+    'plan',
+    'Attendance sweep, plan pass: plans the session ledger for today and tomorrow.',
+    'deployed: a few times before the school day',
+  ),
+  {
+    ...sweep(
+      'attendance-sweep',
+      'sweep',
+      'Attendance sweep, sweep pass: re-plans what changed and reconciles closed sessions against sessions-api.',
+      'deployed: every 15 minutes',
+    ),
+    args: [
+      {
+        flag: '--orphan-since',
+        value: { pattern: '\\d{4}-\\d{2}-\\d{2}', hint: 'YYYY-MM-DD' },
+        description: 'one manual run whose orphan check looks back to this date (never on the schedule)',
+      },
+    ],
+  },
+  sweep(
+    'attendance-sweep-audit',
+    'audit',
+    'Attendance sweep, audit pass: the rolling recheck of recent days.',
+    'deployed: nightly',
+  ),
+];

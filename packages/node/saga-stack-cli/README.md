@@ -16,7 +16,7 @@ you have to reverse-engineer.
 > [verify](./docs/verify.md) · [snapshots](./docs/snapshots.md) · [e2e](./docs/e2e.md) ·
 > [develop](./docs/develop.md) · [tunnel](./docs/tunnel.md) · [hydrate](./docs/hydrate.md) ·
 > [integration](./docs/integration.md) · [instrumentation](./docs/instrumentation.md) ·
-> [service identity](./docs/service-identity.md)).
+> [service identity](./docs/service-identity.md) · [jobs](./docs/jobs.md)).
 
 ```bash
 ss stack up --only scheduling-api,sessions-api   # boot just those + their deps

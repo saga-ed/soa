@@ -255,8 +255,60 @@ export interface MeshDef {
   timeoutSec: number;
 }
 
+/**
+ * An argument a job accepts after `--` on `ss stack run-job`. Anything not
+ * listed is refused before the job starts.
+ */
+export interface JobArgDef {
+  /** The flag as typed, e.g. `--orphan-since`. */
+  flag: string;
+  /** Present ⇒ the flag takes one value matching `pattern` (a whole-string regex source). */
+  value?: { pattern: string; hint: string };
+  description: string;
+}
+
+/**
+ * A JOB: work a service does NOT as its long-running process but as a
+ * short-lived task — deployed, a scheduled task started from the service's image
+ * with a different command. `ss stack run-job` runs one once, in the foreground,
+ * from the service's checkout, in the env the service's own process gets in that
+ * slot (docs/jobs.md). Pure data; the logic lives in `core/jobs.ts`.
+ */
+export interface JobDef {
+  /** Unique within its service, e.g. `attendance-sweep-plan`. */
+  id: string;
+  /** The service whose checkout, launch env and dependencies the job runs with. */
+  service: ServiceId;
+  description: string;
+  /**
+   * argv, run from the service's checkout dir (`<repo root>/<subpath>`) with no
+   * shell. Mirrors the deployed task's command, relative to the service dir.
+   */
+  command: readonly string[];
+  /** Arguments the caller may append after `--`. Absent ⇒ none. */
+  args?: readonly JobArgDef[];
+  /**
+   * Env set ON TOP of the service's resolved launch env (`${TOKEN}` templates are
+   * expanded like `ServiceDef.launch.env`). Keep it to what the job cannot run
+   * without; everything else is the service's own env.
+   */
+  env?: Readonly<Record<string, string>>;
+  /**
+   * Names of optional switches the job reads. `ss` never sets them: a caller
+   * exports one in their shell (the job inherits the shell env, as a service
+   * does). Listed so `jobs` and `--dry-run` can show them.
+   */
+  switches?: readonly string[];
+  /** Files (relative to the service dir) that must exist — typically the built entrypoint. */
+  requires?: readonly string[];
+  /** How the deployed task is scheduled, in words (shown by `ss stack jobs`). */
+  schedule?: string;
+}
+
 export interface Manifest {
   services: Readonly<Record<ServiceId, ServiceDef>>;
   databases: Readonly<Record<DbId, DatabaseDef>>;
   mesh: Readonly<Record<MeshId, MeshDef>>;
+  /** Jobs (docs/jobs.md). Optional so a hand-built manifest need not carry any. */
+  jobs?: readonly JobDef[];
 }

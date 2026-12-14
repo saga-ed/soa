@@ -168,6 +168,20 @@ ss stack tunnel                              # share the running stack
 
 ---
 
+## Run a service's job (a scheduled task, by hand)
+
+The slot must already be up; the job gets the service's own env and checkout, and its exit code is
+the command's. `--dry-run` shows the command and env key names (no values). See [jobs](./jobs.md).
+
+```bash
+ss stack jobs --slot 8
+ss stack run-job ads-adm-api attendance-sweep-plan --slot 8
+ss stack run-job ads-adm-api attendance-sweep --slot 8
+ss stack run-job ads-adm-api attendance-sweep --slot 8 --every 15m    # until Ctrl-C, never overlapping
+```
+
+---
+
 ## Slots at a glance
 
 | | Slot 0 | Slots 1–9 |
@@ -188,6 +202,6 @@ defined set; `ss stack status --slot N` probes one slot.
 [sub-stacks](./sub-stacks-and-bundles.md) · [slots](./slots.md) · [worktree-sets](./worktree-sets.md) ·
 [verify](./verify.md) · [snapshots](./snapshots.md) · [e2e](./e2e.md) · [e2e-flows](./e2e-flows.md) ·
 [integration](./integration.md) · [cold-start](./cold-start.md) ·
-[instrumentation](./instrumentation.md) · [faq](./faq.md)
+[instrumentation](./instrumentation.md) · [jobs](./jobs.md) · [faq](./faq.md)
 </content>
 </invoke>

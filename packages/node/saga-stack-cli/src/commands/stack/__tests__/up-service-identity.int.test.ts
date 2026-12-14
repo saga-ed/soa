@@ -171,6 +171,85 @@ describe('stack up — the per-slot sessions read secret', () => {
   });
 });
 
+describe('stack up --dry-run — the read secret keys and the seed line', () => {
+  const proto = BaseCommand.prototype as unknown as Record<string, (...a: never[]) => unknown>;
+
+  // The test run opts out of the real store globally; these tests are about the opted-in plan.
+  beforeEach(() => {
+    vi.stubEnv('SAGA_STACK_SESSIONS_READ_SECRET', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('shows who would hold the read secret and under which key, masked — as a real up does — and generates nothing', async () => {
+    const asked: ({ create?: boolean } | undefined)[] = [];
+    vi.spyOn(proto, 'getSlotSecretStore').mockReturnValue(((stateDir: string, opts?: { create?: boolean }) => {
+      asked.push(opts);
+      return { value: SENTINEL, id: 'abc123def456', path: `${stateDir}/sessions-read-secret` };
+    }) as never);
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
+
+    expect(asked).toEqual([{ create: false }]);
+    expect(out()).not.toContain(SENTINEL);
+    const line = printed.find((l) => l.startsWith('sessions read secret:'))!;
+    expect(line).toMatch(/per-slot value in .*\/sessions-read-secret \(0600, id abc123def456\) -> /);
+    expect(line).toContain('sessions-api LIFECYCLE_READ_SHARED_SECRET=<masked>');
+    expect(line).toContain('ads-adm-api SESSIONS_READ_SECRET=<masked>');
+    expect(launches).toEqual([]);
+  });
+
+  it('a slot with no value yet: says up would generate one, still names the keys; JSON carries names only', async () => {
+    vi.spyOn(proto, 'getSlotSecretStore').mockReturnValue((() => undefined) as never);
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--slot', '3', ...WS], config);
+    expect(out()).toMatch(/sessions read secret: none yet for this slot — up generates one in .*sessions-read-secret \(0600\) -> sessions-api LIFECYCLE_READ_SHARED_SECRET=<masked>/);
+
+    printed.length = 0;
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--output-json', ...WS], config);
+    const json = JSON.parse(out()) as { sessionsReadSecret: { state: string; id: string | null; services: string[]; env: Record<string, Record<string, string>> } };
+    expect(json.sessionsReadSecret).toMatchObject({
+      state: 'would-generate',
+      id: null,
+      services: ['sessions-api', 'ads-adm-api'],
+      env: { 'sessions-api': { LIFECYCLE_READ_SHARED_SECRET: '<masked>' }, 'ads-adm-api': { SESSIONS_READ_SECRET: '<masked>' } },
+    });
+  });
+
+  it('an unusable secret file does not fail the dry-run; no holder in the launch set prints nothing', async () => {
+    vi.spyOn(proto, 'getSlotSecretStore').mockReturnValue((() => {
+      throw new Error('owned by another user');
+    }) as never);
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
+    expect(out()).toContain('sessions read secret: none yet for this slot');
+
+    printed.length = 0;
+    await StackUp.run(['--only', 'iam-api', '--dry-run', ...WS], config);
+    expect(out()).not.toContain('sessions read secret');
+  });
+
+  it('opted out: says the keys stay unset', async () => {
+    vi.stubEnv('SAGA_STACK_SESSIONS_READ_SECRET', 'off');
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
+    expect(out()).toContain('sessions read secret: opted out (SAGA_STACK_SESSIONS_READ_SECRET=off) — left unset on sessions-api, ads-adm-api');
+  });
+
+  it('--no-seed: the dry-run does NOT say it will seed, in text or JSON', async () => {
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--no-seed', ...WS], config);
+    expect(out()).toMatch(/native partial-stack: would launch \d+ service\(s\); no seed \(--no-seed: launch only\)/);
+    expect(out()).not.toMatch(/and seed/);
+    expect(out()).not.toMatch(/^ {2}(offline|online):/m);
+
+    printed.length = 0;
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--no-seed', '--output-json', ...WS], config);
+    expect((JSON.parse(out()) as { seed: unknown }).seed).toEqual({ noSeed: true, offline: [], online: [], skipped: [] });
+
+    // Without the flag the seed plan is still shown.
+    printed.length = 0;
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
+    expect(out()).toMatch(/would launch \d+ service\(s\) and seed/);
+  });
+});
+
 describe('stack verify --service-identity', () => {
   it('passes when each mock binder accepts the bare name and refuses no header; other callees are skipped', async () => {
     await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config);

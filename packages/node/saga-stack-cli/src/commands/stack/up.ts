@@ -36,6 +36,12 @@
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import {
+  READ_SECRET_ENV_KEYS,
+  READ_SECRET_ENV_VAR,
+  SESSIONS_READ_SECRET_FILE,
+  readSecretHolders,
+} from '../../core/sessions-read-secret.js';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import type { NativeOverlays, WorkspaceFlags } from '../../base-command.js';
@@ -80,6 +86,9 @@ import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
 /** `--sandbox <name>` shape gate (up.sh ~2154; the composition API's IDENTIFIER shape). */
 const SANDBOX_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,39}$/;
+
+/** What stands in for a secret value wherever a plan is printed. */
+const MASKED = '<masked>';
 
 export default class StackUp extends BaseCommand {
   static description =
@@ -471,9 +480,16 @@ export default class StackUp extends BaseCommand {
 
     // For --only, also resolve the SEED plan over the active closure (the same
     // plan the native path would run) so the dry-run proves the full M4 picture.
-    const seedPlan = isOnly
+    // `--no-seed` runs no seed phase at all, so none is planned or shown.
+    const noSeed = flags['no-seed'] === true;
+    const seedPlan = isOnly && !noSeed
       ? composeSeedPlan(this.seedSelection(flags), new Set(closure.services), new Set<ServiceId>())
       : undefined;
+
+    // qboard#967: the read secret a real up hands sessions-api and its readers —
+    // the key NAMES, the file and the digest; never the value. Read-only here:
+    // a dry-run generates nothing.
+    const readSecret = this.dryRunReadSecret(flags, launchSet);
 
     // soa#605: the switch every launched process would get (off under --tunnel).
     // `bind` is each service's listen address: loopback for the mock binders.
@@ -487,6 +503,7 @@ export default class StackUp extends BaseCommand {
       databases: closure.databases,
       mesh: closure.mesh,
       reasons: reasonsObj,
+      ...(readSecret ? { sessionsReadSecret: readSecret.json } : {}),
       ...(slotExcluded.length > 0 ? { slot: flags.slot, slotExcluded } : {}),
       ...(sandboxHosted.length > 0
         ? { launchSet, sandboxHosted, ...(prune.sandboxName ? { sandbox: prune.sandboxName } : {}) }
@@ -501,6 +518,7 @@ export default class StackUp extends BaseCommand {
             },
           }
         : {}),
+      ...(isOnly && noSeed ? { native: true, seed: { noSeed: true, offline: [], online: [], skipped: [] } } : {}),
     };
 
     const textLines: string[] = [
@@ -521,10 +539,14 @@ export default class StackUp extends BaseCommand {
         : []),
       identity.line,
       identity.bindLine,
+      ...(readSecret ? [readSecret.line] : []),
     ];
+    if (isOnly && noSeed) {
+      textLines.push(`native partial-stack: would launch ${launchSet.length} service(s); no seed (--no-seed: launch only)`);
+    }
     if (seedPlan) {
       textLines.push(
-        `native partial-stack: would launch ${closure.services.length} service(s) and seed`,
+        `native partial-stack: would launch ${launchSet.length} service(s) and seed`,
         `  offline: ${seedPlan.offline.map((s) => s.id).join(', ') || '(none)'}`,
         `  online:  ${seedPlan.online.map((s) => s.id).join(', ') || '(none)'}`,
         `  skipped: ${seedPlan.skipped.map((s) => `${s.id} (${s.reason})`).join(', ') || '(none)'}`,
@@ -532,6 +554,46 @@ export default class StackUp extends BaseCommand {
     }
 
     this.emit(flags, json, textLines);
+  }
+
+  /**
+   * What `--dry-run` says about the slot's sessions read secret (qboard#967):
+   * who would hold it and under which env key, masked. Reads the slot's existing
+   * value's digest when there is one (`create: false` — nothing is generated).
+   */
+  private dryRunReadSecret(
+    flags: DryRunFlags,
+    launchSet: readonly ServiceId[],
+  ): { line: string; json: Record<string, unknown> } | undefined {
+    const holders = readSecretHolders(launchSet);
+    if (holders.length === 0) return undefined;
+    const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
+    const path = join(stateDir, SESSIONS_READ_SECRET_FILE);
+    const keys = holders.map((id) => `${id} ${READ_SECRET_ENV_KEYS[id]}=${MASKED}`).join(', ');
+    const env = Object.fromEntries(holders.map((id) => [id, { [READ_SECRET_ENV_KEYS[id] as string]: MASKED }]));
+
+    if (process.env[READ_SECRET_ENV_VAR]?.trim().toLowerCase() === 'off') {
+      return {
+        line: `sessions read secret: opted out (${READ_SECRET_ENV_VAR}=off) — left unset on ${holders.join(', ')}`,
+        json: { state: 'opted-out', path: null, id: null, services: holders, env: {} },
+      };
+    }
+    let id: string | null = null;
+    try {
+      id = this.getSlotSecretStore()(stateDir, { create: false })?.id ?? null;
+    } catch {
+      // An unusable file is the real up's refusal to make; the dry-run shows the keys.
+      id = null;
+    }
+    return id === null
+      ? {
+          line: `sessions read secret: none yet for this slot — up generates one in ${path} (0600) -> ${keys}`,
+          json: { state: 'would-generate', path, id: null, services: holders, env },
+        }
+      : {
+          line: `sessions read secret: per-slot value in ${path} (0600, id ${id}) -> ${keys}`,
+          json: { state: 'existing', path, id, services: holders, env },
+        };
   }
 
   /** M4 native partial-stack: StackApi.up(closure) → composeSeedPlan → StackApi.seed(plan). */
@@ -948,6 +1010,8 @@ type DryRunFlags = WorkspaceFlags & {
   slot: number;
   with?: string[];
   seed?: string;
+  'no-seed'?: boolean;
+  'state-dir'?: string;
 };
 type NativeFlags = DryRunFlags & {
   'state-dir'?: string;

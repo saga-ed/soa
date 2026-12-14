@@ -40,6 +40,9 @@ import { launchPlan } from './core/launch-plan.js';
 import { READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
 import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
+import { SERVICE_IDENTITY_ENV_KEY, SERVICE_IDENTITY_MOCK, bindsMock, exposureRefusal } from './core/service-identity.js';
+import type { ExposureCheck } from './core/service-identity.js';
+import type { MockExposureProbe } from './runtime/service-identity.js';
 import { recordPlan } from './core/record-plan.js';
 import type { RecordPlan } from './core/record-plan.js';
 import { launchOrder } from './core/launch-order.js';
@@ -116,6 +119,13 @@ export interface Runtime {
    * unset everywhere, as before.
    */
   sessionsReadSecret?: () => SlotReadSecret | undefined;
+  /**
+   * soa#605: after a service that binds the mock verifier comes up WITH the
+   * switch, ask it — on this machine's own non-loopback addresses — whether it
+   * answers a bare service name there (runtime/service-identity.ts). An exposed
+   * service is stopped and the launch fails. Absent ⇒ not asked (unit tests).
+   */
+  mockExposure?: MockExposureProbe;
   /** Absolute soa checkout root — `make up` runs in `<soaRoot>/infra`. */
   soaRoot: string;
   /** Resolved saga-dash root for the `sync-dash-local-defaults` prelaunch hook. */
@@ -381,6 +391,11 @@ export interface UpResult {
    * file it lives in and who received it. Never the value.
    */
   sessionsReadSecret?: { path: string; id: string; services: ServiceId[] };
+  /**
+   * soa#605: what the post-launch exposure check found for each launched service
+   * that binds the mock verifier (only when the launch carried the switch).
+   */
+  mockExposure?: ExposureCheck[];
   /** Per-service launch results, in the order launched (topo waves flattened). */
   launched: LaunchResult[];
   /** Services skipped because their repo checkout dir is absent (warn, not fail). */
@@ -1025,6 +1040,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
       const readSecretFor = (id: ServiceId): Record<string, string> =>
         readSecret && readSecretServices.includes(id) ? readSecretEnv(id, readSecret) : {};
       const launched: LaunchResult[] = [];
+      const mockExposure: ExposureCheck[] = [];
       for (const wave of waves) {
         const results = await Promise.all(
           wave.map((id) => {
@@ -1075,7 +1091,22 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
         launched.push(...results);
         const failed = results.find((r) => !r.ok);
         if (failed) {
-          return { ok: false, sessionsReadSecret, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: failed.id as ServiceId, failedReason: failed.reason };
+          return { ok: false, sessionsReadSecret, mockExposure, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: failed.id as ServiceId, failedReason: failed.reason };
+        }
+        // soa#605: a mock-verifying process must listen on loopback only. Each
+        // mock binder that just came up (launched or adopted) WITH the switch is
+        // asked, on this machine's own non-loopback addresses, whether it answers
+        // a bare service name there. One that does ignored its bind setting: stop
+        // it and fail the launch rather than leave it reachable from the network.
+        if (runtime.mockExposure) {
+          for (const id of wave) {
+            if (!bindsMock(id) || byId.get(id)?.env[SERVICE_IDENTITY_ENV_KEY] !== SERVICE_IDENTITY_MOCK) continue;
+            const check = await runtime.mockExposure(id, launchContext.ports[id]);
+            mockExposure.push(check);
+            if (check.verdict !== 'exposed') continue;
+            const stopped = (await launcher.stopServices([id])).some((r) => r.stopped);
+            return { ok: false, sessionsReadSecret, mockExposure, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: id, failedReason: exposureRefusal(check, getService(id, manifest).bind, stopped) };
+          }
         }
       }
 
@@ -1120,7 +1151,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
         }
       }
 
-      return { ok: true, sessionsReadSecret, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, record };
+      return { ok: true, sessionsReadSecret, mockExposure, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, record };
     },
 
     async down(services: ServiceId[]): Promise<DownResult> {

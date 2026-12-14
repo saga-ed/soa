@@ -1,7 +1,7 @@
 /** The per-link check's HTTP half (soa#605), against a fake fetch. */
 
 import { describe, expect, it } from 'vitest';
-import { checkLinks } from '../service-identity.js';
+import { checkLinks, makeMockExposureProbe, ownNonLoopbackHosts } from '../service-identity.js';
 import type { IdentityFetch } from '../service-identity.js';
 
 const baseUrl = (id: string): string => `http://localhost/${id}`;
@@ -42,5 +42,46 @@ describe('checkLinks', () => {
     };
     const [check] = await checkLinks(fetchFn, [{ caller: 'ads-adm-api', callee: 'authz-api' }], baseUrl);
     expect(check).toMatchObject({ verdict: 'fail', detail: 'authz.valuesAt: callee unreachable' });
+  });
+});
+
+describe('makeMockExposureProbe — the service-only probe on this machine’s own non-loopback addresses', () => {
+  it('asks every own address with a real caller’s bare name, and reports loopback-only when none answers', async () => {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const probe = makeMockExposureProbe(
+      async (url, headers) => {
+        calls.push({ url, headers });
+        throw new Error('ECONNREFUSED');
+      },
+      () => ['192.0.2.10', '[2001:db8::1]'],
+    );
+    expect((await probe('programs-api', 3006)).verdict).toBe('loopback-only');
+    expect(calls.map((c) => c.url.split('?')[0])).toEqual([
+      'http://192.0.2.10:3006/trpc/programs.listByOrganization',
+      'http://[2001:db8::1]:3006/trpc/programs.listByOrganization',
+    ]);
+    for (const c of calls) expect(c.headers).toEqual({ 'x-service-token': 'ads-adm-api' });
+  });
+
+  it('exposed when the service answers there; no-mock when it refuses; unchecked with no address', async () => {
+    const at = (status: number, hosts: string[] = ['192.0.2.10']) => makeMockExposureProbe(async () => status, () => hosts);
+    expect((await at(200)('authz-api', 3200)).verdict).toBe('exposed');
+    expect((await at(401)('authz-api', 3200)).verdict).toBe('no-mock');
+    expect((await at(200, [])('authz-api', 3200)).verdict).toBe('unchecked');
+  });
+
+  it('never probes a service that binds no mock', async () => {
+    let called = 0;
+    const probe = makeMockExposureProbe(async () => { called += 1; return 200; }, () => ['192.0.2.10']);
+    expect((await probe('sessions-api', 3007)).verdict).toBe('unchecked');
+    expect((await probe('iam-api', 3010)).verdict).toBe('unchecked');
+    expect(called).toBe(0);
+  });
+
+  it('ownNonLoopbackHosts lists no loopback or link-local address', () => {
+    for (const host of ownNonLoopbackHosts()) {
+      expect(host).not.toMatch(/^127\./);
+      expect(host.toLowerCase()).not.toMatch(/^\[(::1|fe80:)/);
+    }
   });
 });

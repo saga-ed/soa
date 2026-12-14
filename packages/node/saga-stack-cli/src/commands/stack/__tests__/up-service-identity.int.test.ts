@@ -11,7 +11,7 @@ import { installCoreSeams } from '../../../__tests__/helpers/seams.js';
 import { BaseCommand } from '../../../base-command.js';
 import { TUNNEL_NOTICE } from '../../../core/service-identity.js';
 import type { GitRunner, LaunchSpec, ViteClear } from '../../../runtime/index.js';
-import type { IdentityFetch } from '../../../runtime/service-identity.js';
+import type { IdentityFetch, MockExposureProbe } from '../../../runtime/service-identity.js';
 import StackUp from '../up.js';
 import StackVerify from '../verify.js';
 
@@ -28,6 +28,9 @@ let config: Config;
 let launches: LaunchSpec[];
 let printed: string[];
 let fetchFn: IdentityFetch;
+let exposure: MockExposureProbe;
+let exposureAsked: string[];
+let contracts: Record<string, string>;
 
 beforeEach(async () => {
   config = await Config.load(PKG_ROOT);
@@ -57,6 +60,18 @@ beforeEach(async () => {
   }));
   fetchFn = async (_url, headers) => (headers['x-service-token'] ? 200 : 401);
   vi.spyOn(proto, 'getIdentityFetch').mockImplementation((() => fetchFn) as never);
+  exposureAsked = [];
+  exposure = async (service) => ({ service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' });
+  vi.spyOn(proto, 'getMockExposureProbe').mockImplementation((() => async (service: string, port: number) => {
+    exposureAsked.push(`${service}:${port}`);
+    return exposure(service as never, port);
+  }) as never);
+  contracts = {};
+  vi.spyOn(proto, 'getTunnelState').mockImplementation((() => ({
+    live: () => false,
+    mockLaunched: () => [],
+    contract: (_dir: string, id: string) => contracts[id] ?? null,
+  })) as never);
 
   // Capture EVERYTHING the command prints: log (stdout, incl. --output-json) + warn (stderr).
   vi.spyOn(BaseCommand.prototype, 'log').mockImplementation((...args: unknown[]) => {
@@ -91,7 +106,7 @@ describe('stack up — the mock service verifier switch', () => {
   it('--output-json carries the switch', async () => {
     await StackUp.run(['--only', 'ads-adm-api', '--output-json', ...FAST, ...WS], config);
     const json = JSON.parse(printed.find((l) => l.trimStart().startsWith('{'))!) as Record<string, unknown>;
-    expect(json.serviceIdentity).toEqual({ mode: 'mock', env: { [KEY]: 'mock' } });
+    expect(json.serviceIdentity).toMatchObject({ mode: 'mock', env: { [KEY]: 'mock' } });
   });
 
   it('--tunnel does not refuse: it launches with the switch EMPTY and prints the notice once', async () => {
@@ -110,11 +125,11 @@ describe('stack up — the mock service verifier switch', () => {
 
     printed.length = 0;
     await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--output-json', ...WS], config);
-    expect((JSON.parse(out()) as Record<string, unknown>).serviceIdentity).toEqual({ mode: 'mock', env: { [KEY]: 'mock' } });
+    expect((JSON.parse(out()) as Record<string, unknown>).serviceIdentity).toMatchObject({ mode: 'mock', env: { [KEY]: 'mock' } });
 
     printed.length = 0;
     await StackUp.run(['--dry-run', '--tunnel', '--output-json', ...WS], config);
-    expect((JSON.parse(out()) as Record<string, unknown>).serviceIdentity).toEqual({ mode: 'off', env: { [KEY]: '' } });
+    expect((JSON.parse(out()) as Record<string, unknown>).serviceIdentity).toMatchObject({ mode: 'off', env: { [KEY]: '' } });
   });
 });
 
@@ -190,5 +205,145 @@ describe('stack verify --service-identity', () => {
       'authz-api',
       'programs-api',
     ]);
+  });
+});
+
+describe('stack up — a mock-verifying service listens on loopback only', () => {
+  const BIND = 'SAGA_LOCAL_BIND_HOST';
+
+  it('gives the two mock binders the loopback bind with the switch, guards it in their adopt contract, and says so', async () => {
+    await StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config);
+
+    for (const spec of launches) {
+      const binder = ['programs-api', 'authz-api'].includes(spec.id);
+      expect(spec.env[BIND], spec.id).toBe(binder ? '127.0.0.1' : undefined);
+      expect(spec.adoptEnv?.includes(BIND) ?? false, spec.id).toBe(binder);
+      // The rule itself: never the mock on a mock binder without the bind.
+      if (binder) expect(spec.env[KEY], spec.id).toBe('mock');
+    }
+    expect(out()).toMatch(/service bind: authz-api, programs-api on 127\.0\.0\.1 \(SAGA_LOCAL_BIND_HOST; they bind the mock verifier\)/);
+    // Each binder was asked, on its own port, once it was up.
+    expect(exposureAsked.sort()).toEqual(['authz-api:3200', 'programs-api:3006']);
+  });
+
+  it('--tunnel keeps today’s listen address: no bind key, no exposure check', async () => {
+    await StackUp.run(['--tunnel', ...FAST, ...WS], config);
+    for (const spec of launches) expect(BIND in spec.env, spec.id).toBe(false);
+    expect(exposureAsked).toEqual([]);
+  });
+
+  it('--dry-run and --output-json show each service’s listen address', async () => {
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
+    expect(out()).toMatch(/service bind: authz-api, programs-api on 127\.0\.0\.1/);
+    expect(out()).toMatch(/all interfaces: .*iam-api/);
+
+    printed.length = 0;
+    await StackUp.run(['--only', 'ads-adm-api', '--dry-run', '--output-json', ...WS], config);
+    const dry = (JSON.parse(out()) as { serviceIdentity: { bind: Record<string, { address: string; via: string; loopback: boolean }> } })
+      .serviceIdentity.bind;
+    expect(dry['programs-api']).toEqual({ address: '127.0.0.1', via: 'SAGA_LOCAL_BIND_HOST=127.0.0.1', loopback: true });
+    expect(dry['authz-api']?.address).toBe('127.0.0.1');
+    expect(dry['iam-api']?.address).toBe('all interfaces');
+
+    printed.length = 0;
+    await StackUp.run(['--dry-run', '--tunnel', '--output-json', ...WS], config);
+    const tunnelled = (JSON.parse(out()) as { serviceIdentity: { bind: Record<string, { address: string; via: string }> } }).serviceIdentity.bind;
+    expect(tunnelled['programs-api']).toMatchObject({ address: 'all interfaces', via: 'SAGA_LOCAL_BIND_HOST not set (the mock verifier is off)' });
+
+    printed.length = 0;
+    await StackUp.run(['--only', 'ads-adm-api', '--output-json', ...FAST, ...WS], config);
+    const real = JSON.parse(printed.find((l) => l.trimStart().startsWith('{'))!) as {
+      serviceIdentity: { bind: Record<string, { address: string }>; exposure: { service: string; verdict: string }[] };
+    };
+    expect(real.serviceIdentity.bind['programs-api']?.address).toBe('127.0.0.1');
+    expect(real.serviceIdentity.exposure.map((e) => `${e.service}=${e.verdict}`).sort()).toEqual([
+      'authz-api=loopback-only',
+      'programs-api=loopback-only',
+    ]);
+  });
+
+  it('REFUSES the launch when a mock binder answers beyond loopback: stops it, names the cause, launches nothing after it', async () => {
+    exposure = async (service) =>
+      service === 'programs-api'
+        ? { service, verdict: 'exposed', detail: 'answers a service-only call carrying a bare service name on 192.0.2.10 (HTTP 200) — it binds the mock verifier but is NOT listening on loopback only' }
+        : { service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' };
+    const stopped: string[] = [];
+    const launcher = (BaseCommand.prototype as unknown as { getLauncher: (d: string) => { stopServices: (ids: string[]) => Promise<unknown> } }).getLauncher('x');
+    const realStop = launcher.stopServices.bind(launcher);
+    launcher.stopServices = async (ids: string[]) => {
+      stopped.push(...ids);
+      return realStop(ids);
+    };
+
+    await expect(StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config)).rejects.toThrow();
+
+    expect(stopped).toEqual(['programs-api']);
+    expect(out()).toContain('service launch FAILED at programs-api');
+    expect(out()).toContain('SAGA_LOCAL_BIND_HOST=127.0.0.1 and did not honour it');
+    expect(out()).toContain('It has been stopped.');
+    // ads-adm-api depends on programs-api: it is never started against the exposed process.
+    expect(launches.map((l) => l.id)).not.toContain('ads-adm-api');
+  });
+
+  it('a checkout without the mock (reachable, bare name refused) and a machine with no other address do not fail the launch', async () => {
+    exposure = async (service) =>
+      service === 'programs-api'
+        ? { service, verdict: 'no-mock', detail: 'reachable beyond loopback, but a bare service name is refused there (no mock verifier is bound)' }
+        : { service, verdict: 'unchecked', detail: 'this machine has no non-loopback address to check on' };
+    await StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config);
+    expect(launches.map((l) => l.id)).toContain('ads-adm-api');
+    // The one that could not be checked is said out loud, not passed over.
+    expect(out()).toContain('service bind: authz-api not checked from a non-loopback address');
+  });
+});
+
+describe('stack verify --service-identity — the listen address', () => {
+  it('asserts the launch plan statically and checks each mock binder beyond loopback', async () => {
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config);
+    expect(printed).toEqual(
+      expect.arrayContaining([
+        'bind:programs-api=pass',
+        'bind:authz-api=pass',
+        'exposure:programs-api=loopback-only',
+        'exposure:authz-api=loopback-only',
+        'passed=true',
+      ]),
+    );
+    expect(exposureAsked.sort()).toEqual(['authz-api:3200', 'programs-api:3006']);
+  });
+
+  it('fails (exit 1) when the recorded launch carries the mock without the loopback bind', async () => {
+    contracts['programs-api'] = JSON.stringify({ [KEY]: 'mock' });
+    await expect(
+      StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--output-json', ...WS], config),
+    ).rejects.toThrow();
+    const json = JSON.parse(out()) as { serviceIdentity: { passed: boolean; bind: { service: string; verdict: string; detail: string }[] } };
+    expect(json.serviceIdentity.passed).toBe(false);
+    expect(json.serviceIdentity.bind.find((b) => b.service === 'programs-api')).toMatchObject({ verdict: 'fail' });
+    expect(json.serviceIdentity.bind.find((b) => b.service === 'authz-api')).toMatchObject({ verdict: 'pass' });
+  });
+
+  it('fails (exit 1) when a mock binder answers a bare name beyond loopback, even with every link passing', async () => {
+    exposure = async (service) => ({ service, verdict: 'exposed', detail: 'answers … on 192.0.2.10' });
+    await expect(
+      StackVerify.run(['--only', 'ads-adm-api', '--service-identity', ...WS], config),
+    ).rejects.toThrow();
+    expect(out()).toContain('programs-api beyond loopback');
+    expect(out()).toContain('verify --service-identity: FAIL — 2 failed check(s)');
+  });
+
+  it('reads the recorded contract from the slot’s own state dir', async () => {
+    const asked: string[] = [];
+    vi.spyOn(BaseCommand.prototype as never, 'getTunnelState').mockImplementation((() => ({
+      live: () => false,
+      mockLaunched: () => [],
+      contract: (dir: string, id: string) => {
+        asked.push(`${dir}:${id}`);
+        return null;
+      },
+    })) as never);
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--slot', '2', '--porcelain', ...WS], config);
+    expect(asked.length).toBe(2);
+    for (const a of asked) expect(a).toMatch(/s2|slot-?2|-2/);
   });
 });

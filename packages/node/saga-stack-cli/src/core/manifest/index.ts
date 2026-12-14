@@ -24,6 +24,7 @@ export type {
   MigrateSpec,
   RepoKey,
   SeedStepRef,
+  ServiceBind,
   ServiceDef,
   ServiceId,
 } from './types.js';

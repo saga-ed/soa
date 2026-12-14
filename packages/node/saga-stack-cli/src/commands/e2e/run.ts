@@ -300,6 +300,7 @@ export default class E2eRun extends BaseCommand {
       // qboard#967 / soa#605: the same read-secret store and tunnel state `stack up` wires.
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
+      mockExposure: this.getMockExposureProbe(),
       // Native-prep seams (built always; since FLIP 3 buildStackContext wires them
       // into the runtime at EVERY slot — including slot 0 — so the native StackApi.up
       // runs R2 provision + R3 migrate before launch+seed regardless of slot).

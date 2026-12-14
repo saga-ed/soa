@@ -42,8 +42,8 @@ import type { ForeignProc } from '../../core/foreign-procs.js';
 import { DATA_SQL, assessData } from '../../core/verify-data.js';
 import type { DataAssessment, DataReadings } from '../../core/verify-data.js';
 import { parseOverlayTsv } from '../../core/overlay-tsv.js';
-import { identityLinks, manifestLinkSource } from '../../core/service-identity.js';
-import type { LinkCheck } from '../../core/service-identity.js';
+import { bindsMock, identityLinks, manifestLinkSource, staticBindChecks } from '../../core/service-identity.js';
+import type { BindCheck, ExposureCheck, LinkCheck } from '../../core/service-identity.js';
 import { checkLinks } from '../../runtime/service-identity.js';
 import type { PostureLine } from '../../core/verify-posture.js';
 import { assessPosture, meshContainer, resolveOverlayRepo, resolveRepoRoot } from '../../runtime/index.js';
@@ -90,7 +90,7 @@ export default class StackVerify extends BaseCommand {
     }),
     'service-identity': Flags.boolean({
       description:
-        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. No token is minted; nothing leaves the slot.',
+        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.',
       default: false,
     }),
     'all-slots': Flags.boolean({
@@ -147,11 +147,24 @@ export default class StackVerify extends BaseCommand {
         identityLinks(manifestLinkSource(manifest), ids),
         (id) => `http://localhost:${profile.portOverrides[id] ?? manifest.services[id].port}`,
       );
-      const passed = links.every((l) => l.verdict !== 'fail');
+      // The listen address of every mock binder in the set. STATIC: the launch
+      // plan and the launcher's recorded contract must not carry the mock without
+      // the loopback bind. Then, on THIS machine's own non-loopback addresses only,
+      // the service must not answer a bare service name.
+      const port = (id: ServiceId): number => profile.portOverrides[id] ?? manifest.services[id].port;
+      const stateDir = flags['state-dir'] ?? profile.stateDir;
+      const tunnelState = this.getTunnelState();
+      const bind = staticBindChecks(ids, this.tunnelAttached(profile.slot), (id) => tunnelState.contract(stateDir, id), manifest);
+      const probe = this.getMockExposureProbe();
+      const exposure = await Promise.all(ids.filter(bindsMock).map((id) => probe(id, port(id))));
+      const passed =
+        links.every((l) => l.verdict !== 'fail') &&
+        bind.every((b) => b.verdict !== 'fail') &&
+        exposure.every((e) => e.verdict !== 'exposed');
       if (flags['output-json']) {
-        this.log(JSON.stringify({ serviceIdentity: { passed, links } }, null, 2));
+        this.log(JSON.stringify({ serviceIdentity: { passed, links, bind, exposure } }, null, 2));
       } else {
-        for (const line of renderServiceIdentity(links, flags.porcelain)) this.log(line);
+        for (const line of renderServiceIdentity(links, flags.porcelain, bind, exposure)) this.log(line);
       }
       if (!passed) this.exit(1);
       return;
@@ -618,19 +631,42 @@ export default class StackVerify extends BaseCommand {
   }
 }
 
-/** Render the service-identity report: one row per link, then a verdict line (PURE). */
-export function renderServiceIdentity(links: readonly LinkCheck[], porcelain: boolean): string[] {
-  const failed = links.filter((l) => l.verdict === 'fail').length;
-  if (porcelain) return [...links.map((l) => `${l.caller}->${l.callee}=${l.verdict}`), `passed=${failed === 0}`];
+/** Render the service-identity report: one row per link and per listen-address check, then a verdict line (PURE). */
+export function renderServiceIdentity(
+  links: readonly LinkCheck[],
+  porcelain: boolean,
+  bind: readonly BindCheck[] = [],
+  exposure: readonly ExposureCheck[] = [],
+): string[] {
+  const exposed = exposure.filter((e) => e.verdict === 'exposed');
+  const failed =
+    links.filter((l) => l.verdict === 'fail').length + bind.filter((b) => b.verdict === 'fail').length + exposed.length;
+  if (porcelain) {
+    return [
+      ...links.map((l) => `${l.caller}->${l.callee}=${l.verdict}`),
+      ...bind.map((b) => `bind:${b.service}=${b.verdict}`),
+      ...exposure.map((e) => `exposure:${e.service}=${e.verdict}`),
+      `passed=${failed === 0}`,
+    ];
+  }
   const glyph = { pass: green('✓'), fail: red('✗'), skip: dim('·') };
   const rows = links.map((l) => `${glyph[l.verdict]} ${`${l.caller} → ${l.callee}`.padEnd(30)} ${dim(l.detail)}`);
-  if (links.length === 0) return [dim('· no service-to-service link in this service set')];
+  const bindRows = [
+    ...bind.map((b) => `${glyph[b.verdict]} ${`${b.service} listen address`.padEnd(30)} ${dim(b.detail)}`),
+    ...exposure.map(
+      (e) =>
+        `${e.verdict === 'exposed' ? glyph.fail : e.verdict === 'unchecked' ? glyph.skip : glyph.pass} ` +
+        `${`${e.service} beyond loopback`.padEnd(30)} ${dim(e.detail)}`,
+    ),
+  ];
+  if (links.length === 0 && bindRows.length === 0) return [dim('· no service-to-service link in this service set')];
   const probed = links.filter((l) => l.verdict !== 'skip').length;
   return [
     ...rows,
+    ...bindRows,
     failed === 0
       ? `verify --service-identity: PASS — ${probed} link(s) probed, ${links.length - probed} skipped`
-      : `verify --service-identity: FAIL — ${failed} of ${probed} probed link(s). See docs/service-identity.md.`,
+      : `verify --service-identity: FAIL — ${failed} failed check(s) (${probed} link(s) probed). See docs/service-identity.md.`,
   ];
 }
 

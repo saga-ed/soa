@@ -69,10 +69,12 @@ import {
   SERVICE_IDENTITY_MOCK,
   TUNNEL_ATTACHED_NOTICE,
   TUNNEL_NOTICE,
+  bindLine,
+  plannedBinds,
   serviceIdentityEnv,
   serviceIdentityMode,
 } from '../../core/service-identity.js';
-import type { ServiceIdentityMode } from '../../core/service-identity.js';
+import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi } from '../../stack-api.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
@@ -474,7 +476,8 @@ export default class StackUp extends BaseCommand {
       : undefined;
 
     // soa#605: the switch every launched process would get (off under --tunnel).
-    const identity = describeServiceIdentity(flags.tunnel === true, this.tunnelAttached(flags.slot));
+    // `bind` is each service's listen address: loopback for the mock binders.
+    const identity = describeServiceIdentity(flags.tunnel === true, this.tunnelAttached(flags.slot), closure.services);
 
     const json: Record<string, unknown> = {
       dryRun: true,
@@ -517,6 +520,7 @@ export default class StackUp extends BaseCommand {
           ]
         : []),
       identity.line,
+      identity.bindLine,
     ];
     if (seedPlan) {
       textLines.push(
@@ -593,7 +597,11 @@ export default class StackUp extends BaseCommand {
     }
 
     const runtime = this.buildRuntime(flags, profile, overlays);
-    const identity = describeServiceIdentity(runtime.tunnel === true, runtime.launchContext.tunnelAttached === true);
+    const identity = describeServiceIdentity(
+      runtime.tunnel === true,
+      runtime.launchContext.tunnelAttached === true,
+      services,
+    );
     // A tunnel this run did not ask for is attached: say once, up front, that the mock is off.
     if (identity.json.mode === 'off' && runtime.tunnel !== true) this.warn(TUNNEL_ATTACHED_NOTICE);
     const api = makeStackApi(manifest, runtime);
@@ -776,7 +784,8 @@ export default class StackUp extends BaseCommand {
         dash: up.dash?.action ?? null,
         dashConfigEnv: up.dashConfigEnv ?? null,
         // soa#605: the mock service verifier switch every launched process got.
-        serviceIdentity: identity.json,
+        // `exposure`: what the post-launch check found for each mock binder.
+        serviceIdentity: { ...identity.json, exposure: up.mockExposure ?? [] },
         // qboard#967: the file and the holders — never the value.
         sessionsReadSecret: up.sessionsReadSecret ?? null,
         seed: {
@@ -799,6 +808,8 @@ export default class StackUp extends BaseCommand {
           : []),
         // Under --tunnel the notice was already printed once, up front.
         ...(identity.json.mode === 'mock' ? [identity.line] : []),
+        identity.bindLine,
+        ...exposureLines(up.mockExposure ?? []),
         ...(up.sessionsReadSecret
           ? [
               `sessions read secret: per-slot value in ${up.sessionsReadSecret.path} (0600, id ${up.sessionsReadSecret.id}) -> ${up.sessionsReadSecret.services.join(', ')}`,
@@ -1026,14 +1037,23 @@ export function resolveFlagOverlays(
 function describeServiceIdentity(
   tunnelFlag: boolean,
   tunnelAttached: boolean,
+  services: readonly ServiceId[],
 ): {
-  json: { mode: ServiceIdentityMode; env: Record<string, string> };
+  json: {
+    mode: ServiceIdentityMode;
+    env: Record<string, string>;
+    /** Each service's listen address for this launch (loopback for the mock binders while the mock is on). */
+    bind: Partial<Record<ServiceId, ServiceBindReport>>;
+  };
   line: string;
+  bindLine: string;
 } {
   const tunnelled = tunnelFlag || tunnelAttached;
   const mode = serviceIdentityMode(tunnelled);
+  const bind = plannedBinds(services, tunnelled);
   return {
-    json: { mode, env: serviceIdentityEnv(tunnelled) },
+    json: { mode, env: serviceIdentityEnv(tunnelled), bind },
+    bindLine: bindLine(bind),
     line:
       mode === 'mock'
         ? `service identity: ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} on every launched service (local mock verifier; no tokens)`
@@ -1041,4 +1061,11 @@ function describeServiceIdentity(
           ? TUNNEL_NOTICE
           : TUNNEL_ATTACHED_NOTICE,
   };
+}
+
+/** The post-launch exposure check, one line per mock binder that could not be confirmed loopback-only. */
+function exposureLines(checks: readonly ExposureCheck[]): string[] {
+  return checks
+    .filter((c) => c.verdict === 'unchecked')
+    .map((c) => `service bind: ${c.service} not checked from a non-loopback address (${c.detail})`);
 }

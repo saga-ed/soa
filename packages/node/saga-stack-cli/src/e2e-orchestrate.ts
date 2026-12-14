@@ -59,6 +59,7 @@ import type { Lane } from './core/manifest/index.js';
 import type { ScriptPlan } from './core/flag-map.js';
 import type { Runtime, StackApi } from './stack-api.js';
 import type { SlotSecretStore } from './runtime/slot-secret.js';
+import type { MockExposureProbe } from './runtime/service-identity.js';
 import {
   buildRepoEnv,
   loadFlowsFrom,
@@ -220,6 +221,12 @@ export interface StackSeams {
    * mock service verifier switch on behind a running tunnel by omission.
    */
   tunnelAttached: boolean;
+  /**
+   * The post-launch exposure check for services that bind the mock verifier
+   * (soa#605) — `this.getMockExposureProbe()`. REQUIRED so no launch path can
+   * leave a mock-verifying process listening beyond loopback by omission.
+   */
+  mockExposure: MockExposureProbe;
 }
 
 /**
@@ -319,6 +326,8 @@ export function buildStackContext(
     launchContext,
     // qboard#967: the SAME lazy seam `BaseCommand.buildNativeRuntime` wires.
     sessionsReadSecret: () => seams.slotSecretStore(stateDir),
+    // soa#605: the SAME exposure check `BaseCommand.buildNativeRuntime` wires.
+    mockExposure: seams.mockExposure,
     soaRoot: repoRoots.SOA,
     sagaDashRoot: repoRoots.SAGA_DASH,
     launcher: seams.launcher,
@@ -1136,7 +1145,7 @@ export async function executeResolvedFlow(
         deps.log(`==> up: ${union.length} service(s) [${union.join(', ')}] (prerequisite union)`);
         const up = await deps.api.up(union);
         if (!up.ok) {
-          throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}`);
+          throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}${up.failedReason ? ` — ${up.failedReason}` : ''}`);
         }
         restoredDates = await restoreCheckpoint(prereqWithCheckpoint, deps, opts, prereqServices, m);
         deps.log(
@@ -1212,7 +1221,7 @@ export async function executeResolvedFlow(
     deps.log(`==> up: ${services.length} service(s) [${services.join(', ')}]`);
     const up = await deps.api.up(services);
     if (!up.ok) {
-      throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}`);
+      throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}${up.failedReason ? ` — ${up.failedReason}` : ''}`);
     }
 
     // #221 coach-deferral (d): honour `up`'s repo-absent skips downstream — the

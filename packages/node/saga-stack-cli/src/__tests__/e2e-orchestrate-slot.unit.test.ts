@@ -58,6 +58,7 @@ function seams(): StackSeams {
     repoDirExists: () => true,
     slotSecretStore: () => undefined,
     tunnelAttached: false,
+    mockExposure: async (service) => ({ service, verdict: 'unchecked', detail: 'not asked in this suite' }),
   };
 }
 

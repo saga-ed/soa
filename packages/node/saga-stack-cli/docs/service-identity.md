@@ -28,6 +28,57 @@ cloud login, no credentials on your machine, works offline and in CI.
   function runtime) **and** real verification is not switched on; otherwise it refuses to
   boot. Each service logs one warning at start-up when the mock is bound.
 
+## Listen address: a mock-verifying service is on loopback only
+
+The mock takes the caller's word for who it is. A service that binds it while listening on
+every interface would let anyone on your network send `x-service-token: <a service name>` and
+reach its service-only operations — on programs-api that includes a write. So whenever a launch
+carries the switch, `ss` also tells each service that binds the mock to listen on this machine
+only:
+
+```
+SAGA_LOCAL_BIND_HOST=127.0.0.1      # programs-api, authz-api — set together with the switch, never apart
+```
+
+**The service has to honour it.** A Node service's bare `listen(port)` binds every interface,
+and nothing outside the process can change that, so `ss` does not take the setting on trust:
+
+- **Plan time.** A service that binds the mock but declares no bind setting in the manifest
+  (`ServiceDef.bind`) is refused before anything starts, and the launch env is re-checked after
+  every override: the mock without the loopback bind never leaves the planner.
+- **After launch.** Once a mock binder is healthy, `ss` sends its service-only probe, with a bare
+  service name, to **this machine's own** non-loopback addresses (your LAN address, a container
+  bridge — never another machine). A loopback-bound service refuses the connection. One that
+  answers ignored the setting: `ss` stops it and fails the launch, naming the service. A
+  checkout without the mock at all (it answers 401 there) is left alone — nothing is exposed.
+  On a machine with no non-loopback address there is nothing to ask on, and `up` says so.
+- **Adoption.** `SAGA_LOCAL_BIND_HOST` is part of both services' adoption contract, so a process
+  started without it (by an older `ss`) is refused instead of adopted — stop it and re-run.
+
+`ss stack up --dry-run` prints a `service bind:` line, and `--output-json` carries
+`serviceIdentity.bind` (every service's listen address and what decides it) and, after a real
+launch, `serviceIdentity.exposure`.
+
+Under a tunnel the mock is off, the bind key is not set, and every service listens as it did
+before. Nothing in a slot dials programs-api or authz-api on a non-loopback address: services
+and browsers use `localhost`, the mesh containers do not call back into host services, and the
+tunnel client forwards to `127.0.0.1`.
+
+### What each service listens on
+
+| Service | Listen address | Decided by |
+|---|---|---|
+| programs-api, authz-api | `127.0.0.1` while the mock is on; every interface otherwise | `SAGA_LOCAL_BIND_HOST`, set by `ss` |
+| ap-api | `127.0.0.1` | `AP_HOST` in its launch env |
+| ap-dash, ap-student | `127.0.0.1` | `--host 127.0.0.1` on the launch line |
+| vishnu | `127.0.0.1` | its own dev script and vite config |
+| saga-dash, staff-admin-console, connect-web, coach-web | loopback (`localhost`) | the vite dev server's default (`server.host` unset) |
+| iam-api, sis-api, authz-sync, scheduling-api, sessions-api, content-api, ads-adm-api, transcripts-api, insights-api, chat-api, connect-api, rtsm-api, coach-api, staff-admin-bff, janus-mock-signer | every interface | a bare `listen(port)` — no setting; changing it needs a code change in the service |
+
+The last row is unchanged by this rule: none of those services binds the mock verifier.
+sessions-api and iam-api accept a bare service name locally without one (see above), on every
+interface, as they did before the mock existed.
+
 ## What it does NOT exercise
 
 The mock trusts the header. Locally you are **not** testing:
@@ -69,7 +120,7 @@ running across `ss stack down` and `ss stack restart`.
 
 The launch commands themselves are not refused; browser-driven flows work as before.
 `--sandbox` keeps the switch. Peer slots (`--slot N`) are never behind the tunnel — it fronts
-the fixed slot-0 ports — so they keep it too. The switch is part of programs-api's and
+the fixed slot-0 ports — so they keep it too. The switch (with the loopback bind key) is part of programs-api's and
 authz-api's adoption contract, so moving between a plain and a tunnelled stack refuses the
 already-running process instead of adopting it — stop it (`ss stack down`) and re-run.
 
@@ -87,8 +138,11 @@ ss stack verify --only ads-adm-api --service-identity
 `verify --service-identity` makes two real calls per service-to-service link whose callee
 binds the mock: the callee's service-only probe with the caller's bare name (must be
 accepted) and the same call with no header (must be refused). Links into a callee without a
-mock are listed as skipped. It is slot-aware (`--slot N`), honours `--only`/`--with`, and
-exits 1 on any failed link.
+mock are listed as skipped. For each service that binds the mock it also checks the listen
+address: statically, that the launch plan and the launcher's recorded contract never carry the
+mock without the loopback bind; and, on this machine's own non-loopback addresses, that the
+service does not answer a bare name. It is slot-aware (`--slot N`), honours `--only`/`--with`,
+and exits 1 on any failed check.
 
 | Row | Meaning |
 |---|---|
@@ -96,6 +150,11 @@ exits 1 on any failed link.
 | `✗ … bare name was REFUSED` | the callee did not bind the mock: it was started without the switch (stop it and `ss stack up` again), or its checkout predates the mock |
 | `✗ … NO header was not refused` | the callee is not gating its service-only procedure at all |
 | `· … no mock verifier yet` | skipped — the callee accepts a bare name without one |
+| `✓ programs-api listen address` | the launch plan (and the recorded launch, if any) carries `SAGA_LOCAL_BIND_HOST=127.0.0.1` with the mock |
+| `✗ … listen address` | the mock without the loopback bind: a manifest gap, or a process started by an older `ss` (`ss stack down`, then `ss stack up`) |
+| `✓ programs-api beyond loopback` | not reachable on this machine's other addresses, or reachable but refusing a bare name (no mock bound) |
+| `✗ … beyond loopback` | it answers a bare service name on a non-loopback address — its checkout does not honour the bind setting; stop it |
+| `· … beyond loopback` | this machine has no non-loopback address to check on |
 
 ## The sessions read secret (separate, also local-only)
 

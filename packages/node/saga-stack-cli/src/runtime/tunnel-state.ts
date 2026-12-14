@@ -41,6 +41,8 @@ export interface TunnelState {
   live(): boolean;
   /** Services under `stateDir` last launched with the mock switch set. */
   mockLaunched(stateDir: string): MockLaunched[];
+  /** The adopt contract the launcher recorded for `id` under `stateDir` (its JSON body), or null. */
+  contract(stateDir: string, id: ServiceId): string | null;
 }
 
 export interface TunnelStateDeps {
@@ -86,6 +88,7 @@ export function makeTunnelState(deps: TunnelStateDeps = {}): TunnelState {
 
   return {
     live: () => pidFileAlive(join(tunnelStateDir, FRPC_PID_FILE)),
+    contract: (stateDir, id) => readFile(contractFilePath(stateDir, id)),
     mockLaunched(stateDir: string): MockLaunched[] {
       return Object.values(m.services)
         .filter((def) => def.adoptEnv?.includes(SERVICE_IDENTITY_ENV_KEY))

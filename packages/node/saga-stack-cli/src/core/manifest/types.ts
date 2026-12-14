@@ -215,7 +215,25 @@ export interface ServiceDef {
    * iam.wootdev.com 401'd every GraphQL call for hours — soa#305).
    */
   adoptEnv?: readonly string[];
+  /**
+   * How this service's LISTEN ADDRESS is chosen (soa#605). Absent ⇒ the service
+   * listens on every interface and has no setting to change that (a bare
+   * `listen(port)`): it cannot be told to bind to loopback without a code change.
+   * See `ServiceBind` and docs/service-identity.md ("Listen address").
+   */
+  bind?: ServiceBind;
 }
+
+/**
+ * How a service's listen address is chosen (soa#605).
+ *  - `env`      — the service reads `key` as its listen host. `ss` sets it to
+ *                 loopback whenever the launch carries the mock service
+ *                 verifier switch (core/service-identity.ts).
+ *  - `loopback` — already loopback on every launch, mock or not; `by` says what
+ *                 pins it (the launch line, the launch env, the repo's own dev
+ *                 script, or the dev server's default).
+ */
+export type ServiceBind = { kind: 'env'; key: string } | { kind: 'loopback'; by: string };
 
 export interface MeshDef {
   id: MeshId;

@@ -33,7 +33,7 @@
 import { launchOrder } from './launch-order.js';
 import { getDb, getMesh, getService, manifest } from './manifest/index.js';
 import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
-import { serviceIdentityEnv } from './service-identity.js';
+import { identityLaunchEnv, mockBindProblem } from './service-identity.js';
 
 // ── token / context contract ────────────────────────────────────────────────
 
@@ -565,12 +565,14 @@ export function resolveLaunchEnv(
   // every lane here is a locally-run process, so it applies to all of them.
   // SAGA_LOCAL_SERVICE_IDENTITY=mock (soa#605) asks each API to bind its mock
   // service verifier; forced empty under --tunnel AND whenever the tunnel is
-  // attached to this slot (core/service-identity.ts).
+  // attached to this slot (core/service-identity.ts). With the switch, a service
+  // that binds the mock also gets its loopback bind key (same helper, so the two
+  // are never set apart); a mock binder with no bind setting is refused here.
   const env: Record<string, string> = {
     PINO_LOGGER_LEVEL: ctx.tokens.PINO_LOGGER_LEVEL,
     PINO_LOGGER_ISEXPRESSCONTEXT: ctx.tokens.PINO_LOGGER_ISEXPRESSCONTEXT,
     SAGA_LOCAL: '1',
-    ...serviceIdentityEnv(Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
+    ...identityLaunchEnv(service, def.bind, Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
     env[key] = expand(template, tokens, `${service}.launch.env.${key}`);
@@ -594,7 +596,13 @@ export function resolveLaunchEnv(
   // bind it. See core/inspector.ts and docs/instrumentation.md.
 
   // Lane overrides win (env last-wins, matching up.sh's trailing splat).
-  return { ...env, ...laneOverlay(service, lane, ctx) };
+  const resolved = { ...env, ...laneOverlay(service, lane, ctx) };
+  // soa#605: checked on the FINAL env, so neither a launch.env entry nor a lane
+  // overlay can leave the mock switch on a mock-binding service without its
+  // loopback bind. A violation refuses the launch.
+  const problem = mockBindProblem(service, def.bind, resolved);
+  if (problem !== null) throw new Error(`launch-plan: ${problem}`);
+  return resolved;
 }
 
 /** Join a repo root + repo-relative subpath without depending on node:path (pure). */

@@ -52,8 +52,8 @@ import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
 import { makeSlotSecretStore } from './runtime/slot-secret.js';
 import type { SlotSecretStore } from './runtime/slot-secret.js';
-import { makeRealIdentityFetch } from './runtime/service-identity.js';
-import type { IdentityFetch } from './runtime/service-identity.js';
+import { makeMockExposureProbe, makeRealIdentityFetch } from './runtime/service-identity.js';
+import type { IdentityFetch, MockExposureProbe } from './runtime/service-identity.js';
 import { makeTunnelState } from './runtime/tunnel-state.js';
 import type { TunnelState } from './runtime/tunnel-state.js';
 import { tunnelRefusal } from './core/service-identity.js';
@@ -958,6 +958,15 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * The post-launch exposure check for services that bind the mock verifier
+   * (soa#605): does one answer a bare service name on this machine's own
+   * non-loopback addresses? Every launch path wires it into its runtime.
+   */
+  protected getMockExposureProbe(): MockExposureProbe {
+    return makeMockExposureProbe();
+  }
+
+  /**
    * Resolve the M9 auto-pull mode from the native flags + env: `--pull` ⇒ `'all'`;
    * `--no-auto-pull` OR `NO_AUTO_PULL=1` ⇒ `false` (opt out); otherwise `'auto'` (the
    * default pre-build sync). Mirrors up.sh's precedence (`DO_PULL` wins; `NO_AUTO_PULL`
@@ -1072,6 +1081,8 @@ export abstract class BaseCommand extends Command {
       launchContext,
       // qboard#967: lazy — only an `up` that launches sessions-api resolves it.
       sessionsReadSecret: () => this.getSlotSecretStore()(stateDir),
+      // soa#605: a mock binder that answers beyond loopback is stopped, launch failed.
+      mockExposure: this.getMockExposureProbe(),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

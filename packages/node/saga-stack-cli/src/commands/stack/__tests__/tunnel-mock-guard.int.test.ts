@@ -57,6 +57,7 @@ const tunnelState: TunnelState = {
     [...running.values()]
       .filter((s) => s.adoptEnv?.includes(KEY) && s.env[KEY] === 'mock')
       .map((s) => ({ id: s.id as ServiceId, pidAlive: true })),
+  contract: () => null,
 };
 
 /** Fold the launches made since the last call into `running`, and return them. */
@@ -166,6 +167,7 @@ describe('sequence (a): `stack up`, then `stack tunnel up`', () => {
     vi.spyOn(proto, 'getTunnelState').mockReturnValue({
       live: () => false,
       mockLaunched: () => [{ id: 'programs-api', pidAlive: false }],
+      contract: () => null,
     });
     const probed: string[] = [];
     let healthy = true;
@@ -226,13 +228,13 @@ describe('sequence (c): `stack up --tunnel`, then `stack down && stack up`', () 
     expect(printed.filter((l) => l.includes('mock verifier is OFF'))).toEqual([TUNNEL_ATTACHED_NOTICE]);
     expect(printed.join('\n')).not.toContain(TUNNEL_NOTICE);
     const json = JSON.parse(printed.find((l) => l.trimStart().startsWith('{'))!) as Record<string, unknown>;
-    expect(json.serviceIdentity).toEqual({ mode: 'off', env: { [KEY]: '' } });
+    expect(json.serviceIdentity).toMatchObject({ mode: 'off', env: { [KEY]: '' } });
   });
 
   it('--dry-run reports the same thing', async () => {
     frpc = true;
     await StackUp.run(['--dry-run', '--output-json', ...WS], config);
-    expect((JSON.parse(printed.join('\n')) as Record<string, unknown>).serviceIdentity).toEqual({
+    expect((JSON.parse(printed.join('\n')) as Record<string, unknown>).serviceIdentity).toMatchObject({
       mode: 'off',
       env: { [KEY]: '' },
     });
@@ -273,6 +275,7 @@ function e2eSeams(over: Partial<StackSeams> = {}): StackSeams {
     skipPrep: true,
     slotSecretStore: seam('getSlotSecretStore'),
     tunnelAttached: false,
+    mockExposure: async (service) => ({ service, verdict: 'loopback-only', detail: 'not reachable' }),
     ...over,
   };
 }
@@ -294,6 +297,35 @@ describe('`e2e run` / `develop` launches (buildStackContext)', () => {
   it('with the tunnel attached, they too launch with the switch EMPTY', async () => {
     expect(switchOf(await e2eUp(e2eSeams()))).toEqual(['mock']);
     expect(switchOf(await e2eUp(e2eSeams({ tunnelAttached: true })))).toEqual(['']);
+  });
+
+  it('fail, like `stack up`, when a mock binder answers a bare name beyond loopback (soa#605 listen address)', async () => {
+    const asked: string[] = [];
+    const seams = e2eSeams({
+      mockExposure: async (service, port) => {
+        asked.push(`${service}:${port}`);
+        return service === 'authz-api'
+          ? { service, verdict: 'exposed', detail: 'answers a service-only call carrying a bare service name on 192.0.2.10 (HTTP 200)' }
+          : { service, verdict: 'loopback-only', detail: 'not reachable' };
+      },
+    });
+    const { runtime } = buildStackContext(E2E_FLAGS, seams, async () => 0, deriveInstance({ slot: 0 }));
+    const up = await makeStackApi(manifest, runtime).up(FULL_STACK);
+    const started = launches.splice(0).map((l) => l.id);
+
+    expect(up.ok).toBe(false);
+    expect(up.failedAt).toBe('authz-api');
+    expect(up.failedReason).toContain('SAGA_LOCAL_BIND_HOST=127.0.0.1 and did not honour it');
+    expect(asked).toContain('authz-api:3200');
+    // Nothing that depends on authz-api was started after the refusal.
+    expect(started).not.toContain('ads-adm-api');
+
+    // Tunnel attached: no mock, so nothing is asked and the launch goes through.
+    asked.length = 0;
+    const tunnelled = buildStackContext(E2E_FLAGS, { ...seams, tunnelAttached: true }, async () => 0, deriveInstance({ slot: 0 }));
+    expect((await makeStackApi(manifest, tunnelled.runtime).up(FULL_STACK)).ok).toBe(true);
+    expect(asked).toEqual([]);
+    launches.splice(0);
   });
 
   it('stamp the SAME adopt contract as `stack up` on every guarded service (one adopts what the other launched)', async () => {

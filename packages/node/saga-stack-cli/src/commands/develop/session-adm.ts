@@ -258,6 +258,7 @@ export default class DevelopSessionAdm extends BaseCommand {
       // qboard#967 / soa#605: the same read-secret store and tunnel state `stack up` wires.
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
+      mockExposure: this.getMockExposureProbe(),
       // Native-prep seams: R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed — required for a slot > 0 bring-up (mirrors connect).
       pgProbe: this.getPgProbe(),

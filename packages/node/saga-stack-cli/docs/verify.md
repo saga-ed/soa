@@ -68,7 +68,8 @@ a "couldn't check" note, never a crash.
 ## Service identity
 
 `ss stack verify --service-identity` checks the local mock service verifier per
-service-to-service link (bare caller name accepted, no header refused). It is a standalone
+service-to-service link (bare caller name accepted, no header refused), and that each service
+binding the mock listens on loopback only. It is a standalone
 check, not part of `--full`. → [service-identity.md](./service-identity.md)
 
 ← [Getting started](./getting-started.md) · [snapshots →](./snapshots.md)

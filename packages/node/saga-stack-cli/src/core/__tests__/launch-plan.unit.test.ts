@@ -40,7 +40,9 @@ const ctx: LaunchContext = defaultLaunchContext({
 // child inherits them. They are not on any `launch_if` line, so the per-service
 // fidelity tests below assert the launch_if-line vars only — we strip the two
 // globals here and cover them separately in the "global PINO logger env" block.
-const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL', 'SAGA_LOCAL_SERVICE_IDENTITY'] as const;
+// SAGA_LOCAL_BIND_HOST rides with the mock switch on the services that bind the mock
+// (soa#605); it has its own tests in service-identity.unit.test.ts.
+const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'] as const;
 const rawEnv = (id: ServiceId) => resolveLaunchEnv(id, 'stack', ctx);
 const env = (id: ServiceId) => {
   const e = { ...rawEnv(id) };

@@ -304,6 +304,7 @@ export default class DevelopCoach extends BaseCommand {
       // qboard#967 / soa#605: the same read-secret store and tunnel state `stack up` wires.
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
+      mockExposure: this.getMockExposureProbe(),
       // Native-prep seams: buildStackContext wires them into the runtime at EVERY
       // slot so StackApi.up runs R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed (mirrors e2e run.ts — required for a slot > 0 bring-up).

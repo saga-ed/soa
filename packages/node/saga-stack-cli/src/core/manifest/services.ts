@@ -300,7 +300,14 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): an authz-api started without the
     // switch still refuses every service-only call, and one started with it must
     // not be adopted into a tunnelled stack — fingerprinted for both reasons.
-    adoptEnv: ['CORS_ORIGIN', 'SAGA_LOCAL_SERVICE_IDENTITY'],
+    // SAGA_LOCAL_BIND_HOST (soa#605): a process started with the mock switch but
+    // without the loopback bind listens on every interface — never adopted.
+    adoptEnv: ['CORS_ORIGIN', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: authz-api binds the mock service verifier, so it MUST
+    // listen on loopback whenever the switch is on. `ss` sets SAGA_LOCAL_BIND_HOST;
+    // the service has to honour it (main's `app.listen(port)` does not — see
+    // docs/service-identity.md, "Listen address").
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'programs-api': {
     id: 'programs-api',
@@ -376,7 +383,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // Same one-time "stop the process and re-run" cost iam-api/saga-dash
     // already pay for processes stamped by an older CLI.
     // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): see authz-api's adoptEnv note.
-    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST', 'SAGA_LOCAL_SERVICE_IDENTITY'],
+    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: see authz-api's `bind` note.
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'scheduling-api': {
     id: 'scheduling-api',
@@ -649,6 +658,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: true,
     optional: true,
     adoptEnv: ['VISHNU_MODE', 'VISHNU_SLOT', 'VISHNU_SOA_ROOT', 'VISHNU_STATE_DIR'],
+    bind: { kind: 'loopback', by: 'the repo dev script (vite dev --host 127.0.0.1)' },
   },
   'saga-dash': {
     id: 'saga-dash',
@@ -713,6 +723,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // mode's env (soa#305 pattern, like iam-api's JWT_ISSUER; same one-time
     // "stop and re-run" cost for a dash launched by an older CLI with no stamp).
     adoptEnv: ['DASH_CONFIG_LOCAL_JSON'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'connect-api': {
     id: 'connect-api',
@@ -853,6 +864,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'VITE_DASHBOARD_URL',
       'VITE_SURVEYS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'rtsm-api': {
     id: 'rtsm-api',
@@ -1027,6 +1039,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       // "one key added" rather than a wholesale reshuffle.
       'PUBLIC_PROGRAMS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'transcripts-api': {
     id: 'transcripts-api',
@@ -1315,6 +1328,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // process instead (one-time "stop and re-run"), which is precisely the
     // mixed-stack condition BFF_URL exists to prevent.
     adoptEnv: ['BFF_URL'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   // ── janus mock signer (local janus_session issuer) ──────────────────────
   // Ephemeral EdDSA JWKS signer for local dev: mints REAL, verifiable
@@ -1377,6 +1391,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: false,
     optional: true,
     adoptEnv: ['AP_AUTH_MODE', 'DATABASE_URL', 'RABBITMQ_URL', 'AP_ORIGINS'],
+    bind: { kind: 'loopback', by: 'launch env AP_HOST=127.0.0.1' },
   },
   'ap-dash': {
     id: 'ap-dash',
@@ -1399,6 +1414,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: true,
     optional: true,
     adoptEnv: ['AP_API_TARGET'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
   },
   'ap-student': {
     id: 'ap-student',
@@ -1421,5 +1437,6 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: true,
     optional: true,
     adoptEnv: ['AP_API_TARGET', 'VITE_AP_API_ENABLED'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
   },
 };

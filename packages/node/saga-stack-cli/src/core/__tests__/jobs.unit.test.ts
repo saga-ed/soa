@@ -78,6 +78,45 @@ describe('the job list', () => {
     }
   });
 
+  // First real run (slot 8): programs-api's mock gate reads EXEC_ENV as a deployed-environment
+  // marker and refuses to load the entrypoint when the mock switch is beside it.
+  it('the projection backfills never carry the mock switch beside EXEC_ENV: both identity keys are set EMPTY', () => {
+    for (const id of ['scope-edges-backfill', 'school-mapping-snapshot']) {
+      const job = findJob(source, 'programs-api', id);
+      expect(job.serviceIdentity, id).toBe('off');
+      const profile = deriveInstance({ slot: 8 });
+      const slotCtx = ctx({ portOverrides: profile.portOverrides, meshOffset: profile.meshOffset });
+      // The service itself still gets the mock and its loopback bind in this slot.
+      const serviceEnv = resolveLaunchEnv('programs-api', 'stack', slotCtx);
+      expect(serviceEnv.SAGA_LOCAL_SERVICE_IDENTITY).toBe('mock');
+      expect(serviceEnv.SAGA_LOCAL_BIND_HOST).toBe('127.0.0.1');
+
+      const plan = planJob({ job, ctx: slotCtx, excludedServices: profile.excludedServices });
+      expect(plan.env.EXEC_ENV).toBe('development');
+      // Empty, not absent: an absent key would let a value exported in the caller's shell through.
+      expect(plan.env.SAGA_LOCAL_SERVICE_IDENTITY).toBe('');
+      expect(plan.env.SAGA_LOCAL_BIND_HOST).toBe('');
+      expect(plan.identityOffByJob).toBe(true);
+      expect(plan.envReport.find((e) => e.key === 'SAGA_LOCAL_SERVICE_IDENTITY')).toMatchObject({ source: 'job', masked: false });
+    }
+    // A job that does not ask keeps the slot's switch, exactly as its service has it.
+    const sweepPlan = planJob({ job: sweep, ctx: ctx(), readSecret: SECRET });
+    expect(sweepPlan.identityOffByJob).toBe(false);
+    expect(sweepPlan.env.SAGA_LOCAL_SERVICE_IDENTITY).toBe('mock');
+  });
+
+  it('the projection backfills need authz-api healthy too: with its queue unbound the snapshot is lost', () => {
+    for (const id of ['scope-edges-backfill', 'school-mapping-snapshot']) {
+      const job = findJob(source, 'programs-api', id);
+      expect(job.alsoNeeds, id).toEqual(['authz-api']);
+      const plan = planJob({ job, ctx: ctx() });
+      expect(plan.dependsOn).toEqual(expect.arrayContaining(['programs-api', 'iam-api', 'authz-api']));
+    }
+    // authz-api is not something programs-api itself depends on: only the job adds it.
+    const bare: JobDef = { id: 'x', service: 'programs-api', description: 'd', command: ['node', 'x.js'] };
+    expect(planJob({ job: bare, ctx: ctx() }).dependsOn).not.toContain('authz-api');
+  });
+
   it('every job names a real service, has a unique id within it, and a non-empty command', () => {
     const seen = new Set<string>();
     for (const j of listJobs(source)) {

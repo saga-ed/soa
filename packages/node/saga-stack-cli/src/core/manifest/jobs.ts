@@ -95,6 +95,13 @@ function programsBackfill(id: string, entry: string, extraArgs: readonly string[
     description,
     command: ['node', entry, ...extraArgs],
     env: BACKFILL_ENV,
+    // The snapshot is lost if authz-api's queue is not bound yet: it must be up.
+    alsoNeeds: ['authz-api'],
+    // `EXEC_ENV` (which the school-mapping apply demands, explicitly non-production)
+    // is a deployed-environment marker to programs-api's mock gate: with the mock
+    // switch beside it the entrypoint refuses to load. The backfill serves nothing
+    // and verifies no caller, so it runs without the mock.
+    serviceIdentity: 'off',
     requires: [entry],
     schedule: 'deployed: run once by an operator, never on a schedule',
   };

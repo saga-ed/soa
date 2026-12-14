@@ -70,7 +70,8 @@ when the command ends (exit 130), so does the repetition.
 
 A job is a client, not a listener: it binds no port and no mock verifier, so the listen-address
 checks `up` makes on a service do not apply to it. The switch itself is decided exactly as for
-the service. With [the tunnel attached](./service-identity.md#a-tunnel-turns-it-off) to slot 0, a
+the service, unless the job declares that it runs without it (the two programs-api backfills
+below). With [the tunnel attached](./service-identity.md#a-tunnel-turns-it-off) to slot 0, a
 job gets the same **empty** switch its service gets, and says so. A job definition cannot set the
 switch, the bind key or a secret-backed key.
 
@@ -113,9 +114,17 @@ ss stack run-job programs-api school-mapping-snapshot --slot 8
 ss stack verify --slot 8        # "authz programs projection: warm since …"
 ```
 
-Both need programs-api **and authz-api** up (the snapshot is lost if nothing is consuming yet),
-set the backfill's apply switch with an explicitly non-production environment, and emit
-snapshots only — running them again is safe. `ss stack up` and `ss stack seed` run the same two
+Both need programs-api **and authz-api** up (the snapshot is lost if nothing is consuming yet —
+`run-job` refuses while authz-api does not answer), set the backfill's apply switch with an
+explicitly non-production environment (`EXEC_ENV=development`), and emit snapshots only —
+running them again is safe.
+
+**They run without the mock switch.** programs-api's mock gate reads `EXEC_ENV` as the mark of a
+deployed task and refuses to load a process that has the mock switch beside it. A backfill serves
+nothing and verifies no caller, so these two jobs get `SAGA_LOCAL_SERVICE_IDENTITY` and the bind
+key **empty** (`JobDef.serviceIdentity: 'off'`); `--dry-run` shows
+`service identity: off (this job runs without the mock)`. A job can drop the mock this way; it
+can never ask for it. `ss stack up` and `ss stack seed` run the same two
 as online seed steps (`programs-scope-edges-backfill`, `programs-school-mapping-snapshot`) after
 both services are up; `--no-seed` skips them. A checkout whose build lacks the script is skipped
 with a message, not failed.
@@ -124,7 +133,9 @@ with a message, not failed.
 
 A job is an entry in `src/core/manifest/jobs.ts`: the service it belongs to, an id, a description,
 the command (argv, run from the service's directory — the deployed task's command, relative to
-it), the arguments it accepts, any env beyond the service's own, and the built files it needs. Add
+it), the arguments it accepts, any env beyond the service's own, the built files it needs, any
+service that must be up beyond the service's own dependencies (`alsoNeeds`), and whether it must
+run without the mock switch (`serviceIdentity: 'off'`). Add
 one only when its entrypoint and arguments are certain from the owning repo's default branch. The
 commands read jobs through a `JobSource`, so another source can supply them later.
 

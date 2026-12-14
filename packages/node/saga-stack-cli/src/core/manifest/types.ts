@@ -311,6 +311,20 @@ export interface JobDef {
   switches?: readonly string[];
   /** Files (relative to the service dir) that must exist — typically the built entrypoint. */
   requires?: readonly string[];
+  /**
+   * Services that must ALSO answer before the job starts, beyond its own service
+   * and what that depends on — e.g. the consumer of what the job emits. Their
+   * dependencies are included.
+   */
+  alsoNeeds?: readonly ServiceId[];
+  /**
+   * `off` ⇒ the job runs WITHOUT the mock service identity: the switch and the
+   * bind key are both set EMPTY in its env, whatever the slot gives the service.
+   * For a job whose own guard needs a variable that a service's mock gate reads
+   * as "deployed" (the gate then refuses to load the process). The only value is
+   * `off`: a job can drop the mock, never ask for it.
+   */
+  serviceIdentity?: 'off';
   /** How the deployed task is scheduled, in words (shown by `ss stack jobs`). */
   schedule?: string;
 }

@@ -25,7 +25,7 @@ import { expandLaunchTokens, resolveLaunchEnv } from './launch-plan.js';
 import type { LaunchContext } from './launch-plan.js';
 import { getService, manifest as defaultManifest } from './manifest/index.js';
 import type { JobDef, Manifest, ServiceId } from './manifest/index.js';
-import { BIND_HOST_ENV_KEY, SERVICE_IDENTITY_ENV_KEY, mockBindProblem } from './service-identity.js';
+import { BIND_HOST_ENV_KEY, SERVICE_IDENTITY_ENV_KEY, identityOffEnv, mockBindProblem } from './service-identity.js';
 import { READ_SECRET_ENV_KEYS, READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './sessions-read-secret.js';
 import type { SlotReadSecret } from './sessions-read-secret.js';
 
@@ -129,8 +129,10 @@ export interface JobPlan {
   envReport: JobEnvEntry[];
   /** Short digest of the slot's sessions read secret when the job holds it; else null. */
   readSecretId: string | null;
-  /** The service plus everything it depends on — what must be healthy first (launch order). */
+  /** The service plus everything it depends on, and the job's `alsoNeeds` — what must be healthy first (launch order). */
   dependsOn: ServiceId[];
+  /** True when the JOB turns the mock service identity off for itself (`JobDef.serviceIdentity: 'off'`). */
+  identityOffByJob: boolean;
   /** Absolute paths that must exist before the job starts. */
   requires: string[];
   /** Optional switches the job reads from the caller's shell (names only). */
@@ -178,7 +180,7 @@ export function planJob(inputs: PlanJobInputs): JobPlan {
 
   const serviceEnv = resolveLaunchEnv(job.service, 'stack', ctx, m);
 
-  const dependsOn = computeClosure(m, [job.service]).services.filter((id) => !excluded.includes(id));
+  const dependsOn = computeClosure(m, [job.service, ...(job.alsoNeeds ?? [])]).services.filter((id) => !excluded.includes(id));
   const holds = inputs.readSecret !== undefined && readSecretHolders(dependsOn).includes(job.service);
   const secretEnv = holds && inputs.readSecret ? readSecretEnv(job.service, inputs.readSecret) : {};
 
@@ -191,12 +193,16 @@ export function planJob(inputs: PlanJobInputs): JobPlan {
     jobEnv[key] = expandLaunchTokens(template, ctx.tokens as unknown as Record<string, string | undefined>, `${job.service}/${job.id}.env.${key}`);
   }
 
-  const env = { ...serviceEnv, ...secretEnv, ...jobEnv };
+  // A job that cannot carry the mock drops BOTH keys (set empty), after everything else.
+  const identityOffByJob = job.serviceIdentity === 'off';
+  const offEnv = identityOffByJob ? identityOffEnv() : {};
+
+  const env = { ...serviceEnv, ...secretEnv, ...jobEnv, ...offEnv };
   // The same final-env rule a launch is held to (the mock switch never without the loopback bind).
   const problem = mockBindProblem(job.service, def.bind, env);
   if (problem !== null) throw new Error(`job ${job.service}/${job.id}: ${problem}`);
 
-  const sourceOf = (key: string): JobEnvSource => (key in jobEnv ? 'job' : key in secretEnv ? 'slot-secret' : 'service');
+  const sourceOf = (key: string): JobEnvSource => (key in jobEnv || key in offEnv ? 'job' : key in secretEnv ? 'slot-secret' : 'service');
   const envReport = Object.keys(env)
     .sort()
     .map((key) => ({ key, source: sourceOf(key), masked: key in secretEnv && key !== READ_SECRET_ID_KEY }));
@@ -212,6 +218,7 @@ export function planJob(inputs: PlanJobInputs): JobPlan {
     envReport,
     readSecretId: holds && inputs.readSecret ? inputs.readSecret.id : null,
     dependsOn,
+    identityOffByJob,
     requires: (job.requires ?? []).map((r) => joinPath(cwd, r)),
     switches: [...(job.switches ?? [])],
   };

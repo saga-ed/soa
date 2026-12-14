@@ -76,6 +76,16 @@ export function serviceIdentityEnv(tunnelled: boolean): Record<string, string> {
 
 /** The env key a mock-binding service reads as its listen host. Set by `ss` only. */
 export const BIND_HOST_ENV_KEY = 'SAGA_LOCAL_BIND_HOST';
+
+/**
+ * The env that turns the mock OFF for one process: the switch and the bind key,
+ * both EMPTY (never absent — the launcher layers env over the caller's shell,
+ * so an absent key would let an exported value through). For a short-lived job
+ * that must not carry the mock (`JobDef.serviceIdentity: 'off'`).
+ */
+export function identityOffEnv(): Record<string, string> {
+  return { [SERVICE_IDENTITY_ENV_KEY]: '', [BIND_HOST_ENV_KEY]: '' };
+}
 /** The only listen address a mock-verifying process may have. */
 export const LOOPBACK_HOST = '127.0.0.1';
 

@@ -41,17 +41,20 @@ export default class StackJobs extends BaseCommand {
     const jobs = listJobs(this.getJobSource(), excluded);
 
     // One health pass over every service any job needs.
-    const needs = new Map<ServiceId, ServiceId[]>();
+    // Per job: its service's closure plus what the job itself also needs (`JobDef.alsoNeeds`).
+    const needs = new Map<string, ServiceId[]>();
+    const keyOf = (j: { service: string; id: string }): string => `${j.service}/${j.id}`;
     for (const j of jobs) {
-      if (!needs.has(j.service)) {
-        needs.set(j.service, computeClosure(manifest, [j.service]).services.filter((id) => !excluded.includes(id)));
-      }
+      needs.set(
+        keyOf(j),
+        computeClosure(manifest, [j.service, ...(j.alsoNeeds ?? [])]).services.filter((id) => !excluded.includes(id)),
+      );
     }
     const all = [...new Set([...needs.values()].flat())];
     const down = new Set(await unhealthyServices(this.getProber(), all, profile));
 
     const rows = jobs.map((j) => {
-      const notHealthy = (needs.get(j.service) ?? []).filter((id) => down.has(id));
+      const notHealthy = (needs.get(keyOf(j)) ?? []).filter((id) => down.has(id));
       return {
         service: j.service,
         job: j.id,

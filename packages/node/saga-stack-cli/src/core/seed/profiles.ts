@@ -13,6 +13,7 @@
 
 import { getDb, getService, manifest } from '../manifest/index.js';
 import { PROGRAMS_PROJECTION_BACKFILLS } from '../manifest/jobs.js';
+import { identityOffEnv } from '../service-identity.js';
 import type { DatabaseDef, DbId, JobDef, Manifest, ServiceId } from '../manifest/index.js';
 import type { SeedAddOn, SeedEnv, SeedProfile, SeedStep } from './types.js';
 
@@ -292,8 +293,12 @@ function programsProjectionStep(id: SeedStepId, job: JobDef, m: Manifest): SeedS
     cwd: getService(job.service, m).subpath,
     cwdService: job.service,
     command: [...job.command],
-    env: { kind: 'service-launch', service: job.service, vars: { ...job.env } },
-    requiresServiceUp: [job.service, 'authz-api'],
+    env: {
+      kind: 'service-launch',
+      service: job.service,
+      vars: { ...job.env, ...(job.serviceIdentity === 'off' ? identityOffEnv() : {}) },
+    },
+    requiresServiceUp: [...new Set<ServiceId>([job.service, 'authz-api', ...(job.alsoNeeds ?? [])])],
     requiresFiles: [...(job.requires ?? [])],
     failureMode: 'warn',
   };

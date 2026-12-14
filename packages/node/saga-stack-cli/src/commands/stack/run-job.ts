@@ -168,7 +168,11 @@ export default class StackRunJob extends BaseCommand {
     if (this.slotResolvedSet !== undefined) {
       notes.push(`checkout: slot ${profile.slot} is bound to set '${this.slotResolvedSet}' — running from its checkouts.`);
     }
-    if (!mock) {
+    if (plan.identityOffByJob) {
+      notes.push(
+        `service identity: ${plan.service}/${plan.job} runs WITHOUT the mock switch (${SERVICE_IDENTITY_ENV_KEY} and its bind key empty) — the job declares it; it serves nothing and verifies no caller.`,
+      );
+    } else if (!mock) {
       notes.push(
         `service identity: the tunnel is attached to slot ${profile.slot}, so the job runs WITHOUT the mock switch (${SERVICE_IDENTITY_ENV_KEY} empty), as its service does — service-only calls into mock-verifying services will be refused.`,
       );
@@ -199,7 +203,7 @@ export default class StackRunJob extends BaseCommand {
         this.log(JSON.stringify({ ...summary, dryRun: true, notes }, null, 2));
       } else {
         for (const line of describeJobPlan(plan, process.env)) this.log(line);
-        this.log(`  slot: ${profile.slot} · service identity: ${mock ? 'mock' : 'off (tunnel attached)'}`);
+        this.log(`  slot: ${profile.slot} · service identity: ${mock ? 'mock' : plan.identityOffByJob ? 'off (this job runs without the mock)' : 'off (tunnel attached)'}`);
         for (const n of notes) this.log(n);
       }
       return;

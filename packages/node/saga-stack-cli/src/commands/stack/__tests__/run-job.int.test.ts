@@ -260,6 +260,39 @@ describe('preconditions — refuse, never fix', () => {
   });
 });
 
+describe("programs-api's projection backfills", () => {
+  const BACKFILL = ['programs-api', 'scope-edges-backfill'];
+
+  it('run WITHOUT the mock switch (their EXEC_ENV would make the service gate refuse to load), and say so', async () => {
+    await runJob(BACKFILL);
+    expect(jobRuns).toHaveLength(1);
+    const env = jobRuns[0]!.env;
+    expect(env.EXEC_ENV).toBe('development');
+    expect(env.SAGA_LOCAL_SERVICE_IDENTITY).toBe('');
+    expect(env.SAGA_LOCAL_BIND_HOST).toBe('');
+    expect(out()).toMatch(/programs-api\/scope-edges-backfill runs WITHOUT the mock switch/);
+    expect(out()).not.toMatch(/tunnel is attached/);
+
+    printed = [];
+    await runJob([...BACKFILL, '--dry-run']);
+    expect(out()).toContain('service identity: off (this job runs without the mock)');
+  });
+
+  it('authz-api down: refused, nothing runs — its queue must be bound before a snapshot is emitted', async () => {
+    down = new Set(['authz-api']);
+    await expect(runJob(BACKFILL)).rejects.toThrow(/authz-api/);
+    expect(jobRuns).toHaveLength(0);
+
+    printed = [];
+    await StackJobs.run(['--slot', '8', '--output-json', ...WS], config);
+    const listed = JSON.parse(printed.join('\n')) as { jobs: { service: string; ready: boolean; notHealthy: string[] }[] };
+    const backfills = listed.jobs.filter((j) => j.service === 'programs-api');
+    expect(backfills.every((j) => !j.ready && j.notHealthy.join() === 'authz-api')).toBe(true);
+    // The sweep depends on authz-api through its own service, as before.
+    expect(listed.jobs.filter((j) => j.service === 'ads-adm-api').every((j) => j.notHealthy.includes('authz-api'))).toBe(true);
+  });
+});
+
 describe('--slot N alone resolves the set bound to that slot', () => {
   const SET_SDS = '/sets/adm/student-data-system';
   const SETS = {

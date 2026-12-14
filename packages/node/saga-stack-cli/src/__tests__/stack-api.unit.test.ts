@@ -1358,6 +1358,9 @@ describe('StackApi.seed — the programs projection warm-up steps', () => {
       expect(run.env?.IAM_API_URL).toBe(`http://localhost:${slot.portOverrides['iam-api']}`);
       expect(run.env?.BACKFILL_APPLY).toBe('true');
       expect(run.env?.EXEC_ENV).toBe('development');
+      // Never the mock switch beside EXEC_ENV (programs-api's gate refuses to load): both keys empty.
+      expect(run.env?.SAGA_LOCAL_SERVICE_IDENTITY).toBe('');
+      expect(run.env?.SAGA_LOCAL_BIND_HOST).toBe('');
       expect(run.env && 'ALLOW_PROD_BACKFILL' in run.env).toBe(false);
     }
   });

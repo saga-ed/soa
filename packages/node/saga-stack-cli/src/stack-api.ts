@@ -37,7 +37,7 @@
 
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { launchPlan } from './core/launch-plan.js';
-import { READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
+import { READ_SECRET_ENV_KEYS, READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
 import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
 import { SERVICE_IDENTITY_ENV_KEY, SERVICE_IDENTITY_MOCK, bindsMock, exposureRefusal } from './core/service-identity.js';
@@ -119,6 +119,12 @@ export interface Runtime {
    * unset everywhere, as before.
    */
   sessionsReadSecret?: () => SlotReadSecret | undefined;
+  /**
+   * READ ONLY: the slot's EXISTING read secret, or undefined when it has none.
+   * For a relaunch that joins a running slot (`restartOnly`) — a value generated
+   * then would be one the slot's running sessions-api / readers do not hold.
+   */
+  sessionsReadSecretExisting?: () => SlotReadSecret | undefined;
   /**
    * soa#605: after a service that binds the mock verifier comes up WITH the
    * switch, ask it — on this machine's own non-loopback addresses — whether it
@@ -469,6 +475,30 @@ export interface VerifyOpts {
   tolerate?: string[];
 }
 
+/** How `up` treats a launch that JOINS a slot whose other services keep running. */
+export interface UpOptions {
+  /**
+   * The launch set is a few services of a slot that is ALREADY up (a per-service
+   * restart), not the slot's bring-up:
+   *  - no sibling auto-pull (the operator moved the checkout deliberately);
+   *  - a read-secret holder gets the slot's EXISTING value whether or not
+   *    sessions-api is in this launch set, and none is generated.
+   */
+  joinRunningSlot?: boolean;
+}
+
+/** The outcome of `restartOnly` — a per-service stop + relaunch in a running slot. */
+export interface RestartOnlyOutcome {
+  /** One row per requested service that had a recorded process. */
+  reaped: StopServiceResult[];
+  /** Listeners on the requested services' ports with no pidfile, reaped after the stop. */
+  reapedForeign: ReapedProc[];
+  /** Requested services still holding their port after the stop — nothing was relaunched. */
+  survivors: ServiceId[];
+  /** The relaunch; absent when a survivor blocked it. */
+  up?: UpResult;
+}
+
 /** The outcome of a native `restart` (M9 — down → vite-clear → up, no data wipe). */
 export interface RestartOutcome {
   /** The service-stop result (native kill-by-pidfile — NOT a host-global pkill). */
@@ -504,9 +534,11 @@ export interface RestartOutcome {
 
 /** The in-process facade (plan §6.3) — M9 adds native `restart`. */
 export interface StackApi {
-  up(closureServices: ServiceId[]): Promise<UpResult>;
+  up(closureServices: ServiceId[], opts?: UpOptions): Promise<UpResult>;
   down(closureServices: ServiceId[]): Promise<DownResult>;
   restart(closureServices: ServiceId[]): Promise<RestartOutcome>;
+  /** Stop and relaunch JUST these services in a slot whose other services keep running. */
+  restartOnly(services: ServiceId[]): Promise<RestartOnlyOutcome>;
   reset(closureServices: ServiceId[], opts?: ResetOpts): Promise<ResetOutcome>;
   seed(plan: SeedPlan): Promise<SeedResult>;
   verify(probes: HealthProbe[], opts?: VerifyOpts): Promise<VerifyResult>;
@@ -795,7 +827,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
   }
 
   return {
-    async up(services: ServiceId[]): Promise<UpResult> {
+    async up(services: ServiceId[], upOpts: UpOptions = {}): Promise<UpResult> {
       // 0. AUTO-PULL (M9) — ff-only sibling sync BEFORE anything is built/migrated, so a
       // bare native `up` never runs a checkout silently behind origin (up.sh runs
       // `pull_repos` before mesh_up/prep). Warn-and-continue on every per-repo issue; a
@@ -806,7 +838,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
       // `stack up --slot N` (N>0) that synced them could race a concurrent slot-0 up on
       // the same repos — so only a slot-0 up syncs siblings; slot > 0 skips auto-pull.
       let autoPull: AutoPullResult | undefined;
-      if (runtime.gitRunner && runtime.autoPull && (runtime.slot ?? 0) === 0) {
+      if (runtime.gitRunner && runtime.autoPull && (runtime.slot ?? 0) === 0 && !upOpts.joinRunningSlot) {
         autoPull = await autoPullRepos({
           repos: autoPullRepoList(services, manifest, launchContext.repoRoots as Record<RepoKey, string>),
           mode: runtime.autoPull,
@@ -1032,8 +1064,13 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
       const waves = launchOrder(launchable, manifest);
       // Sessions lifecycle read secret (qboard#967) — one generated value per slot,
       // given to sessions-api and each of its readers in this launch set.
-      const readSecretServices = readSecretHolders(launchable);
-      const readSecret = readSecretServices.length > 0 ? runtime.sessionsReadSecret?.() : undefined;
+      // A launch that joins a running slot: sessions-api is up but not in this set,
+      // so every holder here still gets the slot's value — the existing one only.
+      const readSecretServices = upOpts.joinRunningSlot
+        ? launchable.filter((id) => READ_SECRET_ENV_KEYS[id] !== undefined)
+        : readSecretHolders(launchable);
+      const readSecretSource = upOpts.joinRunningSlot ? runtime.sessionsReadSecretExisting : runtime.sessionsReadSecret;
+      const readSecret = readSecretServices.length > 0 ? readSecretSource?.() : undefined;
       const sessionsReadSecret: UpResult['sessionsReadSecret'] = readSecret
         ? { path: readSecret.path, id: readSecret.id, services: readSecretServices }
         : undefined;
@@ -1257,6 +1294,45 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
         restorable.length > 0 ? [...new Set<ServiceId>([...services, ...restorable])] : services;
       const up = await this.up(relaunch);
       return { down, reaped, reapedForeign, vite, up, notRelaunched: overlayBound };
+    },
+
+    async restartOnly(ids: ServiceId[]): Promise<RestartOnlyOutcome> {
+      // Stop and relaunch JUST `ids` in a slot whose other services keep running.
+      // No vite-clear, no sibling auto-pull, no reset, no seed — nothing shared with
+      // another service or slot is touched.
+      //
+      // 1. stop — the same dir-scoped GROUP reap `restart` uses, narrowed to these
+      //    ids' pidfiles (the watcher and the port-holding grandchild go with the leader).
+      let reaped: StopServiceResult[];
+      if (runtime.serviceStopper && runtime.stateDir !== undefined) {
+        reaped = await runtime.serviceStopper(runtime.stateDir, ids);
+      } else {
+        reaped = (await launcher.stopServices(ids)).map((r) => ({ id: r.id, pid: r.pid, outcome: r.stopped ? 'term' : 'stale' }));
+      }
+
+      // 1b. a listener on one of THESE services' ports with no pidfile would be
+      //     adopted by the relaunch and keep serving the old code. Only these ports.
+      let reapedForeign: ReapedProc[] = [];
+      if (runtime.foreignProcs && runtime.stateDir !== undefined) {
+        const foreign = await runtime.foreignProcs.find({
+          manifest,
+          services: ids,
+          stateDir: runtime.stateDir,
+          portOverrides: deriveInstance({ slot: runtime.slot ?? 0 }).portOverrides,
+        });
+        reapedForeign = foreign.length > 0 ? await runtime.foreignProcs.reap(foreign) : [];
+      }
+
+      // A survivor still holds its port: a relaunch would adopt it. Stop here.
+      const survivors = [
+        ...reaped.filter((r) => r.outcome === 'alive').map((r) => r.id as ServiceId),
+        ...reapedForeign.filter((f) => !f.killed).map((f) => f.id as ServiceId),
+      ].filter((id, i, all) => all.indexOf(id) === i);
+      if (survivors.length > 0) return { reaped, reapedForeign, survivors };
+
+      // 2. relaunch — the SAME bring-up path, over these ids only.
+      const up = await this.up(ids, { joinRunningSlot: true });
+      return { reaped, reapedForeign, survivors, up };
     },
 
     async reset(services: ServiceId[], opts: ResetOpts = {}): Promise<ResetOutcome> {

@@ -430,6 +430,13 @@ export interface StopServiceResult {
  * dir's pids and NO real process/fs is touched.
  */
 export interface StopServicesDeps {
+  /**
+   * Stop ONLY these service ids' recorded processes; every other pidfile under
+   * the dir is left untouched (not read, not signalled, not removed). Absent ⇒
+   * every pidfile. For a per-service restart in a slot whose other services
+   * must keep running.
+   */
+  only?: readonly string[];
   /** List filenames under the state dir. Default `fs.readdirSync`; `[]` when the dir is absent. */
   listDir?: (dir: string) => string[];
   /** Read a pid file's contents. Default `fs.readFileSync`; `null` when absent. */
@@ -535,8 +542,10 @@ export async function stopServices(
   const attempts = Math.max(1, Math.ceil(graceMs / pollIntervalMs));
 
   // Sorted for a deterministic teardown/report order (fs.readdir order is undefined).
+  const only = deps.only === undefined ? undefined : new Set(deps.only);
   const pidFiles = listDir(stateDir)
     .filter((f) => f.endsWith('.pid'))
+    .filter((f) => only === undefined || only.has(f.slice(0, -'.pid'.length)))
     .sort();
 
   const results: StopServiceResult[] = [];
@@ -630,5 +639,8 @@ export async function stopServices(
   return results;
 }
 
-/** A bound native service-stopper: stop everything recorded under one state dir. */
-export type ServiceStopper = (stateDir: string) => Promise<StopServiceResult[]>;
+/**
+ * A bound native service-stopper: stop everything recorded under one state dir —
+ * or, given `only`, just those service ids' recorded processes.
+ */
+export type ServiceStopper = (stateDir: string, only?: readonly string[]) => Promise<StopServiceResult[]>;

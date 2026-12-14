@@ -552,7 +552,7 @@ export abstract class BaseCommand extends Command {
    * host-global `pkill`), so `down --slot N` can't touch a peer slot's processes.
    */
   protected getServiceStopper(): ServiceStopper {
-    return (stateDir: string) => stopServices(stateDir);
+    return (stateDir: string, only?: readonly string[]) => stopServices(stateDir, only === undefined ? {} : { only });
   }
 
   /**
@@ -1171,6 +1171,8 @@ export abstract class BaseCommand extends Command {
       launchContext,
       // qboard#967: lazy — only an `up` that launches sessions-api resolves it.
       sessionsReadSecret: () => this.getSlotSecretStore()(stateDir),
+      // A per-service restart JOINS a running slot: the slot's existing value, never a new one.
+      sessionsReadSecretExisting: () => this.getSlotSecretStore()(stateDir, { create: false }),
       // soa#605: a mock binder that answers beyond loopback is stopped, launch failed.
       mockExposure: this.getMockExposureProbe(),
       soaRoot: repoRoots.SOA,

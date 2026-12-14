@@ -1211,3 +1211,114 @@ describe('StackApi.restart — M9 native bounce (down → vite-clear → up, no 
     expect(out.reapedForeign).toBeUndefined();
   });
 });
+
+describe('StackApi.restartOnly — a per-service restart in a running slot', () => {
+  const STATE = '/tmp/sds-synthetic-s8';
+  const SECRET = { value: 'not-a-real-value', id: 'abc123def456', path: `${STATE}/sessions-read-secret` };
+
+  it('stops JUST the named service (group reap, narrowed) and relaunches JUST it — no vite-clear, no auto-pull, no reset, no seed', async () => {
+    const stopperCalls: { dir: string; only?: readonly string[] }[] = [];
+    const clear = vi.fn(async () => ({ removed: [] }));
+    const git = { fetch: vi.fn(), statusPorcelain: vi.fn(), branchShowCurrent: vi.fn() };
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async (dir, only) => {
+        stopperCalls.push({ dir, only });
+        return [{ id: 'ads-adm-api', pid: 202, outcome: 'term' }];
+      },
+      stateDir: STATE,
+      slot: 0,
+      viteClear: { clear },
+      gitRunner: git as never,
+      autoPull: 'auto',
+      repoDirExists: () => true,
+    });
+    const out = await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+
+    expect(stopperCalls).toEqual([{ dir: STATE, only: ['ads-adm-api'] }]);
+    expect(fakes.launches.map((s) => s.id)).toEqual(['ads-adm-api']);
+    expect(out.survivors).toEqual([]);
+    expect(out.up?.ok).toBe(true);
+    // Nothing shared was touched: no cache cleared, no checkout pulled (even at slot 0), nothing delegated.
+    expect(clear).not.toHaveBeenCalled();
+    expect(out.up?.autoPull).toBeUndefined();
+    expect(git.fetch).not.toHaveBeenCalled();
+    expect(fakes.stopped).toEqual([]);
+    expect(fakes.delegated).toEqual([]);
+  });
+
+  it('a reader restarted WITHOUT sessions-api still gets the slot’s EXISTING read secret — none is generated', async () => {
+    const generate = vi.fn(() => SECRET);
+    const existing = vi.fn(() => SECRET);
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      sessionsReadSecret: generate,
+      sessionsReadSecretExisting: existing,
+    });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+
+    const spec = fakes.launches[0]!;
+    expect(spec.env.SESSIONS_READ_SECRET).toBe(SECRET.value);
+    expect(spec.env.SAGA_STACK_SESSIONS_READ_SECRET_ID).toBe(SECRET.id);
+    expect(spec.adoptEnv).toContain('SAGA_STACK_SESSIONS_READ_SECRET_ID');
+    expect(existing).toHaveBeenCalledTimes(1);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('a slot with no read secret: the reader is relaunched without one, as it was', async () => {
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      sessionsReadSecret: () => SECRET,
+      sessionsReadSecretExisting: () => undefined,
+    });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect('SESSIONS_READ_SECRET' in fakes.launches[0]!.env).toBe(false);
+  });
+
+  it('a plain up of a reader alone is unchanged: no secret without sessions-api in the launch set', async () => {
+    const { runtime, fakes } = makeRuntime({ sessionsReadSecret: () => SECRET, sessionsReadSecretExisting: () => SECRET });
+    await makeStackApi(manifest, runtime).up(['ads-adm-api'] as ServiceId[]);
+    expect('SESSIONS_READ_SECRET' in fakes.launches[0]!.env).toBe(false);
+  });
+
+  it('the foreign sweep covers ONLY the named services’ ports at this slot', async () => {
+    const find = vi.fn(async () => []);
+    const reap = vi.fn(async () => []);
+    const { runtime } = makeRuntime({ serviceStopper: async () => [], stateDir: STATE, slot: 8, foreignProcs: { find, reap } });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    const arg = (find.mock.calls[0] as unknown[])[0] as { stateDir: string; services: ServiceId[]; portOverrides: Record<string, number> };
+    expect(arg.services).toEqual(['ads-adm-api']);
+    expect(arg.stateDir).toBe(STATE);
+    expect(arg.portOverrides['ads-adm-api']).toBe(deriveInstance({ slot: 8 }).portOverrides['ads-adm-api']);
+    expect(reap).not.toHaveBeenCalled();
+  });
+
+  it('a survivor blocks the relaunch: nothing is launched over a process that still holds the port', async () => {
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [{ id: 'ads-adm-api', pid: 202, outcome: 'alive' }],
+      stateDir: STATE,
+    });
+    const out = await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(out.survivors).toEqual(['ads-adm-api']);
+    expect(out.up).toBeUndefined();
+    expect(fakes.launches).toEqual([]);
+
+    const foreign = { id: 'ads-adm-api', port: 5805, pid: 9, pgid: 9, command: 'node', killed: false };
+    const second = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      foreignProcs: { find: async () => [foreign] as never, reap: async () => [foreign] as never },
+    });
+    const out2 = await makeStackApi(manifest, second.runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(out2.survivors).toEqual(['ads-adm-api']);
+    expect(second.fakes.launches).toEqual([]);
+  });
+
+  it('without a stopper seam it falls back to the launcher’s by-id stop — still only the named ids', async () => {
+    const { runtime, fakes } = makeRuntime();
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(fakes.stopped).toEqual(['ads-adm-api']);
+    expect(fakes.launches.map((s) => s.id)).toEqual(['ads-adm-api']);
+  });
+});

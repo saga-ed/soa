@@ -672,6 +672,33 @@ describe('stopServices(stateDir) — native slot-safe teardown', () => {
     ]);
   });
 
+  it('`only`: stops JUST the named services — every other pidfile in the dir is not read, signalled or removed', async () => {
+    const { deps, signals, removed, alive } = stopHarness({
+      [S0]: { 'ads-adm-api': 100 },
+      [S1]: { 'iam-api': 200, 'programs-api': 201, 'ads-adm-api': 202, 'sessions-api': 203 },
+    });
+    const read: string[] = [];
+    const readPid = deps.readPid!;
+    deps.readPid = (path) => {
+      read.push(path);
+      return readPid(path);
+    };
+
+    const res = await stopServices(S1, { ...deps, only: ['ads-adm-api'] });
+
+    expect(signals).toEqual([{ pid: -202, signal: 'SIGTERM' }]);
+    expect(removed).toEqual([pidFilePath(S1, 'ads-adm-api')]);
+    expect(read).toEqual([pidFilePath(S1, 'ads-adm-api')]);
+    expect(res).toEqual([{ id: 'ads-adm-api', pid: 202, outcome: 'term' }]);
+    // The slot's other services, and slot 0's same-named one, are still running.
+    expect([...alive].sort()).toEqual([100, 200, 201, 203]);
+
+    // A named service with no pidfile is simply absent from the result; an empty list stops nothing.
+    expect(await stopServices(S1, { ...deps, only: ['rtsm-api'] })).toEqual([]);
+    expect(await stopServices(S1, { ...deps, only: [] })).toEqual([]);
+    expect(signals).toHaveLength(1);
+  });
+
   it('escalates to a GROUP SIGKILL when a process outlives the grace window', async () => {
     const { deps, signals } = stopHarness({ [S1]: { 'rtsm-api': 300 } }, { stubborn: [300] });
 

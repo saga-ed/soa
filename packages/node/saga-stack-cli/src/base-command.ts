@@ -52,8 +52,8 @@ import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
 import { makeSlotSecretStore } from './runtime/slot-secret.js';
 import type { SlotSecretStore } from './runtime/slot-secret.js';
-import { makeMockExposureProbe, makeRealIdentityFetch } from './runtime/service-identity.js';
-import type { IdentityFetch, MockExposureProbe } from './runtime/service-identity.js';
+import { makeMockExposureProbe, makeRealIdentityFetch, makeRealJsonFetch } from './runtime/service-identity.js';
+import type { IdentityFetch, JsonFetch, MockExposureProbe } from './runtime/service-identity.js';
 import { makeTunnelState } from './runtime/tunnel-state.js';
 import type { TunnelState } from './runtime/tunnel-state.js';
 import { makeProcessInterrupt, makeRealJobRunner } from './runtime/job-runner.js';
@@ -996,6 +996,11 @@ export abstract class BaseCommand extends Command {
   /** The HTTP seam for `stack verify --service-identity` (soa#605). */
   protected getIdentityFetch(): IdentityFetch {
     return makeRealIdentityFetch();
+  }
+
+  /** The JSON-read seam for `stack verify`'s authz projection check (authz-api `/health/details`). */
+  protected getJsonFetch(): JsonFetch {
+    return makeRealJsonFetch();
   }
 
   /**

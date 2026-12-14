@@ -36,7 +36,7 @@
  */
 
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
-import { launchPlan } from './core/launch-plan.js';
+import { launchPlan, resolveLaunchEnv } from './core/launch-plan.js';
 import { READ_SECRET_ENV_KEYS, READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
 import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
@@ -420,8 +420,27 @@ export interface SeedResult {
   ran: { offline: string[]; online: string[] };
   /** The step id that failed fatally (set only when `ok` is false). */
   failed?: string;
-  /** Steps the plan dropped (partial-stack / restored gates), carried for emit(). */
+  /** Steps the plan dropped (partial-stack / restored gates) or the run skipped (script absent), carried for emit(). */
   skipped: SkipNote[];
+  /** Warn-mode steps that exited non-zero: run, not fatal, and worth a line. Absent when none. */
+  warnings?: SeedWarning[];
+}
+
+/** The seed lines worth a human's eye: steps skipped for a missing script, warn-mode steps that did not exit 0. */
+export function seedNoteLines(seeded: Pick<SeedResult, 'skipped' | 'warnings'>): string[] {
+  return [
+    ...seeded.skipped.filter((s) => s.reason === 'script-absent').map((s) => `seed skipped: ${s.id} — ${s.detail}`),
+    ...(seeded.warnings ?? []).map(
+      (w) => `⚠ seed step ${w.id} ${w.code === -1 ? 'could not be started' : `exited ${w.code}`} (non-fatal, continued)`,
+    ),
+  ];
+}
+
+/** One warn-mode seed step that did not exit 0. */
+export interface SeedWarning {
+  id: string;
+  /** The exit code (-1: it could not be started). */
+  code: number;
 }
 
 /** One rendered verify row. */
@@ -730,7 +749,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
     if (step.cwd === 'vendor') {
       return launchContext.tokens.VENDOR_DIR;
     }
-    const repo = getService(step.service, manifest).repo;
+    const repo = getService(step.cwdService ?? step.service, manifest).repo;
     return joinPath(launchContext.repoRoots[repo], step.cwd);
   }
 
@@ -748,11 +767,21 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
     if (step.env.kind === 'dotenv') {
       throw new Error(`seed step '${step.id}': dotenv env kind is unimplemented — use inline/inline-multi`);
     }
-    const out: Record<string, string> = {};
+    // `service-launch`: what the service's own process gets in this slot, then the step's vars.
+    const out: Record<string, string> =
+      step.env.kind === 'service-launch' ? { ...resolveLaunchEnv(step.env.service, lane, launchContext, manifest) } : {};
     for (const [k, v] of Object.entries(step.env.vars)) {
       out[k] = expandTokens(v, seedTokens, `seed.${step.id}.env.${k}`);
     }
     return out;
+  }
+
+  /** Files a step needs that are not in the checkout (never throws; no fs seam ⇒ none known missing). */
+  function missingSeedFiles(step: SeedStep): string[] {
+    const exists = runtime.repoDirExists;
+    if (!exists || !step.requiresFiles) return [];
+    const cwd = seedCwd(step);
+    return step.requiresFiles.map((f) => (f.startsWith('/') ? f : joinPath(cwd, f))).filter((p) => !exists(p));
   }
 
   /**
@@ -782,7 +811,23 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
    * `failureMode` check, so a warn-mode step degrades to a warning instead of an
    * unhandled rejection (defense-in-depth for the repo-absent skip guard).
    */
-  async function runSeedStep(step: SeedStep, phase: 'offline' | 'online', ran: SeedResult['ran']): Promise<boolean> {
+  async function runSeedStep(
+    step: SeedStep,
+    phase: 'offline' | 'online',
+    ran: SeedResult['ran'],
+    notes: { skipped: SkipNote[]; warnings: SeedWarning[] } = { skipped: [], warnings: [] },
+  ): Promise<boolean> {
+    // A checkout that predates the step's script: skip, say so, fail nothing.
+    const missing = missingSeedFiles(step);
+    if (missing.length > 0) {
+      notes.skipped.push({
+        id: step.id,
+        service: step.service,
+        reason: 'script-absent',
+        detail: `${missing.join(', ')} is not in the checkout (not built, or the checkout predates it) — step not run`,
+      });
+      return true;
+    }
     const { command, args } = head(seedArgs(step));
     let code: number;
     try {
@@ -819,8 +864,14 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
       }
     }
 
-    if (code === 0 || step.failureMode === 'warn') {
+    if (code === 0) {
       ran[phase].push(step.id);
+      return true;
+    }
+    if (step.failureMode === 'warn') {
+      // Kept in `ran` (it WAS run; the seed continues) — and no longer silent.
+      ran[phase].push(step.id);
+      notes.warnings.push({ id: step.id, code });
       return true;
     }
     return false; // fatal failure
@@ -1399,19 +1450,23 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
 
     async seed(plan: SeedPlan): Promise<SeedResult> {
       const ran: SeedResult['ran'] = { offline: [], online: [] };
+      const notes: { skipped: SkipNote[]; warnings: SeedWarning[] } = { skipped: [], warnings: [] };
+      const result = (ok: boolean, failed?: string): SeedResult => ({
+        ok,
+        ran,
+        ...(failed !== undefined ? { failed } : {}),
+        skipped: [...plan.skipped, ...notes.skipped],
+        ...(notes.warnings.length > 0 ? { warnings: notes.warnings } : {}),
+      });
       // Offline steps first (pre/independent of service readiness), then online
       // steps (deferred until their services are up — which `up` guaranteed).
       for (const step of plan.offline) {
-        if (!(await runSeedStep(step, 'offline', ran))) {
-          return { ok: false, ran, failed: step.id, skipped: plan.skipped };
-        }
+        if (!(await runSeedStep(step, 'offline', ran, notes))) return result(false, step.id);
       }
       for (const step of plan.online) {
-        if (!(await runSeedStep(step, 'online', ran))) {
-          return { ok: false, ran, failed: step.id, skipped: plan.skipped };
-        }
+        if (!(await runSeedStep(step, 'online', ran, notes))) return result(false, step.id);
       }
-      return { ok: true, ran, skipped: plan.skipped };
+      return result(true);
     },
 
     async verify(probes: HealthProbe[], opts: VerifyOpts = {}): Promise<VerifyResult> {

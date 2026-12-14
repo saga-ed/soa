@@ -38,18 +38,44 @@ const source = manifestJobSource();
 const sweep = findJob(source, 'ads-adm-api', 'attendance-sweep');
 
 describe('the job list', () => {
-  it('the manifest carries the three attendance sweep passes, each on ads-adm-api', () => {
+  it('the manifest carries the three attendance sweep passes on ads-adm-api, and programs-api’s two projection backfills', () => {
     const jobs = listJobs(source);
     expect(jobs.map((j) => `${j.service}/${j.id}`)).toEqual([
       'ads-adm-api/attendance-sweep-plan',
       'ads-adm-api/attendance-sweep',
       'ads-adm-api/attendance-sweep-audit',
+      'programs-api/scope-edges-backfill',
+      'programs-api/school-mapping-snapshot',
     ]);
     expect(jobs.map((j) => j.command.join(' '))).toEqual([
       'node dist/bin/attendance-sweep.js --mode plan',
       'node dist/bin/attendance-sweep.js --mode sweep',
       'node dist/bin/attendance-sweep.js --mode audit',
+      'node dist/prisma/backfill-scope-edges-cli.js',
+      'node dist/prisma/backfill-school-mapping-snapshot-cli.js --consumer-ready --allow-empty',
     ]);
+  });
+
+  it('the projection backfills: apply switch on, an explicit non-production env, the slot’s own database, no extra arguments', () => {
+    for (const id of ['scope-edges-backfill', 'school-mapping-snapshot']) {
+      const job = findJob(source, 'programs-api', id);
+      expect(job.env, id).toEqual({ BACKFILL_APPLY: 'true', EXEC_ENV: 'development' });
+      expect(job.requires, id).toEqual([job.command[1]]);
+      expect(job.args ?? [], id).toEqual([]);
+      for (const slot of [0, 8]) {
+        const profile = deriveInstance({ slot });
+        const slotCtx = ctx({ portOverrides: profile.portOverrides, meshOffset: profile.meshOffset });
+        const plan = planJob({ job, ctx: slotCtx, excludedServices: profile.excludedServices });
+        expect(plan.cwd).toMatch(/\/apps\/node\/programs-api$/);
+        // The slot's OWN programs database — what programs-api itself is launched with.
+        expect(plan.env.DATABASE_URL).toBe(resolveLaunchEnv('programs-api', 'stack', slotCtx).DATABASE_URL);
+        expect(plan.env.DATABASE_URL).toContain(`:${5432 + profile.meshOffset}/`);
+        expect(plan.env.BACKFILL_APPLY).toBe('true');
+        expect(plan.dependsOn).toEqual(expect.arrayContaining(['programs-api', 'iam-api']));
+        // Not a production break-glass, ever.
+        expect('ALLOW_PROD_BACKFILL' in plan.env).toBe(false);
+      }
+    }
   });
 
   it('every job names a real service, has a unique id within it, and a non-empty command', () => {

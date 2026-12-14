@@ -36,7 +36,13 @@ vi.mock('../../runtime/tunnel-state.js', async (importOriginal) => ({
 // or call `makeMockExposureProbe` with their own fetch and address list.
 vi.mock('../../runtime/service-identity.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../runtime/service-identity.js')>();
-  return { ...real, makeMockExposureProbe: (fetchFn?: Parameters<typeof real.makeMockExposureProbe>[0], hosts = () => [] as string[]) => real.makeMockExposureProbe(fetchFn, hosts) };
+  return {
+    ...real,
+    makeMockExposureProbe: (fetchFn?: Parameters<typeof real.makeMockExposureProbe>[0], hosts = () => [] as string[]) => real.makeMockExposureProbe(fetchFn, hosts),
+    // `stack verify` reads authz-api's /health/details for the projection check: a
+    // suite must not ask whatever real slot is listening. Default: no answer.
+    makeRealJsonFetch: () => async (): Promise<unknown> => null,
+  };
 });
 
 vi.mock('../../runtime/claim.js', async (importOriginal) => {

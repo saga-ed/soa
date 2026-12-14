@@ -41,6 +41,11 @@ export type SeedAddOn = 'playback' | 'qtf' | 'authz' | 'wootmath';
  *  - `inline-multi` — the multi-var `POSTGRES_*` set the playback apps read
  *                     (host/port/database/username/password/instance).
  *
+ *  - `service-launch` — the env `service`'s own process gets in THIS slot (the
+ *                     same resolution a launch uses: the slot's database, broker
+ *                     and peer URLs), with `vars` on top. For a step that runs one
+ *                     of the service's own entrypoints against the slot.
+ *
  * `inline` and `inline-multi` are structurally identical (a var bag) but kept as
  * distinct kinds so the runtime adapter and `--dry-run` output can render the
  * two up.sh seeding idioms faithfully.
@@ -48,7 +53,8 @@ export type SeedAddOn = 'playback' | 'qtf' | 'authz' | 'wootmath';
 export type SeedEnv =
   | { kind: 'dotenv'; dotenvPath: string }
   | { kind: 'inline'; vars: Record<string, string> }
-  | { kind: 'inline-multi'; vars: Record<string, string> };
+  | { kind: 'inline-multi'; vars: Record<string, string> }
+  | { kind: 'service-launch'; service: ServiceId; vars: Record<string, string> };
 
 /**
  * One canonical seed step. Mirrors a single `seed_*` function in up.sh
@@ -64,6 +70,12 @@ export interface SeedStep {
   databases: DbId[];
   /** Repo-relative working dir (joined to the owning repo root at launch). */
   cwd: string;
+  /**
+   * The service whose REPO `cwd` is relative to, when that is not the owner's —
+   * a step owned by one service (its read model is what gets hydrated) that runs
+   * another service's entrypoint from that service's checkout.
+   */
+  cwdService?: ServiceId;
   /** Command argv (e.g. `['pnpm', 'db:seed']`). */
   command: string[];
   /**
@@ -79,6 +91,13 @@ export interface SeedStep {
   env: SeedEnv;
   /** Non-empty ⇒ the step is `online` (deferred until these services are up). */
   requiresServiceUp: ServiceId[];
+  /**
+   * Files (relative to the step's resolved cwd) the step cannot run without —
+   * typically a built entrypoint. When one is absent the step is SKIPPED with a
+   * message (`script-absent`), never failed: a slot may run the service from a
+   * checkout that predates the script.
+   */
+  requiresFiles?: string[];
   /** Self-guarding tail steps (content's demo-polls / legacy-poll), always `failureMode:'warn'`. */
   optionalSteps?: SeedStep[];
   /** `fatal` aborts the seed run; `warn` logs and continues. */
@@ -94,8 +113,10 @@ export interface SkipNote {
    *  - `service-inactive` — the service is not in the active (closure) stack.
    *  - `service-restored` — the service was fully restored from a snapshot
    *                         (all its DBs), so scratch `db:seed` would clash.
+   *  - `script-absent`    — a file the step needs is not in the checkout (found
+   *                         when the step was about to run, not at plan time).
    */
-  reason: 'service-inactive' | 'service-restored';
+  reason: 'service-inactive' | 'service-restored' | 'script-absent';
   /** Human-readable detail for `--dry-run` / `emit()`. */
   detail: string;
 }

@@ -81,7 +81,7 @@ import {
   serviceIdentityMode,
 } from '../../core/service-identity.js';
 import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
-import { makeStackApi } from '../../stack-api.js';
+import { makeStackApi, seedNoteLines } from '../../stack-api.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
 /** `--sandbox <name>` shape gate (up.sh ~2154; the composition API's IDENTIFIER shape). */
@@ -855,6 +855,7 @@ export default class StackUp extends BaseCommand {
           offline: seeded.ran.offline,
           online: seeded.ran.online,
           skipped: seeded.skipped.map((s) => ({ id: s.id, reason: s.reason })),
+          ...(seeded.warnings ? { warnings: seeded.warnings } : {}),
           ...(seeded.failed ? { failed: seeded.failed } : {}),
         },
       },
@@ -879,6 +880,7 @@ export default class StackUp extends BaseCommand {
           : []),
         `seed offline: ${seeded.ran.offline.join(', ') || '(none)'}`,
         `seed online:  ${seeded.ran.online.join(', ') || '(none)'}`,
+        ...seedNoteLines(seeded),
         seeded.ok ? 'seed: OK' : `seed: FAILED at ${seeded.failed}`,
       ],
     );

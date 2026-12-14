@@ -21,7 +21,7 @@ import { manifest } from '../core/manifest/index.js';
 import type { RepoKey, ServiceId } from '../core/manifest/index.js';
 import { healthProbes } from '../core/probe-plan.js';
 import { composeSeedPlan } from '../core/seed/compose-seed-plan.js';
-import { makeStackApi } from '../stack-api.js';
+import { makeStackApi, seedNoteLines } from '../stack-api.js';
 import type { Runtime } from '../stack-api.js';
 import { stopServices } from '../runtime/index.js';
 import type {
@@ -1320,5 +1320,88 @@ describe('StackApi.restartOnly — a per-service restart in a running slot', () 
     await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
     expect(fakes.stopped).toEqual(['ads-adm-api']);
     expect(fakes.launches.map((s) => s.id)).toEqual(['ads-adm-api']);
+  });
+});
+
+describe('StackApi.seed — the programs projection warm-up steps', () => {
+  const WARM_UP = ['programs-scope-edges-backfill', 'programs-school-mapping-snapshot'];
+  const ACTIVE = new Set<ServiceId>(['iam-api', 'programs-api', 'authz-api']);
+  const warmUpPlan = () => {
+    const plan = composeSeedPlan({ profile: 'roster' }, ACTIVE, new Set<ServiceId>());
+    return { offline: [], online: plan.online.filter((s) => WARM_UP.includes(s.id)), skipped: [] };
+  };
+
+  it('runs programs-api’s two backfills from ITS checkout, with the env programs-api gets in this slot plus the apply switch', async () => {
+    const slot = deriveInstance({ slot: 8 });
+    const launchContext = defaultLaunchContext({
+      repoRoots: REPO_ROOTS,
+      vendorDir: '/dev/vendor',
+      portOverrides: slot.portOverrides,
+      meshOffset: slot.meshOffset,
+    });
+    const { runtime, fakes } = makeRuntime({ launchContext, slot: 8, meshOffset: slot.meshOffset, repoDirExists: () => true });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+
+    expect(res).toMatchObject({ ok: true, ran: { offline: [], online: WARM_UP }, skipped: [] });
+    expect(res.warnings).toBeUndefined();
+    expect(fakes.runs.map((r) => [r.command, ...r.args].join(' '))).toEqual([
+      'node dist/prisma/backfill-scope-edges-cli.js',
+      'node dist/prisma/backfill-school-mapping-snapshot-cli.js --consumer-ready --allow-empty',
+    ]);
+    for (const run of fakes.runs) {
+      // programs-api's checkout (PROGRAM_HUB) — not the owner authz-api's repo.
+      expect(run.cwd).toBe(`${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api`);
+      // Slot 8's OWN programs database and broker: exactly what the service was launched with.
+      expect(run.env?.DATABASE_URL).toContain(`:${5432 + slot.meshOffset}/`);
+      expect(run.env?.DATABASE_URL).toContain('programs');
+      expect(run.env?.RABBITMQ_URL).toContain(`:${5672 + slot.meshOffset}`);
+      expect(run.env?.IAM_API_URL).toBe(`http://localhost:${slot.portOverrides['iam-api']}`);
+      expect(run.env?.BACKFILL_APPLY).toBe('true');
+      expect(run.env?.EXEC_ENV).toBe('development');
+      expect(run.env && 'ALLOW_PROD_BACKFILL' in run.env).toBe(false);
+    }
+  });
+
+  it('a checkout WITHOUT the script: the step is skipped with a message — nothing is run, nothing fails', async () => {
+    const missing = 'dist/prisma/backfill-school-mapping-snapshot-cli.js';
+    const { runtime, fakes } = makeRuntime({ repoDirExists: (p) => !p.endsWith(missing) });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+
+    expect(res.ok).toBe(true);
+    expect(res.ran.online).toEqual(['programs-scope-edges-backfill']);
+    expect(fakes.runs).toHaveLength(1);
+    expect(res.skipped).toEqual([
+      {
+        id: 'programs-school-mapping-snapshot',
+        service: 'authz-api',
+        reason: 'script-absent',
+        detail: `${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api/${missing} is not in the checkout (not built, or the checkout predates it) — step not run`,
+      },
+    ]);
+    expect(seedNoteLines(res)).toEqual([
+      `seed skipped: programs-school-mapping-snapshot — ${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api/${missing} is not in the checkout (not built, or the checkout predates it) — step not run`,
+    ]);
+  });
+
+  it('a backfill that exits non-zero does not fail the seed, and is no longer silent', async () => {
+    const { runtime } = makeRuntime({
+      repoDirExists: () => true,
+      runner: { async run(spec: ScriptInvocation): Promise<RunResult> { return { code: spec.args.includes('--consumer-ready') ? 1 : 0 }; } },
+    });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toEqual([{ id: 'programs-school-mapping-snapshot', code: 1 }]);
+    expect(seedNoteLines(res)).toEqual(['⚠ seed step programs-school-mapping-snapshot exited 1 (non-fatal, continued)']);
+  });
+
+  it('idempotent by construction: a second run issues the same two commands and nothing else', async () => {
+    const { runtime, fakes } = makeRuntime({ repoDirExists: () => true });
+    const api = makeStackApi(manifest, runtime);
+    await api.seed(warmUpPlan());
+    await api.seed(warmUpPlan());
+    expect(fakes.runs).toHaveLength(4);
+    expect(fakes.runs.slice(2).map((r) => r.args)).toEqual(fakes.runs.slice(0, 2).map((r) => r.args));
+    // Snapshot re-emits only: no reset, truncate or seed command is among them.
+    expect(fakes.runs.every((r) => r.command === 'node' && /backfill-(scope-edges|school-mapping-snapshot)-cli\.js$/.test(r.args[0]!))).toBe(true);
   });
 });

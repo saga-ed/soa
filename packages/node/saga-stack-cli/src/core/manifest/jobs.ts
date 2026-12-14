@@ -58,6 +58,64 @@ function sweep(id: string, mode: 'plan' | 'sweep' | 'audit', description: string
   };
 }
 
+/**
+ * programs-api's two snapshot backfills — what warms authz-api's PROGRAMS
+ * projection. Read from program-hub main:
+ *  - `apps/node/programs-api/src/prisma/backfill-scope-edges-cli.ts` — re-emits a
+ *    scope-edge snapshot per live program / period / pod through the service's
+ *    outbox. Report-only unless `BACKFILL_APPLY=true`. Snapshot events only (no
+ *    created/updated re-emit), so a repeat run is safe.
+ *  - `apps/node/programs-api/src/prisma/backfill-school-mapping-snapshot-cli.ts` —
+ *    emits the program-to-school bindings as one snapshot plus its completion
+ *    marker. Report-only unless `BACKFILL_APPLY=true`; an apply also needs
+ *    `--consumer-ready` (the consumer must already be bound) and an explicitly
+ *    non-production `EXEC_ENV`; `--allow-empty` lets a slot with no bindings
+ *    complete (the snapshot then says, truthfully, that there are none).
+ *  - `apps/node/programs-api/package.json` — `backfill:scope-edges`,
+ *    `backfill:school-mapping-snapshot`: `node dist/prisma/<name>-cli.js`.
+ *  - `apps/node/programs-api/tsup.config.ts` — every `src/**` file is a build
+ *    entry, so the service's own `pnpm dev` produces both.
+ *
+ * Why they exist here: the programs seed writes rows straight to the database
+ * and emits nothing, so in a freshly seeded slot authz-api has projected no
+ * program scope and answers program-scoped checks with a deny. Both write only
+ * to programs-api's OWN outbox in the SLOT's programs database (the service's
+ * launch env carries that slot's `DATABASE_URL`); its running relay publishes
+ * and authz-api consumes. Hence "consumer ready": authz-api must be up first.
+ *
+ * `core/seed/profiles.ts` runs the same two commands as the online seed steps
+ * of the same names.
+ */
+const BACKFILL_ENV = { BACKFILL_APPLY: 'true', EXEC_ENV: 'development' } as const;
+
+function programsBackfill(id: string, entry: string, extraArgs: readonly string[], description: string): JobDef {
+  return {
+    id,
+    service: 'programs-api',
+    description,
+    command: ['node', entry, ...extraArgs],
+    env: BACKFILL_ENV,
+    requires: [entry],
+    schedule: 'deployed: run once by an operator, never on a schedule',
+  };
+}
+
+/** The two backfills, in the order they run. Also the online seed steps (core/seed/profiles.ts). */
+export const PROGRAMS_PROJECTION_BACKFILLS: readonly JobDef[] = [
+  programsBackfill(
+    'scope-edges-backfill',
+    'dist/prisma/backfill-scope-edges-cli.js',
+    [],
+    "Warm authz-api's programs projection, part 1: re-emit the scope-edge snapshot of every live program, period and pod. Needs authz-api up. Safe to repeat.",
+  ),
+  programsBackfill(
+    'school-mapping-snapshot',
+    'dist/prisma/backfill-school-mapping-snapshot-cli.js',
+    ['--consumer-ready', '--allow-empty'],
+    "Warm authz-api's programs projection, part 2: emit the program-to-school bindings as one snapshot. Needs authz-api up. Safe to repeat.",
+  ),
+];
+
 export const JOBS: readonly JobDef[] = [
   sweep(
     'attendance-sweep-plan',
@@ -86,4 +144,5 @@ export const JOBS: readonly JobDef[] = [
     'Attendance sweep, audit pass: the rolling recheck of recent days.',
     'deployed: nightly',
   ),
+  ...PROGRAMS_PROJECTION_BACKFILLS,
 ];

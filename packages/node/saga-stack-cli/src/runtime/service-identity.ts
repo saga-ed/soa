@@ -28,6 +28,21 @@ export function makeRealIdentityFetch(): IdentityFetch {
   return async (url, headers) => (await fetch(url, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })).status;
 }
 
+/** GET a URL and resolve to its parsed JSON body, or null on ANY failure (tests inject a fake). */
+export type JsonFetch = (url: string) => Promise<unknown>;
+
+/** The real one: no header is sent; a non-2xx, a timeout or a non-JSON body is null. Never throws. */
+export function makeRealJsonFetch(): JsonFetch {
+  return async (url) => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      return res.ok ? ((await res.json()) as unknown) : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 /**
  * Check every link; a callee with no mock verifier (or with no read-only
  * service-only call to ask with) is reported as `skip`, never probed. A

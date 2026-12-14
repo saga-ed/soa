@@ -45,6 +45,8 @@ import { parseOverlayTsv } from '../../core/overlay-tsv.js';
 import { bindsMock, identityLinks, manifestLinkSource, staticBindChecks } from '../../core/service-identity.js';
 import type { BindCheck, ExposureCheck, LinkCheck } from '../../core/service-identity.js';
 import { checkLinks } from '../../runtime/service-identity.js';
+import { judgeProgramsProjection } from '../../core/authz-projection.js';
+import type { ProjectionCheck } from '../../core/authz-projection.js';
 import type { PostureLine } from '../../core/verify-posture.js';
 import { assessPosture, meshContainer, resolveOverlayRepo, resolveRepoRoot } from '../../runtime/index.js';
 import type { ScriptContext } from '../../runtime/index.js';
@@ -214,6 +216,15 @@ export default class StackVerify extends BaseCommand {
     // it; NEVER let it flip the exit code — `stack cold-start` is what reaps them.
     const foreign = await this.findForeign(probe, profile);
 
+    // authz-api's PROGRAMS projection: warm, or still answering denies? Asked only
+    // when both ends are in the set and authz-api is up. REPORT-ONLY — a cold
+    // projection is a seeding state, not a service that is down.
+    const authzRow = rows.find((r) => r.id === 'authz-api');
+    const projection: ProjectionCheck | undefined =
+      authzRow?.ok && rows.some((r) => r.id === 'programs-api')
+        ? judgeProgramsProjection(await this.getJsonFetch()(`${new URL(authzRow.url).origin}/health/details`), profile.slot)
+        : undefined;
+
     if (flags['output-json']) {
       this.log(
         JSON.stringify(
@@ -227,6 +238,7 @@ export default class StackVerify extends BaseCommand {
             })),
             notCloned: notCloned.map((n) => ({ id: n.id, repo: n.repo, repoDir: n.repoDir })),
             foreign: foreign.map((f) => ({ id: f.id, port: f.port, pid: f.pid, command: f.command })),
+            ...(projection ? { authzProgramsProjection: projection } : {}),
             summary: {
               total: rows.length,
               up,
@@ -246,6 +258,7 @@ export default class StackVerify extends BaseCommand {
       }
       for (const n of notCloned) this.log(`${n.id}=not-cloned`);
       for (const f of foreign) this.log(`${f.id}=foreign`);
+      if (projection) this.log(`authz-programs-projection=${projection.state}`);
       this.log(`passed=${passed}`);
     } else {
       for (const r of rows) this.log(formatRow(r));
@@ -253,6 +266,7 @@ export default class StackVerify extends BaseCommand {
         this.log(`⚠ ${n.id.padEnd(16)} ${n.repoDir}  (not cloned: ${n.repo} repo not present)`);
       }
       for (const f of foreign) this.log(formatForeign(f));
+      if (projection) this.log(formatProjection(projection));
       this.log(
         passed
           ? `verify: PASS — ${up}/${rows.length} required services up` +
@@ -749,4 +763,10 @@ export function isTolerated(id: ServiceId, tolerate: Set<string>): boolean {
   if (tolerate.has(id)) return true;
   const repo = manifest.services[id].repo; // e.g. 'SAGA_DASH'
   return tolerate.has(repo) || tolerate.has(repo.toLowerCase().replace(/_/g, '-'));
+}
+
+/** The human line for authz-api's programs projection (report-only). */
+export function formatProjection(check: ProjectionCheck): string {
+  const glyph = check.state === 'warm' ? green('✓') : check.state === 'cold' ? yellow('⚠') : dim('·');
+  return `${glyph} authz programs projection: ${check.detail}`;
 }

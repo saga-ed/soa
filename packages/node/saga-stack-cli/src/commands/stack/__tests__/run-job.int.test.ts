@@ -404,8 +404,17 @@ describe('stack jobs', () => {
     await StackJobs.run(['--slot', '8', '--output-json', ...WS], config);
     const listed = JSON.parse(printed.join('\n')) as { slot: number; jobs: { service: string; job: string; ready: boolean; notHealthy: string[]; args: { flag: string }[] }[] };
     expect(listed.slot).toBe(8);
-    expect(listed.jobs.map((j) => j.job)).toEqual(['attendance-sweep-plan', 'attendance-sweep', 'attendance-sweep-audit']);
-    expect(listed.jobs.every((j) => !j.ready && j.notHealthy.join() === 'sessions-api')).toBe(true);
+    expect(listed.jobs.map((j) => j.job)).toEqual([
+      'attendance-sweep-plan',
+      'attendance-sweep',
+      'attendance-sweep-audit',
+      'scope-edges-backfill',
+      'school-mapping-snapshot',
+    ]);
+    const sweeps = listed.jobs.filter((j) => j.service === 'ads-adm-api');
+    expect(sweeps.every((j) => !j.ready && j.notHealthy.join() === 'sessions-api')).toBe(true);
+    // programs-api does not depend on sessions-api: its jobs are ready.
+    expect(listed.jobs.filter((j) => j.service === 'programs-api').every((j) => j.ready)).toBe(true);
     expect(listed.jobs[1]!.args.map((a) => a.flag)).toEqual(['--orphan-since']);
 
     printed = [];

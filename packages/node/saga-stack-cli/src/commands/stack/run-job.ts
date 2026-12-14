@@ -13,7 +13,8 @@
  *    switch, forced empty when the tunnel is attached), the slot's sessions read
  *    secret for a holder (read, never generated here), plus the job's few keys.
  *  - CHECKOUT: the service's checkout as this command resolves it (`--set`, the
- *    per-repo pins, `--dev`). If the slot's running service is serving from a
+ *    per-repo pins, `--dev`). `--slot N` alone resolves the set BOUND to slot N,
+ *    so the slot is enough. If the slot's running service is serving from a
  *    DIFFERENT checkout, the run is refused rather than run from the wrong code.
  *  - PRECONDITIONS: the service and everything it depends on must answer their
  *    health checks. A job NEVER starts, restarts or stops a service.
@@ -110,6 +111,11 @@ export default class StackRunJob extends BaseCommand {
     return true;
   }
 
+  /** `--slot N` alone runs from the checkouts of the set bound to slot N. */
+  protected resolvesSetFromSlot(): boolean {
+    return true;
+  }
+
   /** Today's one job source — the manifest. A test (or a composed manifest) swaps it here. */
   protected getJobSource(): JobSource {
     return manifestJobSource();
@@ -159,6 +165,9 @@ export default class StackRunJob extends BaseCommand {
 
     const mock = plan.env[SERVICE_IDENTITY_ENV_KEY] === SERVICE_IDENTITY_MOCK;
     const notes: string[] = [];
+    if (this.slotResolvedSet !== undefined) {
+      notes.push(`checkout: slot ${profile.slot} is bound to set '${this.slotResolvedSet}' — running from its checkouts.`);
+    }
     if (!mock) {
       notes.push(
         `service identity: the tunnel is attached to slot ${profile.slot}, so the job runs WITHOUT the mock switch (${SERVICE_IDENTITY_ENV_KEY} empty), as its service does — service-only calls into mock-verifying services will be refused.`,
@@ -174,6 +183,7 @@ export default class StackRunJob extends BaseCommand {
       service: plan.service,
       job: plan.job,
       slot: profile.slot,
+      set: this.slotResolvedSet ?? (flags as { set?: string }).set ?? null,
       command: plan.command,
       cwd: plan.cwd,
       // Key names only. No env value is ever part of the output.
@@ -214,7 +224,9 @@ export default class StackRunJob extends BaseCommand {
     if (origin?.verdict === 'wrong-checkout') {
       this.error(
         `${plan.service} in slot ${profile.slot} is serving from ${origin.actualRoot ?? 'another checkout'}, but this command resolves its checkout to ${expectedRoot}. ` +
-          'Run the job from the checkout the slot runs: pass the slot\'s --set, or the repo pin that points there.',
+          (this.slotResolvedSet !== undefined
+            ? `(That is set '${this.slotResolvedSet}', bound to slot ${profile.slot}.) The slot was started from other code: restart the service from the set, or pass the repo pin that points at what it runs.`
+            : 'Run the job from the checkout the slot runs: pass the slot\'s --set, or the repo pin that points there.'),
       );
     }
     const missing = plan.requires.filter((p) => !exists(p));

@@ -39,7 +39,7 @@ import { Command } from '@oclif/core';
 import type { Interfaces } from '@oclif/core';
 import { dirname, join } from 'node:path';
 import { SET_UNSUPPORTED_COMMAND_MESSAGE, SLOT_UNSUPPORTED_COMMAND_MESSAGE, baseFlags } from './shared-flags.js';
-import { SET_REPO_KEYS, applySetToFlags, resolveSet } from './core/set/index.js';
+import { SET_REPO_KEYS, applySetToFlags, resolveSet, setForSlot } from './core/set/index.js';
 import type { SetInjectableFlags, SetRepoKey, WorktreeSet } from './core/set/index.js';
 import { checkWorktreeSet, makeCheckpointStore, makeSlotActiveProbe } from './runtime/index.js';
 import { stampMatches, writeStamp } from './runtime/prep-stamp.js';
@@ -245,6 +245,21 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * Opt-in: does a typed `--slot N` WITHOUT `--set` resolve the set bound to
+   * slot N, exactly as if `--set <that set>` had been typed? Default `false`.
+   * For commands that act on ONE running service of a slot that is already up
+   * (`run-job`, `restart --only`): the code to act from is the slot's, so the
+   * slot alone identifies it. A typed repo flag still beats the set, and a slot
+   * with no set bound is left as typed.
+   */
+  protected resolvesSetFromSlot(): boolean {
+    return false;
+  }
+
+  /** The set `parse` resolved from a bare `--slot N` (see `resolvesSetFromSlot`), for the command to report. */
+  protected slotResolvedSet: string | undefined;
+
+  /**
    * Opt-in: does this command DRIVE a slot's stack (⇒ write an advisory claim
    * on entry)? Default `false` — read-only commands never touch `claim.json`.
    * The mutating lifecycle set overrides this to `true`; the claim hook in
@@ -411,6 +426,29 @@ export abstract class BaseCommand extends Command {
 
       applySetToFlags(result.flags as SetInjectableFlags, typed, set);
       injectedSet = set.name;
+    } else if (this.resolvesSetFromSlot() && this.setAware()) {
+      // A bare `--slot N`: the slot's own set supplies the checkouts. An
+      // unreadable sets file is not this command's error to raise — it was not
+      // asked for a set — so it falls back to the flags as typed.
+      const typedSlot = (result.flags as { slot?: unknown }).slot;
+      if (typeof typedSlot === 'number' && typedSlot > 0) {
+        let set: WorktreeSet | undefined;
+        try {
+          set = setForSlot(this.getSetStore().load(), typedSlot);
+        } catch {
+          set = undefined;
+        }
+        if (set !== undefined) {
+          const typed = new Set(
+            result.raw
+              .filter((t): t is { type: 'flag'; flag: string; input: string } => t.type === 'flag')
+              .map((t) => t.flag),
+          );
+          applySetToFlags(result.flags as SetInjectableFlags, typed, set);
+          injectedSet = set.name;
+          this.slotResolvedSet = set.name;
+        }
+      }
     }
 
     const slot = (result.flags as { slot?: unknown }).slot;

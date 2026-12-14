@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import { Config } from '@oclif/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installCoreSeams } from '../../../__tests__/helpers/seams.js';
+import { spySetStore } from '../../../__tests__/helpers/set-fakes.js';
 import { BaseCommand } from '../../../base-command.js';
 import { deriveInstance } from '../../../core/derive-instance.js';
 import type { ServiceId } from '../../../core/manifest/index.js';
@@ -111,6 +112,8 @@ beforeEach(async () => {
     expect(active).toBe(0);
   }) as never);
   vi.spyOn(proto, 'getGitRunner').mockReturnValue({} as GitRunner);
+  // No set is bound to any slot unless a test says so (never the developer's own sets file).
+  spySetStore({ version: 1, sets: {} });
 
   vi.spyOn(BaseCommand.prototype, 'log').mockImplementation((...args: unknown[]) => {
     printed.push(args.map(String).join(' '));
@@ -254,6 +257,97 @@ describe('preconditions — refuse, never fix', () => {
     await runJob(SWEEP);
     expect('SESSIONS_READ_SECRET' in jobRuns[0]!.env).toBe(false);
     expect(out()).toMatch(/sessions read secret: none for slot 8/);
+  });
+});
+
+describe('--slot N alone resolves the set bound to that slot', () => {
+  const SET_SDS = '/sets/adm/student-data-system';
+  const SETS = {
+    version: 1,
+    sets: {
+      adm: { slot: 8, repos: { sds: SET_SDS } },
+      other: { slot: 3, repos: { sds: '/sets/other/student-data-system' } },
+    },
+  };
+  /** The slot's ads-adm-api really serves from `root`: anything else is the wrong checkout. */
+  const slotServesFrom = (root: string): void => {
+    vi.spyOn(proto, 'getProvenance').mockReturnValue({
+      async assess(opts: { services?: ServiceId[]; expectedRoots: Map<ServiceId, string> }) {
+        return (opts.services ?? []).map((id) => ({
+          id, port: 0, pid: 1, expectedRoot: opts.expectedRoots.get(id) ?? '', actualRoot: root,
+          startedAtMs: null, refMovedAtMs: null,
+          verdict: opts.expectedRoots.get(id) === root ? 'ok' : 'wrong-checkout',
+        })) as ProvenanceRow[];
+      },
+    });
+  };
+
+  it('runs from the set’s checkout with no --set and no repo pin, and says which set', async () => {
+    spySetStore(SETS);
+    slotServesFrom(SET_SDS);
+    await runJob(SWEEP);
+    expect(jobRuns).toHaveLength(1);
+    expect(jobRuns[0]!.cwd).toBe(`${SET_SDS}/apps/node/ads-adm-api`);
+    expect(out()).toContain("checkout: slot 8 is bound to set 'adm' — running from its checkouts.");
+  });
+
+  it('is the same run as --set <name> (which needs no --slot)', async () => {
+    spySetStore(SETS);
+    slotServesFrom(SET_SDS);
+    await runJob(SWEEP);
+    currentSlot = 8;
+    await StackRunJob.run(['--set', 'adm', ...WS, ...SWEEP], config);
+    expect(jobRuns).toHaveLength(2);
+    expect(jobRuns[1]!.cwd).toBe(jobRuns[0]!.cwd);
+    expect(jobRuns[1]!.env).toEqual(jobRuns[0]!.env);
+  });
+
+  it('--dry-run --json names the set', async () => {
+    spySetStore(SETS);
+    await runJob([...SWEEP, '--dry-run', '--json']);
+    const json = JSON.parse(out()) as { set: string | null; cwd: string; slot: number };
+    expect(json).toMatchObject({ set: 'adm', slot: 8, cwd: `${SET_SDS}/apps/node/ads-adm-api` });
+  });
+
+  it('a typed repo pin still beats the set', async () => {
+    spySetStore(SETS);
+    slotServesFrom('/pinned/student-data-system');
+    await runJob(['--sds', '/pinned/student-data-system', ...SWEEP]);
+    expect(jobRuns[0]!.cwd).toBe('/pinned/student-data-system/apps/node/ads-adm-api');
+  });
+
+  it('KEEPS the refusal when the slot truly serves a different checkout than its set', async () => {
+    spySetStore(SETS);
+    slotServesFrom('/elsewhere/student-data-system');
+    await expect(runJob(SWEEP)).rejects.toThrow(
+      /serving from \/elsewhere\/student-data-system, but this command resolves its checkout to \/sets\/adm\/student-data-system\. \(That is set 'adm', bound to slot 8\.\)/,
+    );
+    expect(jobRuns).toHaveLength(0);
+  });
+
+  it('a slot with no set bound is left as typed — and is still refused when the slot runs other code', async () => {
+    spySetStore(SETS);
+    slotServesFrom(SET_SDS);
+    // Slot 5 has no set: the checkout stays the --dev default, which is not what serves.
+    await expect(runJob(SWEEP, 5)).rejects.toThrow(/resolves its checkout to \/fixed\/dev\/student-data-system\. Run the job from the checkout the slot runs/);
+    expect(out()).not.toContain('is bound to set');
+    expect(jobRuns).toHaveLength(0);
+  });
+
+  it('an unreadable sets file does not fail a run that did not ask for a set', async () => {
+    vi.spyOn(proto, 'getSetStore').mockReturnValue({
+      path: () => '/canned/worktree-sets.json',
+      load: () => {
+        throw new Error('not valid JSON');
+      },
+    } as never);
+    await runJob(SWEEP);
+    expect(jobRuns[0]!.cwd).toBe(SDS_DIR);
+  });
+
+  it('--set with a --slot that disagrees is still a hard error', async () => {
+    spySetStore(SETS);
+    await expect(StackRunJob.run(['--set', 'adm', '--slot', '3', ...WS, ...SWEEP], config)).rejects.toThrow(/set 'adm' is bound to slot 8/);
   });
 });
 

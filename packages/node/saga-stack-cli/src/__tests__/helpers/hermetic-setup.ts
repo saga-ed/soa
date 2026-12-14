@@ -14,6 +14,12 @@
  *    `BaseCommand.prototype.getTunnelState`, or build the real one over their
  *    own temp dir via `vi.importActual`.
  *  - The exposure check (soa#605): see the mock at the bottom.
+ *  - The advisory slot claim: every command that drives a slot writes
+ *    `<stateDir>/claim.json` on entry, so a suite that runs `stack up --slot 8`
+ *    in-process would overwrite the real slot 8's "who last drove this" record.
+ *    The default writer is replaced by a no-op. The suites that exercise it spy
+ *    `BaseCommand.prototype.getClaimWriter`, or build the real one with their own
+ *    injected deps (any deps ⇒ the real writer).
  */
 import { vi } from 'vitest';
 
@@ -31,4 +37,30 @@ vi.mock('../../runtime/tunnel-state.js', async (importOriginal) => ({
 vi.mock('../../runtime/service-identity.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../runtime/service-identity.js')>();
   return { ...real, makeMockExposureProbe: (fetchFn?: Parameters<typeof real.makeMockExposureProbe>[0], hosts = () => [] as string[]) => real.makeMockExposureProbe(fetchFn, hosts) };
+});
+
+vi.mock('../../runtime/claim.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../runtime/claim.js')>();
+  return {
+    ...real,
+    makeClaimWriter: (deps?: Parameters<typeof real.makeClaimWriter>[0]) =>
+      deps === undefined ? { write: async (): Promise<void> => {} } : real.makeClaimWriter(deps),
+  };
+});
+
+// The generated rtsm fleet files are written into the slot's state dir. With a
+// real slot on the machine that dir exists, so a suite running `--slot 2` would
+// rewrite the live slot's file. Under a real state dir the generators answer
+// `null` (their documented "could not write" result, and what a machine with no
+// slot dirs — CI — already gets); any other path is the suite's own.
+vi.mock('../../runtime/tunnel-prep.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../runtime/tunnel-prep.js')>();
+  const live = (outPath: string): boolean => outPath.startsWith('/tmp/sds-synthetic');
+  return {
+    ...real,
+    generateSlotFleetConfig: (opts: Parameters<typeof real.generateSlotFleetConfig>[0]) =>
+      live(opts.outPath) ? null : real.generateSlotFleetConfig(opts),
+    generateTunnelFleetConfig: (opts: Parameters<typeof real.generateTunnelFleetConfig>[0]) =>
+      live(opts.outPath) ? null : real.generateTunnelFleetConfig(opts),
+  };
 });

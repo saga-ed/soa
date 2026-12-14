@@ -10,13 +10,15 @@ import { networkInterfaces } from 'node:os';
 import {
   IDENTITY_TARGETS,
   MALFORMED_CLIENT_ID,
+  VERIFY_CLIENT_ID,
   bareClientId,
   identityLinks,
+  judgeBinder,
   judgeExposure,
   judgeLink,
   manifestLinkSource,
 } from '../core/service-identity.js';
-import type { ExposureCheck, IdentityLink, LinkCheck } from '../core/service-identity.js';
+import type { BinderCheck, ExposureCheck, IdentityLink, LinkCheck } from '../core/service-identity.js';
 import type { ServiceId } from '../core/manifest/index.js';
 
 /** The HTTP seam: resolve to the response status (tests inject a fake). */
@@ -72,6 +74,33 @@ export async function checkLinks(
       return judgeLink(link, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
   );
+}
+
+/**
+ * Ask each binder that no stack service calls, directly, on the slot's own
+ * loopback address: three GETs of its read-only probe (a plain client id, no
+ * header, a malformed value). Ids without a probe are left out.
+ */
+export async function checkBinders(
+  fetchFn: IdentityFetch,
+  ids: readonly ServiceId[],
+  baseUrl: (id: ServiceId) => string,
+): Promise<BinderCheck[]> {
+  const status = (url: string, headers: Record<string, string>): Promise<number> => fetchFn(url, headers).catch(() => 0);
+  const checks = await Promise.all(
+    ids.map(async (id): Promise<BinderCheck | null> => {
+      const target = IDENTITY_TARGETS[id];
+      if (target === undefined || !('probe' in target)) return null;
+      const url = `${baseUrl(id)}${target.probe.path}`;
+      const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
+        status(url, { 'x-service-token': VERIFY_CLIENT_ID }),
+        status(url, {}),
+        status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
+      ]);
+      return judgeBinder(id, target.probe, { namedStatus, bareStatus, malformedStatus });
+    }),
+  );
+  return checks.filter((c): c is BinderCheck => c !== null);
 }
 
 // ── exposure: is a mock-binding service answering beyond loopback? ───────────

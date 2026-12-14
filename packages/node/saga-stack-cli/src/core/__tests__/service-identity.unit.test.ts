@@ -14,7 +14,10 @@ import {
   IDENTITY_TARGETS,
   LOOPBACK_HOST,
   MALFORMED_CLIENT_ID,
+  VERIFY_CLIENT_ID,
   allowlistedCallers,
+  judgeBinder,
+  unlinkedBinders,
   mockBinders,
   SERVICE_IDENTITY_ENV_KEY,
   bindLine,
@@ -526,5 +529,70 @@ describe('the caller allow-list (INGEST_CLIENT_IDS)', () => {
       services: { ...withLink.services, 'chat-api': { ...chat, launch: { ...chat.launch, env: { ...chat.launch.env, INGEST_CLIENT_IDS: 'x' } } } },
     } as Manifest;
     expect(resolveLaunchEnv('chat-api', 'stack', ctx(), pinned).INGEST_CLIENT_IDS).toBe('x');
+  });
+});
+
+describe('a mock binder no stack service calls is asked directly', () => {
+  const probeOf = (id: ServiceId) => {
+    const target = IDENTITY_TARGETS[id];
+    if (target === undefined || !('probe' in target)) throw new Error(`${id} has no probe`);
+    return target.probe;
+  };
+
+  it('ads-adm-api has no caller in the stack, so it is one; a binder that IS a callee is not', () => {
+    const all = unlinkedBinders();
+    expect(all).toContain('ads-adm-api');
+    expect(all).not.toContain('programs-api');
+    expect(all).not.toContain('authz-api');
+    // No mock ⇒ nothing to ask.
+    expect(all).not.toContain('iam-api');
+    // Scoped to the service set, like the links: with its caller out of the set, programs-api is asked directly.
+    expect(unlinkedBinders(undefined, ['iam-api', 'programs-api'])).toEqual(['programs-api']);
+    expect(unlinkedBinders(undefined, ['iam-api'])).toEqual([]);
+    // sessions-api is a callee only while its caller is in the set.
+    expect(unlinkedBinders(undefined, ['sessions-api'])).toEqual(['sessions-api']);
+    expect(unlinkedBinders(undefined, ['sessions-api', 'ads-adm-api'])).toEqual(['ads-adm-api']);
+  });
+
+  it('the client id it presents is a plain one a mock accepts, and no service name', () => {
+    expect(VERIFY_CLIENT_ID).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+    expect(Object.keys(manifest.services)).not.toContain(VERIFY_CLIENT_ID);
+  });
+
+  it('a bound mock: the name is taken, no header and a malformed value are refused — pass', () => {
+    const adm = probeOf('ads-adm-api');
+    expect(judgeBinder('ads-adm-api', adm, { namedStatus: 200, bareStatus: 401, malformedStatus: 401 }).verdict).toBe('pass');
+    // The probe's input being rejected AFTER the identity check still shows the identity was taken.
+    const rejected = judgeBinder('ads-adm-api', adm, { namedStatus: 400, bareStatus: 401, malformedStatus: 401 });
+    expect(rejected.verdict).toBe('pass');
+    expect(rejected.detail).toContain('identified; probe input rejected');
+  });
+
+  it('a checkout from before the mock (it trusts any value) is skipped with the reason, never passed', () => {
+    const check = judgeBinder('ads-adm-api', probeOf('ads-adm-api'), { namedStatus: 200, bareStatus: 401, malformedStatus: 200 });
+    expect(check.verdict).toBe('skip');
+    expect(check.detail).toContain('no mock verifier in this checkout');
+  });
+
+  it('a binder that refuses the name has no mock bound: skipped (nothing calls it), not failed', () => {
+    const check = judgeBinder('sis-api', probeOf('sis-api'), { namedStatus: 401, bareStatus: 401, malformedStatus: 401 });
+    expect(check.verdict).toBe('skip');
+    expect(check.detail).toContain('no mock verifier is bound');
+  });
+
+  it('an allow-listed probe: 403 to the name is "identified" — pass only while the malformed value gets 401', () => {
+    const sis = probeOf('sis-api');
+    expect(judgeBinder('sis-api', sis, { namedStatus: 403, bareStatus: 401, malformedStatus: 401 })).toMatchObject({ verdict: 'pass' });
+    // 403 to the malformed value too: it was taken as an identity — not a mock.
+    expect(judgeBinder('sis-api', sis, { namedStatus: 403, bareStatus: 401, malformedStatus: 403 }).verdict).toBe('fail');
+  });
+
+  it('fails closed: unreachable, a 5xx, a headerless call that is answered, a malformed value taken with no pre-mock story', () => {
+    const adm = probeOf('ads-adm-api');
+    expect(judgeBinder('ads-adm-api', adm, { namedStatus: 0, bareStatus: 0, malformedStatus: 0 }).verdict).toBe('fail');
+    expect(judgeBinder('ads-adm-api', adm, { namedStatus: 500, bareStatus: 401, malformedStatus: 401 }).verdict).toBe('fail');
+    expect(judgeBinder('ads-adm-api', adm, { namedStatus: 200, bareStatus: 200, malformedStatus: 401 }).verdict).toBe('fail');
+    const plain = { ...adm, premock: undefined };
+    expect(judgeBinder('ads-adm-api', plain, { namedStatus: 200, bareStatus: 401, malformedStatus: 200 }).verdict).toBe('fail');
   });
 });

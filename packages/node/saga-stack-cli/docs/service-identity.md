@@ -199,7 +199,10 @@ binds the mock: the callee's service-only probe with the caller's bare name (mus
 accepted) and the same call with no header (must be refused). For sessions-api and ads-adm-api
 a third call carries a value no mock accepts, to recognise a checkout that predates the mock.
 Links into a callee without a mock — iam-api, or a binder whose checkout predates it — are
-listed as skipped, with the reason. For each service that binds the mock it also checks the listen
+listed as skipped, with the reason. A mock binder that **no stack service calls** (ads-adm-api
+today) has no link row, so it is asked directly on the slot's own address, as
+`(no stack caller) → <service>`: a plain client id must be taken, and no header and a malformed
+value refused. One that refuses the client id has no mock bound and is skipped. For each service that binds the mock it also checks the listen
 address: statically, that the launch plan and the launcher's recorded contract never carry the
 mock without the loopback bind; and, on this machine's own non-loopback addresses, that the
 service does not answer a bare name. It is slot-aware (`--slot N`), honours `--only`/`--with`,
@@ -213,6 +216,9 @@ and exits 1 on any failed check.
 | `· … no mock verifier yet` | skipped — iam-api does not read the service header locally |
 | `· … no mock verifier in the callee's checkout` | skipped — the callee runs from a checkout that predates its mock |
 | `· … not probed` | skipped — the callee (chat-api) has no read-only service-only call |
+| `✓ (no stack caller) → ads-adm-api` | asked directly: a plain client id taken, no header and a malformed value refused |
+| `· (no stack caller) → …` | skipped — no mock verifier is bound there, or its checkout predates the mock |
+| `✗ (no stack caller) → …` | it answers a call with no header, or takes a malformed value as an identity |
 | `✗ … allow-list does not name <caller>` | the callee took the name but its own allow-list refused it |
 | `✓ programs-api listen address` | the launch plan (and the recorded launch, if any) carries `SAGA_LOCAL_BIND_HOST=127.0.0.1` with the mock |
 | `✗ … listen address` | the mock without the loopback bind: a manifest gap, or a process started by an older `ss` (`ss stack down`, then `ss stack up`) |

@@ -42,9 +42,9 @@ import type { ForeignProc } from '../../core/foreign-procs.js';
 import { DATA_SQL, assessData } from '../../core/verify-data.js';
 import type { DataAssessment, DataReadings } from '../../core/verify-data.js';
 import { parseOverlayTsv } from '../../core/overlay-tsv.js';
-import { bindsMock, identityLinks, manifestLinkSource, staticBindChecks } from '../../core/service-identity.js';
-import type { BindCheck, ExposureCheck, LinkCheck } from '../../core/service-identity.js';
-import { checkLinks } from '../../runtime/service-identity.js';
+import { bindsMock, identityLinks, manifestLinkSource, staticBindChecks, unlinkedBinders } from '../../core/service-identity.js';
+import type { BindCheck, BinderCheck, ExposureCheck, LinkCheck } from '../../core/service-identity.js';
+import { checkBinders, checkLinks } from '../../runtime/service-identity.js';
 import { judgeProgramsProjection } from '../../core/authz-projection.js';
 import type { ProjectionCheck } from '../../core/authz-projection.js';
 import type { PostureLine } from '../../core/verify-posture.js';
@@ -144,11 +144,11 @@ export default class StackVerify extends BaseCommand {
       const profile = deriveInstance({ slot: flags.slot });
       const excluded = new Set(profile.slot > 0 ? profile.excludedServices : []);
       const ids = resolveServiceSet(flags.only, flags.with, (m) => this.error(m)).filter((id) => !excluded.has(id));
-      const links = await checkLinks(
-        this.getIdentityFetch(),
-        identityLinks(manifestLinkSource(manifest), ids),
-        (id) => `http://localhost:${profile.portOverrides[id] ?? manifest.services[id].port}`,
-      );
+      const baseUrl = (id: ServiceId): string => `http://localhost:${profile.portOverrides[id] ?? manifest.services[id].port}`;
+      const links = await checkLinks(this.getIdentityFetch(), identityLinks(manifestLinkSource(manifest), ids), baseUrl);
+      // A mock binder no stack service calls has no link row: ask it directly, or
+      // nothing shows its mock is bound and gating.
+      const binders = await checkBinders(this.getIdentityFetch(), unlinkedBinders(manifestLinkSource(manifest), ids), baseUrl);
       // The listen address of every mock binder in the set. STATIC: the launch
       // plan and the launcher's recorded contract must not carry the mock without
       // the loopback bind. Then, on THIS machine's own non-loopback addresses only,
@@ -161,12 +161,13 @@ export default class StackVerify extends BaseCommand {
       const exposure = await Promise.all(ids.filter(bindsMock).map((id) => probe(id, port(id))));
       const passed =
         links.every((l) => l.verdict !== 'fail') &&
+        binders.every((b) => b.verdict !== 'fail') &&
         bind.every((b) => b.verdict !== 'fail') &&
         exposure.every((e) => e.verdict !== 'exposed');
       if (flags['output-json']) {
-        this.log(JSON.stringify({ serviceIdentity: { passed, links, bind, exposure } }, null, 2));
+        this.log(JSON.stringify({ serviceIdentity: { passed, links, binders, bind, exposure } }, null, 2));
       } else {
-        for (const line of renderServiceIdentity(links, flags.porcelain, bind, exposure)) this.log(line);
+        for (const line of renderServiceIdentity(links, flags.porcelain, bind, exposure, binders)) this.log(line);
       }
       if (!passed) this.exit(1);
       return;
@@ -651,13 +652,18 @@ export function renderServiceIdentity(
   porcelain: boolean,
   bind: readonly BindCheck[] = [],
   exposure: readonly ExposureCheck[] = [],
+  binders: readonly BinderCheck[] = [],
 ): string[] {
   const exposed = exposure.filter((e) => e.verdict === 'exposed');
   const failed =
-    links.filter((l) => l.verdict === 'fail').length + bind.filter((b) => b.verdict === 'fail').length + exposed.length;
+    links.filter((l) => l.verdict === 'fail').length +
+    binders.filter((b) => b.verdict === 'fail').length +
+    bind.filter((b) => b.verdict === 'fail').length +
+    exposed.length;
   if (porcelain) {
     return [
       ...links.map((l) => `${l.caller}->${l.callee}=${l.verdict}`),
+      ...binders.map((b) => `binder:${b.service}=${b.verdict}`),
       ...bind.map((b) => `bind:${b.service}=${b.verdict}`),
       ...exposure.map((e) => `exposure:${e.service}=${e.verdict}`),
       `passed=${failed === 0}`,
@@ -666,6 +672,7 @@ export function renderServiceIdentity(
   const glyph = { pass: green('✓'), fail: red('✗'), skip: dim('·') };
   const rows = links.map((l) => `${glyph[l.verdict]} ${`${l.caller} → ${l.callee}`.padEnd(30)} ${dim(l.detail)}`);
   const bindRows = [
+    ...binders.map((b) => `${glyph[b.verdict]} ${`(no stack caller) → ${b.service}`.padEnd(30)} ${dim(b.detail)}`),
     ...bind.map((b) => `${glyph[b.verdict]} ${`${b.service} listen address`.padEnd(30)} ${dim(b.detail)}`),
     ...exposure.map(
       (e) =>
@@ -675,11 +682,13 @@ export function renderServiceIdentity(
   ];
   if (links.length === 0 && bindRows.length === 0) return [dim('· no service-to-service link in this service set')];
   const probed = links.filter((l) => l.verdict !== 'skip').length;
+  const direct = binders.filter((b) => b.verdict !== 'skip').length;
+  const directNote = binders.length === 0 ? '' : `; ${direct} of ${binders.length} uncalled binder(s) probed directly`;
   return [
     ...rows,
     ...bindRows,
     failed === 0
-      ? `verify --service-identity: PASS — ${probed} link(s) probed, ${links.length - probed} skipped`
+      ? `verify --service-identity: PASS — ${probed} link(s) probed, ${links.length - probed} skipped${directNote}`
       : `verify --service-identity: FAIL — ${failed} failed check(s) (${probed} link(s) probed). See docs/service-identity.md.`,
   ];
 }

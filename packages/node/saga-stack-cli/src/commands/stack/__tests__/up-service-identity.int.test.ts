@@ -277,6 +277,37 @@ describe('stack verify --service-identity', () => {
     expect(out()).toContain('verify --service-identity: PASS — 2 link(s) probed, 3 skipped');
   });
 
+  it('asks ads-adm-api directly — no stack service calls it, so no link row would ever show its mock', async () => {
+    const asked: string[] = [];
+    fetchFn = async (url, headers) => {
+      if (url.includes('service.attendance.getBySessionIds')) asked.push(headers['x-service-token'] ?? '(none)');
+      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401;
+    };
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', ...WS], config);
+    expect(asked.sort()).toEqual(['(none)', 'ss-verify', 'ss.not-a-client-id']);
+    expect(printed.find((l) => l.includes('(no stack caller) → ads-adm-api'))).toContain('no header refused; a malformed value refused');
+    expect(out()).toMatch(/PASS — .*; 1 of 1 uncalled binder\(s\) probed directly/);
+
+    // From a checkout without the mock it trusts any value: skipped, the run still passes.
+    printed = [];
+    fetchFn = async (url, headers) => {
+      const token = headers['x-service-token'];
+      if (url.includes('service.attendance.getBySessionIds')) return token ? 200 : 401;
+      return token && !token.includes('.') ? 200 : 401;
+    };
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config);
+    expect(printed).toEqual(expect.arrayContaining(['binder:ads-adm-api=skip', 'passed=true']));
+
+    // It answers a call with no header: not gating at all — fails the run.
+    printed = [];
+    fetchFn = async (url, headers) => {
+      if (url.includes('service.attendance.getBySessionIds')) return headers['x-service-token']?.includes('.') ? 401 : 200;
+      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401;
+    };
+    await expect(StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config)).rejects.toThrow();
+    expect(printed).toEqual(expect.arrayContaining(['binder:ads-adm-api=fail', 'passed=false']));
+  });
+
   it('probes the slot’s own ports', async () => {
     const urls: string[] = [];
     fetchFn = async (url, headers) => {

@@ -722,3 +722,70 @@ export function judgeLink(
   const note = obs.namedStatus < 300 ? '' : ' (identified; probe input rejected)';
   return { ...base, verdict: 'pass', detail: `${procedure}: HTTP ${obs.namedStatus}${note}; no header refused` };
 }
+
+// ── verify: a mock binder that no stack service calls ────────────────────────
+
+/**
+ * The client id `verify` presents to a binder it asks directly (no stack service
+ * calls it, so there is no caller's name to send). A plain client id; it is on
+ * no allow-list.
+ */
+export const VERIFY_CLIENT_ID = 'ss-verify';
+
+/**
+ * Mock binders in `within` that have a probe and are the callee of NO
+ * service-identity link in that set. The per-link check never reaches them, so
+ * without a check of their own nothing would show that their mock is bound and
+ * gating (ads-adm-api: its service-only surface has no caller in the stack).
+ */
+export function unlinkedBinders(source: LinkSource = manifestLinkSource(), within?: readonly ServiceId[]): ServiceId[] {
+  const callees = new Set(identityLinks(source, within).map((l) => l.callee));
+  const scope = within === undefined ? undefined : new Set(within);
+  return (Object.keys(IDENTITY_TARGETS) as ServiceId[]).filter((id) => {
+    const target = IDENTITY_TARGETS[id];
+    return target !== undefined && 'probe' in target && !callees.has(id) && (scope === undefined || scope.has(id));
+  });
+}
+
+export interface BinderCheck {
+  service: ServiceId;
+  verdict: LinkVerdict;
+  /** What happened, in words. Never a header value. */
+  detail: string;
+}
+
+/**
+ * Judge one binder asked directly (PURE), from three answers to its probe:
+ * `namedStatus` — carrying `VERIFY_CLIENT_ID`; `bareStatus` — no header;
+ * `malformedStatus` — carrying `MALFORMED_CLIENT_ID`. 0 means unreachable.
+ *
+ * A bound mock takes the name, refuses no header and refuses the malformed
+ * value. A process that refuses the name has no mock bound: with no caller
+ * depending on it that is reported as skipped, not failed (the checkout may
+ * predate the mock). One that takes the malformed value too is a checkout from
+ * before the mock when the probe says such a checkout trusted the header, and a
+ * failure otherwise.
+ */
+export function judgeBinder(
+  service: ServiceId,
+  probe: IdentityProbe,
+  obs: { namedStatus: number; bareStatus: number; malformedStatus: number },
+): BinderCheck {
+  const out = (verdict: LinkVerdict, detail: string): BinderCheck => ({ service, verdict, detail: `${probe.procedure}: ${detail}` });
+  if (obs.namedStatus === 0) return out('fail', 'unreachable');
+  if (obs.namedStatus >= 500) return out('fail', `HTTP ${obs.namedStatus}`);
+  if (!identified(probe, obs.namedStatus)) {
+    return out('skip', `a bare client id is refused (HTTP ${obs.namedStatus}) — no mock verifier is bound (its checkout predates the mock, or it was started without ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK})`);
+  }
+  const malformedTaken = obs.malformedStatus === 403 ? probe.forbidden === 'identified' : tookMalformed(obs.malformedStatus);
+  if (malformedTaken) {
+    return probe.premock !== undefined
+      ? out('skip', `no mock verifier in this checkout — it trusts any x-service-token value, a malformed one included (${probe.premock})`)
+      : out('fail', `a malformed x-service-token value was taken as an identity (HTTP ${obs.malformedStatus}) — the header is not checked by a mock verifier`);
+  }
+  if (!refused(obs.bareStatus)) {
+    return out('fail', `a bare client id is accepted (HTTP ${obs.namedStatus}) but a call with NO header was not refused (${obs.bareStatus === 0 ? 'unreachable' : `HTTP ${obs.bareStatus}`})`);
+  }
+  const how = obs.namedStatus === 403 ? 'identified, then denied by its own allow-list' : obs.namedStatus < 300 ? `HTTP ${obs.namedStatus}` : `HTTP ${obs.namedStatus} (identified; probe input rejected)`;
+  return out('pass', `${how}; no header refused; a malformed value refused`);
+}

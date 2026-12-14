@@ -33,7 +33,7 @@
 import { launchOrder } from './launch-order.js';
 import { getDb, getMesh, getService, manifest } from './manifest/index.js';
 import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
-import { identityLaunchEnv, mockBindProblem } from './service-identity.js';
+import { allowlistedCallers, identityLaunchEnv, manifestLinkSource, mockBindProblem } from './service-identity.js';
 
 // ── token / context contract ────────────────────────────────────────────────
 
@@ -576,6 +576,15 @@ export function resolveLaunchEnv(
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
     env[key] = expandLaunchTokens(template, tokens, `${service}.launch.env.${key}`);
+  }
+
+  // soa#605: a service with its own caller allow-list is told who its declared
+  // callers are — the mock identifies a caller, the allow-list still admits it.
+  // No declared caller ⇒ the key stays unset (the service's own default applies).
+  const allowlistKey = def.callerAllowlistEnv;
+  if (allowlistKey !== undefined && !(allowlistKey in env)) {
+    const callers = allowlistedCallers(service, manifestLinkSource(m));
+    if (callers.length > 0) env[allowlistKey] = callers.join(',');
   }
 
   // M13 LISTEN-PORT FIX: a backend whose listen port is env-driven

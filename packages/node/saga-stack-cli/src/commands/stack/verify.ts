@@ -655,7 +655,7 @@ export function renderServiceIdentity(
     ...bind.map((b) => `${glyph[b.verdict]} ${`${b.service} listen address`.padEnd(30)} ${dim(b.detail)}`),
     ...exposure.map(
       (e) =>
-        `${e.verdict === 'exposed' ? glyph.fail : e.verdict === 'unchecked' ? glyph.skip : glyph.pass} ` +
+        `${e.verdict === 'exposed' ? glyph.fail : e.verdict === 'unchecked' || e.verdict === 'pre-mock' ? glyph.skip : glyph.pass} ` +
         `${`${e.service} beyond loopback`.padEnd(30)} ${dim(e.detail)}`,
     ),
   ];

@@ -13,6 +13,9 @@ import {
   BIND_HOST_ENV_KEY,
   IDENTITY_TARGETS,
   LOOPBACK_HOST,
+  MALFORMED_CLIENT_ID,
+  allowlistedCallers,
+  mockBinders,
   SERVICE_IDENTITY_ENV_KEY,
   bindLine,
   bindReport,
@@ -72,8 +75,10 @@ describe('the switch', () => {
     // Otherwise `up --tunnel` would adopt a still-running mock-verifying process
     // behind a public name, and a process started before the switch existed
     // would be adopted and keep refusing every service-only call.
-    const binders = (Object.keys(IDENTITY_TARGETS) as ServiceId[]).filter((id) => 'probe' in IDENTITY_TARGETS[id]!);
-    expect(binders.sort()).toEqual(['authz-api', 'programs-api']);
+    const binders = mockBinders();
+    expect([...binders].sort()).toEqual(ALL.filter(bindsMock).sort());
+    // iam-api is the one callee of a service-identity link with no mock.
+    expect((Object.keys(IDENTITY_TARGETS) as ServiceId[]).filter((id) => !bindsMock(id))).toEqual(['iam-api']);
     for (const id of binders) expect(manifest.services[id].adoptEnv, id).toContain(SERVICE_IDENTITY_ENV_KEY);
   });
 });
@@ -156,8 +161,8 @@ describe('the listen address — a mock-verifying process is loopback-bound', ()
   const MOCK_BINDERS = ALL.filter(bindsMock);
   const ENV_BIND = { kind: 'env', key: BIND_HOST_ENV_KEY } as const;
 
-  it('the mock binders are programs-api and authz-api, each with a bind setting in its adopt contract', () => {
-    expect([...MOCK_BINDERS].sort()).toEqual(['authz-api', 'programs-api']);
+  it('every stack service that binds the mock is declared, each with a bind setting in its adopt contract', () => {
+    expect([...MOCK_BINDERS].sort()).toEqual(['ads-adm-api', 'authz-api', 'chat-api', 'insights-api', 'programs-api', 'sessions-api', 'sis-api', 'transcripts-api']);
     for (const id of MOCK_BINDERS) {
       expect(manifest.services[id].bind, id).toEqual(ENV_BIND);
       // A process started without the bind key (an older CLI) is not adopted.
@@ -183,7 +188,7 @@ describe('the listen address — a mock-verifying process is loopback-bound', ()
     }
   });
 
-  it('with the mock on, the two binders get the bind key; no other service does', () => {
+  it('with the mock on, every binder gets the bind key; no other service does', () => {
     const c = ctx();
     for (const id of ALL) {
       expect(resolveLaunchEnv(id, 'stack', c)[BIND_HOST_ENV_KEY], id).toBe(bindsMock(id) ? LOOPBACK_HOST : undefined);
@@ -212,7 +217,10 @@ describe('the listen address — a mock-verifying process is loopback-bound', ()
     expect(identityLaunchEnv('authz-api', { kind: 'loopback', by: 'test' }, false)).toEqual({ [SERVICE_IDENTITY_ENV_KEY]: 'mock' });
     // Not a mock binder: the switch only, bind setting or not.
     expect(identityLaunchEnv('iam-api', undefined, false)).toEqual({ [SERVICE_IDENTITY_ENV_KEY]: 'mock' });
-    expect(identityLaunchEnv('sessions-api', ENV_BIND, false)).toEqual({ [SERVICE_IDENTITY_ENV_KEY]: 'mock' });
+    expect(identityLaunchEnv('scheduling-api', ENV_BIND, false)).toEqual({ [SERVICE_IDENTITY_ENV_KEY]: 'mock' });
+    // A binder with no probe (chat-api) is a binder all the same.
+    expect(identityLaunchEnv('chat-api', ENV_BIND, false)[BIND_HOST_ENV_KEY]).toBe(LOOPBACK_HOST);
+    expect(() => identityLaunchEnv('chat-api', undefined, false)).toThrow(/refusing to launch chat-api/);
   });
 
   it('REFUSES a mock binder that cannot be told its listen address — at plan time, with the reason', () => {
@@ -292,12 +300,12 @@ describe('staticBindChecks — verify’s static listen-address assertion', () =
 
   it('passes for the real manifest: the plan carries the bind with the mock; only mock binders are checked', () => {
     const checks = staticBindChecks(ALL, false, none);
-    expect(checks.map((c) => c.service).sort()).toEqual(['authz-api', 'programs-api']);
+    expect(checks.map((c) => c.service).sort()).toEqual(['ads-adm-api', 'authz-api', 'chat-api', 'insights-api', 'programs-api', 'sessions-api', 'sis-api', 'transcripts-api']);
     for (const c of checks) {
       expect(c.verdict, c.service).toBe('pass');
       expect(c.detail).toBe('launch plan sets the mock with SAGA_LOCAL_BIND_HOST=127.0.0.1; no recorded launch');
     }
-    expect(staticBindChecks(['iam-api', 'sessions-api'], false, none)).toEqual([]);
+    expect(staticBindChecks(['iam-api', 'scheduling-api', 'content-api'], false, none)).toEqual([]);
   });
 
   it('passes under a tunnel, where the plan has no mock', () => {
@@ -368,5 +376,155 @@ describe('judgeExposure — does a mock binder answer beyond loopback', () => {
     expect(msg).toContain('SAGA_LOCAL_BIND_HOST=127.0.0.1 and did not honour it');
     expect(msg).toContain('It has been stopped.');
     expect(exposureRefusal(check, undefined, false)).toContain('ss could NOT stop it');
+  });
+});
+
+describe('compatibility — a binder running from a checkout WITHOUT the mock', () => {
+  const sessions = (IDENTITY_TARGETS['sessions-api'] as { probe: Parameters<typeof judgeExposure>[2] & object }).probe;
+  const adsAdm = (IDENTITY_TARGETS['ads-adm-api'] as { probe: typeof sessions }).probe;
+  const sis = (IDENTITY_TARGETS['sis-api'] as { probe: typeof sessions }).probe;
+
+  it('the malformed value is one no mock verifier accepts, and is not token-shaped', () => {
+    // Every service's mock takes only /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.
+    expect(MALFORMED_CLIENT_ID).not.toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+    expect(MALFORMED_CLIENT_ID.startsWith('eyJ')).toBe(false);
+    for (const id of ALL) expect(MALFORMED_CLIENT_ID, id).not.toBe(id);
+  });
+
+  it('only the two services whose older checkouts trusted the header are asked the second question', () => {
+    const premock = mockBinders().filter((id) => {
+      const t = IDENTITY_TARGETS[id]!;
+      return 'probe' in t && t.probe.premock !== undefined;
+    });
+    expect(premock.sort()).toEqual(['ads-adm-api', 'sessions-api']);
+  });
+
+  it('pre-mock: it answers a bare name AND a malformed one beyond loopback — skipped with the reason, not exposed', () => {
+    for (const [id, probe] of [['sessions-api', sessions], ['ads-adm-api', adsAdm]] as const) {
+      const check = judgeExposure(id, [{ address: '192.0.2.10', status: 200, malformedStatus: 200 }, { address: '198.51.100.7', status: 0 }], probe);
+      expect(check.verdict, id).toBe('pre-mock');
+      expect(check.detail).toContain('no mock verifier in this checkout');
+      expect(check.detail).toContain('192.0.2.10');
+      expect(check.detail).not.toContain('198.51.100.7');
+    }
+  });
+
+  it('…but a mock-bound one that ignores the bind refuses the malformed value: still EXPOSED (fail-closed)', () => {
+    for (const malformedStatus of [401, 403, 0, 500, undefined]) {
+      const check = judgeExposure('sessions-api', [{ address: '192.0.2.10', status: 200, malformedStatus }], sessions);
+      expect(check.verdict, String(malformedStatus)).toBe('exposed');
+    }
+    // One address answering as a mock is enough.
+    expect(
+      judgeExposure('sessions-api', [
+        { address: '192.0.2.10', status: 200, malformedStatus: 200 },
+        { address: '198.51.100.7', status: 200, malformedStatus: 401 },
+      ], sessions).verdict,
+    ).toBe('exposed');
+  });
+
+  it('a probe without `premock` never takes the exception: programs-api and authz-api are judged exactly as before', () => {
+    const programs = (IDENTITY_TARGETS['programs-api'] as { probe: typeof sessions }).probe;
+    expect(judgeExposure('programs-api', [{ address: '192.0.2.10', status: 200, malformedStatus: 200 }], programs).verdict).toBe('exposed');
+    expect(judgeExposure('programs-api', [{ address: '192.0.2.10', status: 401 }], programs).verdict).toBe('no-mock');
+    expect(judgeExposure('programs-api', [{ address: '192.0.2.10', status: 403 }], programs).verdict).toBe('no-mock');
+  });
+
+  it('no-mock: a checkout with real verification only refuses the bare name (401) — every binder', () => {
+    for (const id of mockBinders()) {
+      const t = IDENTITY_TARGETS[id]!;
+      if (!('probe' in t)) continue;
+      expect(judgeExposure(id, [{ address: '192.0.2.10', status: 401 }], t.probe).verdict, id).toBe('no-mock');
+    }
+  });
+
+  it('an allow-listed probe: 403 means the name WAS taken as an identity — exposed; 401 means no mock', () => {
+    for (const id of ['sis-api', 'transcripts-api', 'insights-api'] as const) {
+      const probe = (IDENTITY_TARGETS[id] as { probe: typeof sessions }).probe;
+      expect(probe.forbidden, id).toBe('identified');
+      expect(judgeExposure(id, [{ address: '192.0.2.10', status: 403 }], probe).verdict, id).toBe('exposed');
+      expect(judgeExposure(id, [{ address: '192.0.2.10', status: 200 }], probe).verdict, id).toBe('exposed');
+      expect(judgeExposure(id, [{ address: '192.0.2.10', status: 401 }], probe).verdict, id).toBe('no-mock');
+      expect(judgeExposure(id, [{ address: '192.0.2.10', status: 0 }], probe).verdict, id).toBe('loopback-only');
+    }
+    expect(sis.path).toBe('/trpc/portability.describe');
+  });
+
+  it('judgeLink: a pre-mock callee is SKIPPED with the reason; a mock-bound one passes; a refusing one fails', () => {
+    const link = { caller: 'ads-adm-api', callee: 'sessions-api' } as const;
+    const pre = judgeLink(link, sessions, { namedStatus: 200, bareStatus: 401, malformedStatus: 200 });
+    expect(pre.verdict).toBe('skip');
+    expect(pre.detail).toContain('no mock verifier in the callee’s checkout'.replace('’', "'"));
+    expect(judgeLink(link, sessions, { namedStatus: 200, bareStatus: 401, malformedStatus: 401 })).toMatchObject({
+      verdict: 'pass',
+      detail: 'sessions.service.orgsByIds: HTTP 200; no header refused',
+    });
+    expect(judgeLink(link, sessions, { namedStatus: 401, bareStatus: 401, malformedStatus: 401 }).verdict).toBe('fail');
+  });
+
+  it('judgeLink: on an allow-listed probe a 403 says the allow-list does not name the caller', () => {
+    const insights = (IDENTITY_TARGETS['insights-api'] as { probe: typeof sessions }).probe;
+    const link = { caller: 'ads-adm-api', callee: 'insights-api' } as const;
+    const denied = judgeLink(link, insights, { namedStatus: 403, bareStatus: 401 });
+    expect(denied.verdict).toBe('fail');
+    expect(denied.detail).toContain('allow-list does not name ads-adm-api');
+    expect(judgeLink(link, insights, { namedStatus: 200, bareStatus: 401 }).verdict).toBe('pass');
+  });
+
+  it('the sessions-api probe is gated by identity alone — it is not the read-secret-gated lifecycle read', () => {
+    expect(sessions.procedure).toBe('sessions.service.orgsByIds');
+    expect(sessions.path).not.toContain('lifecycle');
+    expect(decodeURIComponent(sessions.path)).toContain('"ids":["00000000-0000-4000-8000-0000000005e0"]');
+  });
+});
+
+describe('the caller allow-list (INGEST_CLIENT_IDS)', () => {
+  const PLAYBACK = ['chat-api', 'transcripts-api', 'insights-api'] as const;
+
+  it('the three services with their own allow-list declare its key and fingerprint it', () => {
+    for (const id of PLAYBACK) {
+      expect(manifest.services[id].callerAllowlistEnv, id).toBe('INGEST_CLIENT_IDS');
+      expect(manifest.services[id].adoptEnv, id).toContain('INGEST_CLIENT_IDS');
+    }
+    expect(ALL.filter((id) => manifest.services[id].callerAllowlistEnv !== undefined).sort()).toEqual([...PLAYBACK].sort());
+  });
+
+  it('the manifest declares no service-identity link into them today, so the key stays unset', () => {
+    for (const id of PLAYBACK) {
+      expect(allowlistedCallers(id), id).toEqual([]);
+      expect('INGEST_CLIENT_IDS' in resolveLaunchEnv(id, 'stack', ctx()), id).toBe(false);
+    }
+  });
+
+  it('a declared link fills it with the callers’ bare names, in order, once each', () => {
+    const source: LinkSource = {
+      links: [
+        { caller: 'connect-api', callee: 'chat-api', kind: 's2s', serviceIdentity: true },
+        { caller: 'ads-adm-api', callee: 'chat-api', kind: 's2s', serviceIdentity: true },
+        { caller: 'connect-api', callee: 'chat-api', kind: 's2s', serviceIdentity: true },
+        { caller: 'saga-dash', callee: 'chat-api', kind: 'browser', serviceIdentity: false },
+      ],
+    };
+    expect(allowlistedCallers('chat-api', source)).toEqual(['connect-api', 'ads-adm-api']);
+
+    // Through the launch plan, from a manifest that declares the edge.
+    const connect = manifest.services['connect-api'];
+    const withLink = {
+      ...manifest,
+      services: {
+        ...manifest.services,
+        'connect-api': { ...connect, dependsOn: [...connect.dependsOn, 'chat-api'], depKinds: { ...connect.depKinds, 'chat-api': 's2s' } },
+      },
+    } as Manifest;
+    expect(resolveLaunchEnv('chat-api', 'stack', ctx(), withLink).INGEST_CLIENT_IDS).toBe('connect-api');
+    expect('INGEST_CLIENT_IDS' in resolveLaunchEnv('insights-api', 'stack', ctx(), withLink)).toBe(false);
+
+    // An explicit launch.env entry wins.
+    const chat = manifest.services['chat-api'];
+    const pinned = {
+      ...withLink,
+      services: { ...withLink.services, 'chat-api': { ...chat, launch: { ...chat.launch, env: { ...chat.launch.env, INGEST_CLIENT_IDS: 'x' } } } },
+    } as Manifest;
+    expect(resolveLaunchEnv('chat-api', 'stack', ctx(), pinned).INGEST_CLIENT_IDS).toBe('x');
   });
 });

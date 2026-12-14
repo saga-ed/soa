@@ -1063,9 +1063,15 @@ function describeServiceIdentity(
   };
 }
 
-/** The post-launch exposure check, one line per mock binder that could not be confirmed loopback-only. */
-function exposureLines(checks: readonly ExposureCheck[]): string[] {
-  return checks
-    .filter((c) => c.verdict === 'unchecked')
-    .map((c) => `service bind: ${c.service} not checked from a non-loopback address (${c.detail})`);
+/**
+ * The post-launch exposure check, one line per mock binder that could not be
+ * confirmed loopback-only: not asked at all, or running from a checkout with no
+ * mock verifier (it ignores the bind setting — skipped, never failed).
+ */
+export function exposureLines(checks: readonly ExposureCheck[]): string[] {
+  return checks.flatMap((c) => {
+    if (c.verdict === 'unchecked') return [`service bind: ${c.service} not checked from a non-loopback address (${c.detail})`];
+    if (c.verdict === 'no-mock' || c.verdict === 'pre-mock') return [`service bind: ${c.service} skipped — ${c.detail}`];
+    return [];
+  });
 }

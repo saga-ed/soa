@@ -201,6 +201,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sis',
     isFrontend: false,
     optional: false,
+    // soa#605: sis-api binds the mock service verifier under the switch, and
+    // refuses to boot with it unless it is given the loopback listen address —
+    // see authz-api's `adoptEnv` / `bind` notes. A checkout without the mock
+    // reads neither key (docs/service-identity.md, "Compatibility").
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   /**
    * rostering authz-api — the tRPC capabilities/values service (soa#402).
@@ -482,6 +488,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sessions',
     isFrontend: false,
     optional: false,
+    // soa#605: a mock binder — see sis-api's note.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'content-api': {
     id: 'content-api',
@@ -624,7 +633,11 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'ADS_ADM_MOCK_SESSION_DATA_ENABLED',
       // soa#605: a process launched before this key existed dials slot 0's authz-api.
       'AUTHZ_API_CLIENT_BASEURL',
+      // soa#605: a mock binder — see sis-api's note.
+      'SAGA_LOCAL_SERVICE_IDENTITY',
+      'SAGA_LOCAL_BIND_HOST',
     ],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   vishnu: {
     id: 'vishnu',
@@ -1073,6 +1086,14 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'transcripts',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
+    // caller allow-list: `ss` fills it from the service-identity links declared
+    // into this service (none today, so it stays unset and every caller is
+    // denied by the list, as before). Fingerprinted so a process started with
+    // another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'insights-api': {
     id: 'insights-api',
@@ -1106,6 +1127,14 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'insights',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
+    // caller allow-list: `ss` fills it from the service-identity links declared
+    // into this service (none today, so it stays unset and every caller is
+    // denied by the list, as before). Fingerprinted so a process started with
+    // another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'chat-api': {
     id: 'chat-api',
@@ -1139,6 +1168,14 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'chat',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
+    // caller allow-list: `ss` fills it from the service-identity links declared
+    // into this service (none today, so it stays unset and every caller is
+    // denied by the list, as before). Fingerprinted so a process started with
+    // another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'authz-sync': {
     id: 'authz-sync',

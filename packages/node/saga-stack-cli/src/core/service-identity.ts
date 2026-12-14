@@ -26,12 +26,18 @@
  * LISTEN ADDRESS. A process that binds the mock takes
  * the caller's word for who it is, so it must not be reachable by anyone but
  * the developer's own processes: whenever a launch carries the switch, every
- * service that binds the mock (programs-api, authz-api) is ALSO told to listen
+ * service that binds the mock (`MOCK_BINDERS` below) is ALSO told to listen
  * on loopback (`SAGA_LOCAL_BIND_HOST=127.0.0.1`). The rule is enforced three
  * ways: a mock binder with no bind setting is refused at plan time
  * (`identityLaunchEnv`), the bind key is part of the adopt contract, and after
  * launch `ss` asks the service the mock's own question on this machine's
  * non-loopback addresses and stops it if it answers (`judgeExposure`).
+ *
+ * COMPATIBILITY. A slot may run a binder from a checkout that does not have the
+ * mock yet (its default branch, an older branch). Such a process reads neither
+ * key, so both are inert there: it listens as it always did and the checks
+ * report "no mock verifier in this checkout" instead of failing — see
+ * `judgeExposure` (`no-mock`, `pre-mock`) and `judgeLink`.
  *
  * What the mock does NOT exercise: token minting, issuer and audience checks,
  * expiry, scopes. Those are only covered in a deployed environment — which never
@@ -83,10 +89,15 @@ export interface ServiceBindReport {
   loopback: boolean;
 }
 
-/** Does this service bind the mock verifier under the switch? (It has a probe in `IDENTITY_TARGETS`.) */
+/** Does this service bind the mock verifier under the switch? (Its `IDENTITY_TARGETS` entry is not a `skip`.) */
 export function bindsMock(id: ServiceId): boolean {
   const target = IDENTITY_TARGETS[id];
-  return target !== undefined && 'probe' in target;
+  return target !== undefined && !('skip' in target);
+}
+
+/** Every service that binds the mock verifier, in `IDENTITY_TARGETS` order. */
+export function mockBinders(): ServiceId[] {
+  return (Object.keys(IDENTITY_TARGETS) as ServiceId[]).filter(bindsMock);
 }
 
 /** Why a mock-binding service with no bind setting is refused. */
@@ -253,6 +264,12 @@ export type ExposureVerdict =
   | 'loopback-only'
   /** Reachable beyond loopback, but the bare name was refused there: no mock is bound. */
   | 'no-mock'
+  /**
+   * Reachable beyond loopback and trusting ANY header value there, a malformed
+   * one included: the checkout predates the mock verifier and still has the older
+   * "trust the header when the real verifier is off" path. No mock is bound.
+   */
+  | 'pre-mock'
   /** Reachable beyond loopback AND the bare name was not refused: a network peer can act as any service. */
   | 'exposed'
   /** This machine has no non-loopback address to ask on. */
@@ -265,19 +282,46 @@ export interface ExposureCheck {
   detail: string;
 }
 
+/** What one non-loopback address answered. Status 0 = unreachable. */
+export interface ExposureObservation {
+  address: string;
+  /** The probe carrying a well-formed bare service name. */
+  status: number;
+  /**
+   * The same probe carrying `MALFORMED_CLIENT_ID` — asked only of a `premock`
+   * probe, and only where the bare name was not refused.
+   */
+  malformedStatus?: number;
+}
+
 /**
  * Judge one mock-binding service from what its service-only probe answered on
  * each of THIS machine's non-loopback addresses (PURE). Status 0 = unreachable.
- * Fail-closed: any answer that is not a refusal counts as exposed.
+ * Fail-closed: any answer that is not a refusal counts as exposed — with ONE
+ * exception, for a probe declared `premock`: if every address that took the bare
+ * name ALSO took a value no mock verifier accepts, the process is not running
+ * the mock at all (its checkout predates it), and the bind setting it was
+ * handed is one it never reads. That is reported as `pre-mock`, not stopped.
  */
 export function judgeExposure(
   service: ServiceId,
-  observations: ReadonlyArray<{ address: string; status: number }>,
+  observations: ReadonlyArray<ExposureObservation>,
+  probe?: IdentityProbe,
 ): ExposureCheck {
   if (observations.length === 0) {
     return { service, verdict: 'unchecked', detail: 'this machine has no non-loopback address to check on' };
   }
-  const open = observations.filter((o) => o.status !== 0 && !refused(o.status));
+  const open = observations.filter((o) => identified(probe, o.status));
+  if (open.length > 0 && probe?.premock !== undefined && open.every((o) => tookMalformed(o.malformedStatus))) {
+    return {
+      service,
+      verdict: 'pre-mock',
+      detail:
+        `no mock verifier in this checkout: on ${open.map((o) => o.address).join(', ')} it trusts any x-service-token ` +
+        `value, a malformed one included (${probe.premock}). It reads neither ${SERVICE_IDENTITY_ENV_KEY} nor ` +
+        `${BIND_HOST_ENV_KEY} and listens as it did before — nothing to check until its checkout has the mock`,
+    };
+  }
   if (open.length > 0) {
     return {
       service,
@@ -309,7 +353,7 @@ export function exposureRefusal(check: ExposureCheck, bind: ServiceBind | undefi
   );
 }
 
-const REFUSED = 'service-only calls into programs-api and authz-api will be refused.';
+const REFUSED = 'service-only calls into the services that bind it (programs-api, authz-api, sessions-api, …) will be refused.';
 
 /** The one line `up --tunnel` prints. */
 export const TUNNEL_NOTICE =
@@ -436,18 +480,48 @@ export interface IdentityProbe {
   path: string;
   /** Human name of the procedure, for the report. */
   procedure: string;
+  /**
+   * What a 403 to a bare name means on this probe. Absent ⇒ a refusal, like 401.
+   * `'identified'` ⇒ the procedure sits behind its OWN client allow-list, checked
+   * after the identity: 403 says "took the name as a client id, and that client is
+   * not on the list"; only 401 says the header conferred no identity. Probing
+   * with a name that is NOT on the list isolates the identity check and reads
+   * nothing at all.
+   */
+  forbidden?: 'identified';
+  /**
+   * Set when a checkout of this service from BEFORE the mock verifier accepted a
+   * bare name by another route — in words, for the report. Such a process
+   * answers the positive probe exactly as a mock-bound one does, so the runtime
+   * asks a second question (`MALFORMED_CLIENT_ID`) that only a mock refuses.
+   */
+  premock?: string;
 }
 
 /**
- * How one callee treats a caller's bare name locally: it binds the mock
- * verifier under the switch (`probe` proves it), or it has no mock (`skip` says
- * why its links are not probed).
+ * How one callee treats a caller's bare name locally:
+ *  - `probe`    — it binds the mock verifier under the switch, and this
+ *                 read-only service-only call proves it;
+ *  - `unprobed` — it binds the mock, but has no read-only service-only call to
+ *                 ask with (the reason, in words). It still gets the loopback
+ *                 bind, the adopt keys and the static checks;
+ *  - `skip`     — it has no mock (why its links are not probed).
  */
-export type IdentityTarget = { probe: IdentityProbe } | { skip: string };
+export type IdentityTarget = { probe: IdentityProbe } | { unprobed: string } | { skip: string };
 
-function trpcGet(procedure: string, input: unknown): string {
-  return `/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify(input))}`;
+function trpcGet(procedure: string, input?: unknown, base = '/trpc'): string {
+  return `${base}/${procedure}${input === undefined ? '' : `?input=${encodeURIComponent(JSON.stringify(input))}`}`;
 }
+
+/**
+ * A header value every mock verifier refuses (a client id has no dot) and that is
+ * not token-shaped either. A process that answers it as it answers a real name
+ * is not verifying the header with a mock at all.
+ */
+export const MALFORMED_CLIENT_ID = 'ss.not-a-client-id';
+
+/** How the checkouts from before the mock treated the header (sessions-api, ads-adm-api). */
+const TRUSTED_WHEN_OFF = 'before the mock, it trusted the header whenever its real verifier was off';
 
 /** An id no seed uses, so every probe reads nothing. */
 const PROBE_UUID = '00000000-0000-4000-8000-0000000005e0';
@@ -457,9 +531,22 @@ const PROBE_UUID = '00000000-0000-4000-8000-0000000005e0';
  * fails when such a link exists whose callee is missing here, so declaring an
  * `'s2s'` edge without deciding how it is served locally fails the build.
  *
- * Each probe is a service-only read chosen to touch no data (an unknown id):
- *  - programs-api  `programs.listByOrganization`.
- *  - authz-api     `authz.valuesAt`.
+ * Each probe is a service-only read chosen to touch no data (an unknown id, or
+ * a call that stops at the allow-list):
+ *  - programs-api    `programs.listByOrganization`.
+ *  - authz-api       `authz.valuesAt`.
+ *  - sessions-api    `sessions.service.orgsByIds` — gated by the service identity
+ *                    ALONE. Not the lifecycle read ads-adm-api also makes: that one
+ *                    is gated by the sessions read secret, not by identity.
+ *  - ads-adm-api     `service.attendance.getBySessionIds`.
+ *  - sis-api         `portability.describe` — a static answer behind a one-client
+ *                    allow-list no stack service is on, so a mock-bound sis-api
+ *                    answers 403 (identified, then denied) and never runs it.
+ *  - transcripts-api `sessionMetrics.bySessions` — the partner read; a bare name
+ *                    carries no scope, so it stops at 403 the same way.
+ *  - insights-api    `insights.getSessionSummary` — behind the caller allow-list
+ *                    (`callerAllowlistEnv`): 403 for a name not on it.
+ *  - chat-api        none: its service-only procedures are all writes.
  */
 export const IDENTITY_TARGETS: Partial<Record<ServiceId, IdentityTarget>> = {
   'programs-api': {
@@ -475,12 +562,52 @@ export const IDENTITY_TARGETS: Partial<Record<ServiceId, IdentityTarget>> = {
     },
   },
   'sessions-api': {
-    skip: 'no mock verifier yet: sessions-api trusts a bare service name whenever its own verifier is off',
+    probe: {
+      procedure: 'sessions.service.orgsByIds',
+      path: trpcGet('sessions.service.orgsByIds', { ids: [PROBE_UUID] }),
+      premock: TRUSTED_WHEN_OFF,
+    },
+  },
+  'ads-adm-api': {
+    probe: {
+      procedure: 'service.attendance.getBySessionIds',
+      path: trpcGet('service.attendance.getBySessionIds', { sessionIds: [PROBE_UUID] }),
+      premock: TRUSTED_WHEN_OFF,
+    },
+  },
+  'sis-api': {
+    probe: { procedure: 'portability.describe', path: trpcGet('portability.describe'), forbidden: 'identified' },
+  },
+  'transcripts-api': {
+    probe: {
+      procedure: 'sessionMetrics.bySessions',
+      path: trpcGet('sessionMetrics.bySessions', { sessionIds: [PROBE_UUID] }, '/transcripts/v1/trpc'),
+      forbidden: 'identified',
+    },
+  },
+  'insights-api': {
+    probe: {
+      procedure: 'insights.getSessionSummary',
+      path: trpcGet('insights.getSessionSummary', { session_id: PROBE_UUID }, '/insights/v1/trpc'),
+      forbidden: 'identified',
+    },
+  },
+  'chat-api': {
+    unprobed: 'no read-only service-only call exists on chat-api (its service-only procedures are all writes)',
   },
   'iam-api': {
     skip: 'no mock verifier yet: local iam-api does not read the service header at all',
   },
 };
+
+/**
+ * The client ids a service's own allow-list must name locally: the callers of
+ * the service-identity links declared INTO it, in declaration order, as the bare
+ * names they send. Empty when no link names the service.
+ */
+export function allowlistedCallers(service: ServiceId, source: LinkSource = manifestLinkSource()): string[] {
+  return [...new Set(identityLinks(source).filter((l) => l.callee === service).map((l) => bareClientId(l.caller)))];
+}
 
 /** A wiring gap: a service-identity link whose callee `IDENTITY_TARGETS` does not cover. */
 export interface IdentityGap {
@@ -519,20 +646,56 @@ export interface LinkCheck {
 const refused = (status: number): boolean => status === 401 || status === 403;
 
 /**
+ * Did the callee take the header as an identity? Not when unreachable (0) or
+ * 401. A 403 is a refusal too — unless the probe says the procedure's own
+ * client allow-list answers 403 AFTER the identity was accepted.
+ */
+function identified(probe: IdentityProbe | undefined, status: number): boolean {
+  if (status === 0 || status === 401) return false;
+  if (status === 403) return probe?.forbidden === 'identified';
+  return true;
+}
+
+/** A clean, non-refusing answer to the malformed value: only a process with no mock verifier gives one. */
+function tookMalformed(status: number | undefined): boolean {
+  return status !== undefined && status >= 200 && status < 500 && !refused(status);
+}
+
+/**
  * Judge one link from the two observations the runtime made (PURE):
  * `namedStatus` — the callee's answer to the probe carrying the caller's bare
  * name; `bareStatus` — its answer to the SAME probe with no header, the negative
  * control (a callee that answers a headerless service-only call is not gating
- * it at all). Status 0 means unreachable.
+ * it at all). Status 0 means unreachable. `malformedStatus` — its answer to the
+ * probe carrying `MALFORMED_CLIENT_ID`, observed only for a `premock` probe.
+ *
+ * `probe` may be the procedure name alone (a plain probe) or the full probe.
  */
 export function judgeLink(
   link: IdentityLink,
-  procedure: string,
-  obs: { namedStatus: number; bareStatus: number },
+  probe: string | IdentityProbe,
+  obs: { namedStatus: number; bareStatus: number; malformedStatus?: number },
 ): LinkCheck {
+  const p: IdentityProbe = typeof probe === 'string' ? { procedure: probe, path: '' } : probe;
+  const procedure = p.procedure;
   const base = { caller: link.caller, callee: link.callee };
   const fail = (detail: string): LinkCheck => ({ ...base, verdict: 'fail', detail: `${procedure}: ${detail}` });
   if (obs.namedStatus === 0) return fail('callee unreachable');
+  if (obs.namedStatus === 403 && p.forbidden === 'identified') {
+    return fail(
+      `the caller's bare name was accepted as an identity but DENIED by the callee's own client allow-list (HTTP 403) — ` +
+        `the allow-list does not name ${link.caller}`,
+    );
+  }
+  if (p.premock !== undefined && !refused(obs.namedStatus) && obs.namedStatus < 500 && tookMalformed(obs.malformedStatus)) {
+    return {
+      ...base,
+      verdict: 'skip',
+      detail:
+        `${procedure}: no mock verifier in the callee's checkout — it trusts any x-service-token value, a malformed ` +
+        `one included (${p.premock}); the call works, the mock is not what is serving it`,
+    };
+  }
   if (refused(obs.namedStatus)) {
     return fail(
       `the caller's bare name was REFUSED (HTTP ${obs.namedStatus}) — the callee did not bind the mock verifier ` +

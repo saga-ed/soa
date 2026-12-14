@@ -58,7 +58,9 @@ beforeEach(async () => {
     id: 'abc123def456',
     path: `${stateDir}/sessions-read-secret`,
   }));
-  fetchFn = async (_url, headers) => (headers['x-service-token'] ? 200 : 401);
+  // Every callee answers as a mock-bound one: a well-formed bare name is accepted,
+  // no header and a malformed value are refused.
+  fetchFn = async (_url, headers) => (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401);
   vi.spyOn(proto, 'getIdentityFetch').mockImplementation((() => fetchFn) as never);
   exposureAsked = [];
   exposure = async (service) => ({ service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' });
@@ -115,7 +117,7 @@ describe('stack up — the mock service verifier switch', () => {
     expect(launches.length).toBeGreaterThan(3);
     for (const spec of launches) expect(spec.env[KEY], spec.id).toBe('');
     expect(printed.filter((l) => l.includes('mock verifier is OFF'))).toEqual([TUNNEL_NOTICE]);
-    expect(TUNNEL_NOTICE).toContain('service-only calls into programs-api and authz-api will be refused');
+    expect(TUNNEL_NOTICE).toContain('service-only calls into the services that bind it (programs-api, authz-api, sessions-api, …) will be refused');
     expect(out()).not.toContain(`${KEY}=mock on every launched service`);
   });
 
@@ -176,11 +178,24 @@ describe('stack verify --service-identity', () => {
       expect.arrayContaining([
         'ads-adm-api->programs-api=pass',
         'ads-adm-api->authz-api=pass',
-        'ads-adm-api->sessions-api=skip',
+        'ads-adm-api->sessions-api=pass',
         'ads-adm-api->iam-api=skip',
         'passed=true',
       ]),
     );
+  });
+
+  it('a callee whose checkout predates the mock is SKIPPED with the reason, and does not fail the run', async () => {
+    // sessions-api from a checkout without the mock: it trusts any header value.
+    fetchFn = async (url, headers) => {
+      const token = headers['x-service-token'];
+      if (url.includes('sessions.service.orgsByIds')) return token ? 200 : 401;
+      return token && !token.includes('.') ? 200 : 401;
+    };
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', ...WS], config);
+    const row = printed.find((l) => l.includes('ads-adm-api → sessions-api'))!;
+    expect(row).toContain('no mock verifier in the callee');
+    expect(out()).toContain('verify --service-identity: PASS — 2 link(s) probed, 3 skipped');
   });
 
   it('probes the slot’s own ports', async () => {
@@ -204,6 +219,7 @@ describe('stack verify --service-identity', () => {
     expect(json.serviceIdentity.links.filter((l) => l.verdict === 'fail').map((l) => l.callee).sort()).toEqual([
       'authz-api',
       'programs-api',
+      'sessions-api',
     ]);
   });
 });
@@ -211,19 +227,34 @@ describe('stack verify --service-identity', () => {
 describe('stack up — a mock-verifying service listens on loopback only', () => {
   const BIND = 'SAGA_LOCAL_BIND_HOST';
 
-  it('gives the two mock binders the loopback bind with the switch, guards it in their adopt contract, and says so', async () => {
+  it('gives every mock binder the loopback bind with the switch, guards it in their adopt contract, and says so', async () => {
     await StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config);
 
     for (const spec of launches) {
-      const binder = ['programs-api', 'authz-api'].includes(spec.id);
+      const binder = ['programs-api', 'authz-api', 'sessions-api', 'ads-adm-api'].includes(spec.id);
       expect(spec.env[BIND], spec.id).toBe(binder ? '127.0.0.1' : undefined);
       expect(spec.adoptEnv?.includes(BIND) ?? false, spec.id).toBe(binder);
       // The rule itself: never the mock on a mock binder without the bind.
       if (binder) expect(spec.env[KEY], spec.id).toBe('mock');
     }
-    expect(out()).toMatch(/service bind: authz-api, programs-api on 127\.0\.0\.1 \(SAGA_LOCAL_BIND_HOST; they bind the mock verifier\)/);
+    expect(out()).toMatch(/service bind: authz-api, programs-api, sessions-api, ads-adm-api on 127\.0\.0\.1 \(SAGA_LOCAL_BIND_HOST; they bind the mock verifier\)/);
     // Each binder was asked, on its own port, once it was up.
-    expect(exposureAsked.sort()).toEqual(['authz-api:3200', 'programs-api:3006']);
+    expect(exposureAsked.sort()).toEqual(['ads-adm-api:5005', 'authz-api:3200', 'programs-api:3006', 'sessions-api:3007']);
+  });
+
+  it('the whole stack with playback: all eight binders get the bind and the adopt keys; nothing else does', async () => {
+    await StackUp.run(['--only', 'ads-adm-api,sis-api', '--with', 'playback', ...FAST, ...WS], config);
+    const binders = ['programs-api', 'authz-api', 'sessions-api', 'ads-adm-api', 'sis-api', 'transcripts-api', 'insights-api', 'chat-api'];
+    expect(launches.map((l) => l.id)).toEqual(expect.arrayContaining(binders));
+    for (const id of binders) {
+      expect(specOf(id).env[BIND], id).toBe('127.0.0.1');
+      expect(specOf(id).env[KEY], id).toBe('mock');
+      expect(specOf(id).adoptEnv, id).toEqual(expect.arrayContaining([KEY, BIND]));
+    }
+    for (const spec of launches) if (!binders.includes(spec.id)) expect(BIND in spec.env, spec.id).toBe(false);
+    // No service-identity link is declared into the playback services: the allow-list key stays unset.
+    for (const id of ['transcripts-api', 'insights-api', 'chat-api']) expect('INGEST_CLIENT_IDS' in specOf(id).env, id).toBe(false);
+    expect(exposureAsked.map((a) => a.split(':')[0]).sort()).toEqual([...binders].sort());
   });
 
   it('--tunnel keeps today’s listen address: no bind key, no exposure check', async () => {
@@ -234,7 +265,7 @@ describe('stack up — a mock-verifying service listens on loopback only', () =>
 
   it('--dry-run and --output-json show each service’s listen address', async () => {
     await StackUp.run(['--only', 'ads-adm-api', '--dry-run', ...WS], config);
-    expect(out()).toMatch(/service bind: authz-api, programs-api on 127\.0\.0\.1/);
+    expect(out()).toMatch(/service bind: authz-api, programs-api, sessions-api, ads-adm-api on 127\.0\.0\.1/);
     expect(out()).toMatch(/all interfaces: .*iam-api/);
 
     printed.length = 0;
@@ -257,8 +288,10 @@ describe('stack up — a mock-verifying service listens on loopback only', () =>
     };
     expect(real.serviceIdentity.bind['programs-api']?.address).toBe('127.0.0.1');
     expect(real.serviceIdentity.exposure.map((e) => `${e.service}=${e.verdict}`).sort()).toEqual([
+      'ads-adm-api=loopback-only',
       'authz-api=loopback-only',
       'programs-api=loopback-only',
+      'sessions-api=loopback-only',
     ]);
   });
 
@@ -294,6 +327,28 @@ describe('stack up — a mock-verifying service listens on loopback only', () =>
     expect(launches.map((l) => l.id)).toContain('ads-adm-api');
     // The one that could not be checked is said out loud, not passed over.
     expect(out()).toContain('service bind: authz-api not checked from a non-loopback address');
+    expect(out()).toContain('service bind: programs-api skipped — reachable beyond loopback, but a bare service name is refused there');
+  });
+
+  it('COMPATIBILITY: a binder from a checkout with no mock at all (it trusts any header) is skipped with the reason — the slot comes up', async () => {
+    const stopped: string[] = [];
+    const launcher = (BaseCommand.prototype as unknown as { getLauncher: (d: string) => { stopServices: (ids: string[]) => Promise<unknown> } }).getLauncher('x');
+    const realStop = launcher.stopServices.bind(launcher);
+    launcher.stopServices = async (ids: string[]) => {
+      stopped.push(...ids);
+      return realStop(ids);
+    };
+    exposure = async (service) =>
+      service === 'sessions-api' || service === 'ads-adm-api'
+        ? { service, verdict: 'pre-mock', detail: 'no mock verifier in this checkout: on 192.0.2.10 it trusts any x-service-token value' }
+        : { service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' };
+    await StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config);
+    expect(stopped).toEqual([]);
+    expect(launches.map((l) => l.id)).toContain('ads-adm-api');
+    // It was still handed both settings: a checkout without the mock reads neither.
+    expect(specOf('sessions-api').env[BIND]).toBe('127.0.0.1');
+    expect(out()).toContain('service bind: sessions-api skipped — no mock verifier in this checkout');
+    expect(out()).toContain('service bind: ads-adm-api skipped — no mock verifier in this checkout');
   });
 });
 
@@ -304,12 +359,25 @@ describe('stack verify --service-identity — the listen address', () => {
       expect.arrayContaining([
         'bind:programs-api=pass',
         'bind:authz-api=pass',
+        'bind:sessions-api=pass',
+        'bind:ads-adm-api=pass',
         'exposure:programs-api=loopback-only',
         'exposure:authz-api=loopback-only',
+        'exposure:sessions-api=loopback-only',
+        'exposure:ads-adm-api=loopback-only',
         'passed=true',
       ]),
     );
-    expect(exposureAsked.sort()).toEqual(['authz-api:3200', 'programs-api:3006']);
+    expect(exposureAsked.sort()).toEqual(['ads-adm-api:5005', 'authz-api:3200', 'programs-api:3006', 'sessions-api:3007']);
+  });
+
+  it('a pre-mock binder beyond loopback is a skipped row, not a failure', async () => {
+    exposure = async (service) =>
+      service === 'sessions-api'
+        ? { service, verdict: 'pre-mock', detail: 'no mock verifier in this checkout: …' }
+        : { service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' };
+    await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config);
+    expect(printed).toEqual(expect.arrayContaining(['exposure:sessions-api=pre-mock', 'passed=true']));
   });
 
   it('fails (exit 1) when the recorded launch carries the mock without the loopback bind', async () => {
@@ -329,7 +397,7 @@ describe('stack verify --service-identity — the listen address', () => {
       StackVerify.run(['--only', 'ads-adm-api', '--service-identity', ...WS], config),
     ).rejects.toThrow();
     expect(out()).toContain('programs-api beyond loopback');
-    expect(out()).toContain('verify --service-identity: FAIL — 2 failed check(s)');
+    expect(out()).toContain('verify --service-identity: FAIL — 4 failed check(s)');
   });
 
   it('reads the recorded contract from the slot’s own state dir', async () => {
@@ -343,7 +411,7 @@ describe('stack verify --service-identity — the listen address', () => {
       },
     })) as never);
     await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--slot', '2', '--porcelain', ...WS], config);
-    expect(asked.length).toBe(2);
+    expect(asked.length).toBe(4);
     for (const a of asked) expect(a).toMatch(/s2|slot-?2|-2/);
   });
 });

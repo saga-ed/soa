@@ -222,6 +222,16 @@ export interface ServiceDef {
    * See `ServiceBind` and docs/service-identity.md ("Listen address").
    */
   bind?: ServiceBind;
+  /**
+   * The env key this service reads as the comma list of CLIENT IDS allowed on its
+   * service-only surface (soa#605). With the mock verifier a caller is identified
+   * by its bare name, but the service's own allow-list still decides who gets in,
+   * and an empty list denies everyone. `ss` sets the key to the callers of the
+   * service-identity links the manifest declares INTO this service
+   * (core/service-identity.ts `allowlistedCallers`); with no such link the key is
+   * left unset. A `launch.env` entry of the same name wins.
+   */
+  callerAllowlistEnv?: string;
 }
 
 /**

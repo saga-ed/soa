@@ -9,6 +9,7 @@
 import { networkInterfaces } from 'node:os';
 import {
   IDENTITY_TARGETS,
+  MALFORMED_CLIENT_ID,
   bareClientId,
   identityLinks,
   judgeExposure,
@@ -27,7 +28,12 @@ export function makeRealIdentityFetch(): IdentityFetch {
   return async (url, headers) => (await fetch(url, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })).status;
 }
 
-/** Check every link; a callee with no mock verifier is reported as `skip`, never probed. */
+/**
+ * Check every link; a callee with no mock verifier (or with no read-only
+ * service-only call to ask with) is reported as `skip`, never probed. A
+ * `premock` probe gets a third GET carrying a value no mock accepts, so a callee
+ * whose checkout predates the mock is reported as such instead of as a pass.
+ */
 export async function checkLinks(
   fetchFn: IdentityFetch,
   links: readonly IdentityLink[],
@@ -41,12 +47,14 @@ export async function checkLinks(
       if (target === undefined || 'skip' in target) {
         return { ...link, verdict: 'skip', detail: target?.skip ?? 'no IDENTITY_TARGETS entry for this callee' };
       }
+      if ('unprobed' in target) return { ...link, verdict: 'skip', detail: `not probed: ${target.unprobed}` };
       const url = `${baseUrl(link.callee)}${target.probe.path}`;
-      const [namedStatus, bareStatus] = await Promise.all([
+      const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
         status(url, { 'x-service-token': bareClientId(link.caller) }),
         status(url, {}),
+        target.probe.premock === undefined ? undefined : status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
       ]);
-      return judgeLink(link, target.probe.procedure, { namedStatus, bareStatus });
+      return judgeLink(link, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
   );
 }
@@ -81,6 +89,11 @@ const EXPOSURE_TIMEOUT_MS = 2000;
  * `http://<own address>:<port>` for every non-loopback address of this machine.
  * A loopback-bound service refuses the connection; one on every interface that
  * binds the mock answers — which is exactly what a network peer would get.
+ *
+ * The name sent is a caller the manifest declares for the service, else the
+ * service's own name. For a `premock` probe, an address that took the name is
+ * asked once more with a value no mock accepts (see `judgeExposure`). A binder
+ * with no read-only service-only call is reported `unchecked`, never guessed at.
  */
 export function makeMockExposureProbe(
   fetchFn: IdentityFetch = async (url, headers) =>
@@ -90,14 +103,22 @@ export function makeMockExposureProbe(
   return async (service, port) => {
     const target = IDENTITY_TARGETS[service];
     if (target === undefined || 'skip' in target) return judgeExposure(service, []);
+    if ('unprobed' in target) {
+      return { service, verdict: 'unchecked', detail: `not asked — ${target.unprobed}; the service itself refuses to start with the mock unless it is given the loopback address` };
+    }
+    const probe = target.probe;
     const caller = identityLinks(manifestLinkSource()).find((l) => l.callee === service)?.caller ?? service;
-    const headers = { 'x-service-token': bareClientId(caller) };
+    const ask = (address: string, token: string): Promise<number> =>
+      fetchFn(`http://${address}:${port}${probe.path}`, { 'x-service-token': token }).catch(() => 0);
     const observations = await Promise.all(
-      hosts().map(async (address) => ({
-        address,
-        status: await fetchFn(`http://${address}:${port}${target.probe.path}`, headers).catch(() => 0),
-      })),
+      hosts().map(async (address) => {
+        const status = await ask(address, bareClientId(caller));
+        // Only where the name was not refused, and only for a service whose older
+        // checkouts trusted the header without a mock.
+        const again = probe.premock !== undefined && status !== 0 && status !== 401 && status !== 403;
+        return { address, status, ...(again ? { malformedStatus: await ask(address, MALFORMED_CLIENT_ID) } : {}) };
+      }),
     );
-    return judgeExposure(service, observations);
+    return judgeExposure(service, observations, probe);
   };
 }

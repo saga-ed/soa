@@ -105,6 +105,7 @@ describe('stack up — mesh manifest (opt-in, fail-soft)', () => {
     expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(0);
     const argv = readFileSync(argvFile, 'utf8').trimEnd().split('\n');
     expect(argv).not.toContain('--strict');
+    expect(argv).toContain('--allow-partial');
     expect(argv).toContain(`sds=${join(work, 'repos', 'sds')}`);
     expect(argv[argv.indexOf('--out') + 1]).toBe(join(state, 'mesh'));
     expect(existsSync(join(state, 'mesh', 'mesh.json'))).toBe(true);
@@ -127,7 +128,7 @@ describe('stack up — mesh manifest (opt-in, fail-soft)', () => {
 
   it('an absent tool is ONE informational line; up still exits 0', async () => {
     expect(await up(['--mesh-manifest', '--mesh-tools', join(work, 'nowhere')])).toBe(0);
-    expect(meshLines()).toEqual([expect.stringMatching(/^ⓘ mesh manifest skipped: mesh tool not found: .* Fix: git clone /)]);
+    expect(meshLines()).toEqual([expect.stringMatching(/^ⓘ mesh manifest skipped: mesh tool not found at .*: pass --mesh-tools <checkout> or set \$SAGA_STACK_MESH_TOOLS$/)]);
     const r = await report(['--mesh-manifest', '--mesh-tools', join(work, 'nowhere')]);
     expect(r.meshManifest).toMatchObject({ built: false, reason: expect.stringMatching(/^mesh tool not found/) });
     expect(r.seed).toMatchObject({ ok: true });
@@ -167,6 +168,20 @@ describe('stack up — mesh manifest (opt-in, fail-soft)', () => {
     expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(1);
     expect(existsSync(argvFile)).toBe(false);
     expect(meshLines()).toEqual(['ⓘ mesh manifest skipped: the bring-up did not finish (seed failed)']);
+  });
+
+  it('a partial manifest adds one line; the JSON carries the coverage', async () => {
+    process.env.STUB_MESH_JSON = JSON.stringify({ coverage: { state: 'partial', repos_absent: ['coach'], repos_out_of_step: [] } });
+    expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(0);
+    expect(meshLines()).toHaveLength(2); // the build line, then the partial line
+    expect(out).toContain('ⓘ mesh manifest is PARTIAL: 1 repository absent, 0 out of step; absent: coach (coverage.state in mesh.json)');
+    expect((await report(['--mesh-manifest', '--mesh-tools', tools])).meshManifest).toMatchObject({ coverage: { state: 'partial', absent: 1 } });
+  });
+
+  it('a tool too old for --allow-partial: one "update it" line, up still exits 0', async () => {
+    process.env.STUB_OLD_TOOL = '1';
+    expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(0);
+    expect(meshLines()).toEqual([expect.stringMatching(/^ⓘ mesh manifest skipped: mesh tool is too old for this ss/)]);
   });
 
   it('--dry-run says a build would run (and runs nothing)', async () => {

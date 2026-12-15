@@ -17,7 +17,9 @@ import {
   MESH_TOOLS_ENV,
   checkMeshTool,
   meshGeneratedAt,
+  meshToolOutdated,
   planMeshRepos,
+  readMeshCoverage,
   readToolRepoKeys,
   resolveMeshToolsDir,
   runMeshBuild,
@@ -26,6 +28,7 @@ import {
 import type {
   MeshBuildOutcome,
   MeshCheckout,
+  MeshCoverage,
   MeshRepoPlan,
   MeshToolProblem,
   MeshToolProc,
@@ -34,7 +37,7 @@ import type {
 
 /** `--mesh-tools <dir>` — shared by `mesh build`/`mesh status` and `stack up`. */
 export const meshToolsFlag = Flags.string({
-  description: `path to a checkout of the tools repository that holds tools/mesh (default: $${MESH_TOOLS_ENV}, else <dev>/town-square-tools)`,
+  description: `path to the checkout that holds tools/mesh (default: $${MESH_TOOLS_ENV}, else the conventional sibling checkout under <dev>)`,
 });
 
 /** Every repo ss knows, at the path ss resolves for these flags, with HEAD + branch when it is a checkout. */
@@ -65,7 +68,7 @@ export interface MeshBuildRequest {
 
 export type MeshBuildResult =
   | { kind: 'unready'; problem: MeshToolProblem }
-  | { kind: 'built'; outcome: MeshBuildOutcome; plan: MeshRepoPlan; outDir: string; elapsedMs: number };
+  | { kind: 'built'; outcome: MeshBuildOutcome; plan: MeshRepoPlan; outDir: string; elapsedMs: number; coverage: MeshCoverage | null };
 
 /** Check the tool, resolve checkouts, run the build and record provenance. Never throws for tool problems. */
 export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuildResult> {
@@ -84,6 +87,9 @@ export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuil
     outDir: req.outDir,
     proc: req.proc,
   });
+  // A tool from before `--allow-partial` answers it with a usage error: say "update it", not "build failed".
+  if (outcome.toolOutdated) return { kind: 'unready', problem: meshToolOutdated() };
+  const coverage = outcome.written ? readMeshCoverage(req.outDir, SET_REPO_KEYS) : null;
   const toolsSha = (await req.git.headSha(req.tools.dir)).trim();
   writeMeshProvenance(req.outDir, {
     version: 1,
@@ -98,8 +104,9 @@ export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuil
     set: req.set,
     repos: plan.pass.map((c) => ({ key: c.key, path: c.path, sha: c.sha || null, branch: c.branch || null })),
     skipped: plan.skipped,
+    coverage,
   });
-  return { kind: 'built', outcome, plan, outDir: req.outDir, elapsedMs: Date.now() - started };
+  return { kind: 'built', outcome, plan, outDir: req.outDir, elapsedMs: Date.now() - started, coverage };
 }
 
 /** The tool location for a parsed flag bag. */

@@ -14,10 +14,15 @@
  * talk to each other, produced by an external tool. Nothing in ss reads it yet.
  *
  * The tool is located, in order: `--mesh-tools <dir>`, `$SAGA_STACK_MESH_TOOLS`,
- * then the conventional sibling checkout `<dev>/town-square-tools` (the same
- * `<dev>/<repo>` convention every other sibling repo uses). ss never clones or
- * installs it: a missing or unready tool is ONE line naming what is missing and
- * the exact command that fixes it, with a distinct exit code (`MESH_EXIT`).
+ * then the conventional sibling checkout under `<dev>` (the same `<dev>/<repo>`
+ * convention every other sibling repo uses). ss never clones or installs it: a
+ * missing or unready tool is ONE line saying what is missing, with a distinct
+ * exit code (`MESH_EXIT`).
+ *
+ * A non-strict build passes the tool's `--allow-partial`: repositories that are
+ * absent or out of step with the tool's data are skipped and listed, and the
+ * manifest's top-level `coverage.state` says `partial`. ss reads that one field
+ * and reports it (`readMeshCoverage`).
  *
  * The real side-effects (spawning the tool, writing the provenance file, clearing
  * a previous artifact) live here; tests drive them against a stub tool in a temp
@@ -27,7 +32,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloneUrl } from './ensure-repos.js';
 
 /** Env var naming the tools checkout (second in the lookup order, after `--mesh-tools`). */
 export const MESH_TOOLS_ENV = 'SAGA_STACK_MESH_TOOLS';
@@ -56,7 +60,12 @@ export const MESH_EXIT = {
   libsMissing: 12,
   /** `install.sh --check` failed for another reason (layout, the tool will not run). */
   toolCheckFailed: 13,
+  /** The tool predates `--allow-partial` (it answered the flag with a usage error). */
+  toolOutdated: 14,
 } as const;
+
+/** The tool flag a non-strict build passes: skip and list absent / out-of-step repositories. */
+export const MESH_ALLOW_PARTIAL = '--allow-partial';
 
 /** Where the tools checkout came from (printed in messages and recorded in provenance). */
 export type MeshToolsSource = 'flag' | 'env' | 'sibling';
@@ -66,7 +75,7 @@ export interface MeshToolsLocation {
   source: MeshToolsSource;
 }
 
-/** PURE: resolve the tools checkout — `--mesh-tools`, then `$SAGA_STACK_MESH_TOOLS`, then `<dev>/town-square-tools`. */
+/** PURE: resolve the tools checkout — `--mesh-tools`, then `$SAGA_STACK_MESH_TOOLS`, then the `<dev>` sibling. */
 export function resolveMeshToolsDir(opts: { flag?: string; env?: string; dev: string }): MeshToolsLocation {
   if (opts.flag) return { dir: opts.flag, source: 'flag' };
   if (opts.env) return { dir: opts.env, source: 'env' };
@@ -140,7 +149,7 @@ export function meshRepoArg(c: Pick<MeshCheckout, 'key' | 'path' | 'sha'>): stri
   return /^[0-9a-f]{40}$/.test(c.sha ?? '') ? `${c.key}=${c.path}@${c.sha}` : `${c.key}=${c.path}`;
 }
 
-/** PURE: the argv after the tool's path for one build. Non-strict unless `strict`. */
+/** PURE: the argv after the tool's path for one build: `--strict`, else `--allow-partial`. */
 export function meshBuildArgs(opts: {
   repos: readonly Pick<MeshCheckout, 'key' | 'path' | 'sha'>[];
   strict: boolean;
@@ -149,7 +158,7 @@ export function meshBuildArgs(opts: {
 }): string[] {
   return [
     'build',
-    ...(opts.strict ? ['--strict'] : []),
+    ...(opts.strict ? ['--strict'] : [MESH_ALLOW_PARTIAL]),
     ...opts.repos.flatMap((r) => ['--repo', meshRepoArg(r)]),
     '--generated-at',
     opts.generatedAt,
@@ -181,14 +190,76 @@ export interface MeshToolProblem {
 
 /** PURE: the "absent" problem for a location (no launcher under it). */
 export function meshToolAbsent(loc: MeshToolsLocation): MeshToolProblem {
-  const where = loc.source === 'flag' ? '--mesh-tools' : loc.source === 'env' ? `$${MESH_TOOLS_ENV}` : 'the sibling checkout';
+  const where = loc.source === 'flag' ? '--mesh-tools' : loc.source === 'env' ? `$${MESH_TOOLS_ENV}` : 'the default sibling checkout';
   return {
     exit: MESH_EXIT.toolAbsent,
-    message:
-      `mesh tool not found: no tools/mesh/bin/mesh under ${loc.dir} (${where}). ` +
-      `Fix: git clone ${cloneUrl(MESH_TOOLS_DIR_NAME)} ${loc.dir}  ` +
-      `(or point --mesh-tools / $${MESH_TOOLS_ENV} at an existing checkout)`,
+    message: `mesh tool not found at ${loc.dir} (${where}): pass --mesh-tools <checkout> or set $${MESH_TOOLS_ENV}`,
   };
+}
+
+/** PURE: the "outdated" problem — the tool answered `--allow-partial` with a usage error. */
+export function meshToolOutdated(): MeshToolProblem {
+  return {
+    exit: MESH_EXIT.toolOutdated,
+    message: `mesh tool is too old for this ss (it does not know ${MESH_ALLOW_PARTIAL}): update the mesh tool checkout, then re-run`,
+  };
+}
+
+/** PURE: did a build fail because the tool does not know `--allow-partial` (usage error, exit 2, naming the flag)? */
+export function isAllowPartialUnknown(code: number, stderr: string): boolean {
+  return code === 2 && stderr.includes(MESH_ALLOW_PARTIAL);
+}
+
+/** What the manifest says about its own coverage (its top-level `coverage`), as ss records it. */
+export interface MeshCoverage {
+  state: 'complete' | 'partial' | 'unknown';
+  /** How many repositories were absent / out of step. */
+  absent: number;
+  outOfStep: number;
+  /** The absent / out-of-step repositories that are keys ss itself knows (others are only counted). */
+  absentKnown: string[];
+  outOfStepKnown: string[];
+}
+
+/** PURE: read `coverage` from a manifest body; `null` when the body is not JSON or has no `coverage.state`. */
+export function meshCoverage(body: string, knownKeys: readonly string[]): MeshCoverage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const cov = (parsed as { coverage?: unknown } | null)?.coverage as Record<string, unknown> | undefined | null;
+  if (cov === undefined || cov === null || typeof cov !== 'object' || typeof cov.state !== 'string') return null;
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const absent = list(cov.repos_absent);
+  const outOfStep = list(cov.repos_out_of_step);
+  const known = (xs: string[]): string[] => xs.filter((x) => knownKeys.includes(x));
+  return {
+    state: cov.state === 'complete' || cov.state === 'partial' ? cov.state : 'unknown',
+    absent: absent.length,
+    outOfStep: outOfStep.length,
+    absentKnown: known(absent),
+    outOfStepKnown: known(outOfStep),
+  };
+}
+
+/** The manifest's coverage in `outDir`; `null` when there is no readable `mesh.json` or it has no coverage. */
+export function readMeshCoverage(outDir: string, knownKeys: readonly string[]): MeshCoverage | null {
+  try {
+    return meshCoverage(readFileSync(join(outDir, 'mesh.json'), 'utf8'), knownKeys);
+  } catch {
+    return null;
+  }
+}
+
+/** PURE: the one line for a partial build. */
+export function meshPartialLine(c: MeshCoverage): string {
+  const names = (label: string, xs: string[]): string => (xs.length > 0 ? `; ${label}: ${xs.join(', ')}` : '');
+  return (
+    `mesh manifest is PARTIAL: ${c.absent} repositor${c.absent === 1 ? 'y' : 'ies'} absent, ${c.outOfStep} out of step` +
+    `${names('absent', c.absentKnown)}${names('out of step', c.outOfStepKnown)} (coverage.state in mesh.json)`
+  );
 }
 
 /**
@@ -304,6 +375,8 @@ export interface MeshProvenance {
   set: string | null;
   repos: { key: string; path: string; sha: string | null; branch: string | null }[];
   skipped: MeshRepoPlan['skipped'];
+  /** The manifest's own coverage (absent in a record from an older ss, or when the tool wrote none). */
+  coverage?: MeshCoverage | null;
 }
 
 export function writeMeshProvenance(outDir: string, p: MeshProvenance): void {
@@ -331,6 +404,8 @@ export interface MeshBuildOutcome {
   lastLine: string | undefined;
   /** True iff the three files are now in `outDir` (not in `rejected/`). */
   written: boolean;
+  /** True when the tool refused `--allow-partial` as an unknown flag (it predates it). */
+  toolOutdated: boolean;
 }
 
 /**
@@ -356,6 +431,7 @@ export async function runMeshBuild(opts: {
     findings: countFindings(r.stderr),
     lastLine: r.stderr.trim().split('\n').pop()?.trim() || undefined,
     written,
+    toolOutdated: !opts.strict && isAllowPartialUnknown(r.code, r.stderr),
   };
 }
 

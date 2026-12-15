@@ -111,7 +111,7 @@ describe('ss mesh build', () => {
     const code = await run(MeshBuild, ['--state-dir', state, '--mesh-tools', tools, ...repoArgv]);
     expect(code).toBe(0);
     const argv = toolArgv();
-    expect(argv[0]).toBe('build');
+    expect(argv.slice(0, 2)).toEqual(['build', '--allow-partial']);
     expect(argv).not.toContain('--strict');
     const repos = argv.flatMap((a, i) => (argv[i - 1] === '--repo' ? [a] : []));
     expect(repos).toEqual([`rostering=${join(work, 'repos', 'rostering')}@${SHA_R}`, `sds=${join(work, 'repos', 'sds')}@${SHA_S}`]);
@@ -126,6 +126,7 @@ describe('ss mesh build', () => {
     const dest = join(work, 'elsewhere');
     expect(await run(MeshBuild, ['--state-dir', state, '--out', dest, '--strict', '--mesh-tools', tools, ...repoArgv])).toBe(0);
     expect(toolArgv().slice(0, 2)).toEqual(['build', '--strict']);
+    expect(toolArgv()).not.toContain('--allow-partial');
     expect(existsSync(join(dest, 'mesh.json'))).toBe(true);
     expect(existsSync(join(state, 'mesh'))).toBe(false);
   });
@@ -148,11 +149,11 @@ describe('ss mesh build', () => {
     expect(existsSync(join(state, 'mesh', 'mesh.json'))).toBe(false);
   });
 
-  it('absent tool: one line with the clone command, exit 10, nothing spawned', async () => {
+  it('absent tool: one line saying how to point at it, exit 10, nothing spawned', async () => {
     const missing = join(work, 'no-tools');
     expect(await run(MeshBuild, ['--state-dir', state, '--mesh-tools', missing, ...repoArgv])).toBe(MESH_EXIT.toolAbsent);
     expect(errs).toHaveLength(1);
-    expect(errs[0]).toMatch(new RegExp(`^mesh tool not found: no tools/mesh/bin/mesh under ${missing} \\(--mesh-tools\\)\\. Fix: git clone \\S+ ${missing}`));
+    expect(errs[0]).toBe(`mesh tool not found at ${missing} (--mesh-tools): pass --mesh-tools <checkout> or set $SAGA_STACK_MESH_TOOLS`);
     expect(existsSync(argvFile)).toBe(false);
     expect(existsSync(join(state, 'mesh'))).toBe(false);
   });
@@ -208,7 +209,49 @@ describe('ss mesh build', () => {
     expect(await run(MeshBuild, ['--dry-run', '--state-dir', state, '--mesh-tools', tools, ...repoArgv])).toBe(0);
     expect(existsSync(argvFile)).toBe(false);
     expect(existsSync(join(state, 'mesh'))).toBe(false);
-    expect(out.at(-1)).toMatch(new RegExp(`^would run: ${tools}/tools/mesh/bin/mesh build --repo rostering=\\S+@${SHA_R} --repo sds=\\S+@${SHA_S} --generated-at \\S+ --out ${state}/mesh$`));
+    expect(out.at(-1)).toMatch(new RegExp(`^would run: ${tools}/tools/mesh/bin/mesh build --allow-partial --repo rostering=\\S+@${SHA_R} --repo sds=\\S+@${SHA_S} --generated-at \\S+ --out ${state}/mesh$`));
+  });
+});
+
+describe('ss mesh build — partial builds (--allow-partial)', () => {
+  const PARTIAL = JSON.stringify({ coverage: { state: 'partial', repos_absent: ['sds', 'invented-other'], repos_out_of_step: ['rostering'], out_of_step_entries: 2 } });
+
+  it('a partial manifest is one line (counts, and names only ss repo keys), recorded in the build record and shown by mesh status', async () => {
+    process.env.STUB_MESH_JSON = PARTIAL;
+    expect(await run(MeshBuild, ['--state-dir', state, '--mesh-tools', tools, ...repoArgv])).toBe(0);
+    const line = 'mesh manifest is PARTIAL: 2 repositories absent, 1 out of step; absent: sds; out of step: rostering (coverage.state in mesh.json)';
+    expect(out).toContain(line);
+    expect(out.join('\n')).not.toContain('invented-other');
+    const p = JSON.parse(readFileSync(join(state, 'mesh', MESH_PROVENANCE_FILE), 'utf8'));
+    expect(p.coverage).toEqual({ state: 'partial', absent: 2, outOfStep: 1, absentKnown: ['sds'], outOfStepKnown: ['rostering'] });
+
+    out = [];
+    expect(await run(MeshStatus, ['--state-dir', state])).toBe(0);
+    expect(out).toContain(`coverage: ${line}`);
+    out = [];
+    expect(await run(MeshStatus, ['--state-dir', state, '--output-json'])).toBe(0);
+    expect(JSON.parse(out.join('\n')).coverage).toMatchObject({ state: 'partial', absent: 2 });
+  });
+
+  it('a complete manifest prints no partial line; status says complete', async () => {
+    process.env.STUB_MESH_JSON = JSON.stringify({ coverage: { state: 'complete', repos_absent: [], repos_out_of_step: [] } });
+    expect(await run(MeshBuild, ['--state-dir', state, '--mesh-tools', tools, ...repoArgv])).toBe(0);
+    expect(out.join('\n')).not.toContain('PARTIAL');
+    out = [];
+    await run(MeshStatus, ['--state-dir', state]);
+    expect(out).toContain('coverage: complete');
+  });
+
+  it('a tool from before --allow-partial: one line telling the person to update it, exit 14, no build record', async () => {
+    process.env.STUB_OLD_TOOL = '1';
+    expect(await run(MeshBuild, ['--state-dir', state, '--mesh-tools', tools, ...repoArgv])).toBe(MESH_EXIT.toolOutdated);
+    expect(errs).toEqual([expect.stringMatching(/^mesh tool is too old for this ss \(it does not know --allow-partial\): update the mesh tool checkout/)]);
+    expect(existsSync(join(state, 'mesh', MESH_PROVENANCE_FILE))).toBe(false);
+  });
+
+  it('the same old tool under --strict is not asked for --allow-partial, and builds', async () => {
+    process.env.STUB_OLD_TOOL = '1';
+    expect(await run(MeshBuild, ['--state-dir', state, '--strict', '--mesh-tools', tools, ...repoArgv])).toBe(0);
   });
 });
 

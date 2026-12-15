@@ -8,18 +8,20 @@
  * `<dev>/<dir>` — passing `--repo <key>=<path>[@<sha>]` per checkout, so the
  * manifest describes the branches under test. Writes the tool's three files plus
  * ss's own `ss-mesh-build.json` into `<stateDir>/mesh/` (or `--out`). Non-strict
- * by default; `--strict` is passed through. Read-only for the slot: no claim, no
+ * by default (the tool's `--allow-partial`: absent or out-of-step repositories are
+ * skipped and the manifest's `coverage.state` says `partial`, reported in one
+ * line); `--strict` is passed through instead. Read-only for the slot: no claim, no
  * stack change, and the input checkouts are only read.
  *
  * Exit status: the tool's own (0 written; 1 build error or a finding under
  * --strict; 2 usage, or a missing repository under --strict), or one of the
  * `MESH_EXIT` codes (10 tool absent, 11 Node missing/too old, 12 libraries not
- * installed, 13 other tool-check failure) — each with ONE line on stderr naming
- * what is missing and the command that fixes it. Nothing is cloned or installed.
+ * installed, 13 other tool-check failure, 14 tool too old for `--allow-partial`)
+ * — each with ONE line on stderr. Nothing is cloned or installed.
  *
  *   ss mesh build --slot 3
- *   ss mesh build --set journey-fix --strict
- *   ss mesh build --out /tmp/my-mesh --mesh-tools ~/src/tools-checkout
+ *   ss mesh build --set my-set --strict
+ *   ss mesh build --out /tmp/my-mesh --mesh-tools <checkout>
  */
 
 import { Flags } from '@oclif/core';
@@ -37,6 +39,7 @@ import {
   meshArtifactDir,
   meshBuildArgs,
   meshGeneratedAt,
+  meshPartialLine,
   meshToolPaths,
   planMeshRepos,
   readToolRepoKeys,
@@ -49,14 +52,14 @@ export default class MeshBuild extends BaseCommand {
 
   static examples = [
     '<%= config.bin %> <%= command.id %> --slot 3',
-    '<%= config.bin %> <%= command.id %> --set journey-fix --strict',
+    '<%= config.bin %> <%= command.id %> --set my-set --strict',
     '<%= config.bin %> <%= command.id %> --out /tmp/my-mesh --dry-run',
   ];
 
   static flags = {
     ...BaseCommand.baseFlags,
     strict: Flags.boolean({
-      description: "pass --strict to the tool: every finding is an error, and a build with findings writes only <out>/rejected/",
+      description: "pass --strict to the tool: every finding is an error, a missing repository fails, and a build with findings writes only <out>/rejected/. Without it ss passes --allow-partial (absent or out-of-step repositories are skipped, listed, and the manifest says coverage partial)",
       default: false,
     }),
     out: Flags.string({
@@ -153,6 +156,7 @@ export default class MeshBuild extends BaseCommand {
         countsLine: outcome.countsLine ?? null,
         findings: outcome.findings,
         strict: flags.strict,
+        coverage: result.coverage,
         tools,
         repos: plan.pass.map((c) => ({ key: c.key, path: c.path, sha: c.sha || null, branch: c.branch || null })),
         skipped: plan.skipped,
@@ -160,6 +164,7 @@ export default class MeshBuild extends BaseCommand {
       },
       [
         meshBuiltLine(result),
+        ...(result.coverage?.state === 'partial' ? [meshPartialLine(result.coverage)] : []),
         `from ${plan.pass.length} checkout(s): ${plan.pass.map((c) => `${c.key}${c.branch ? `@${c.branch}` : ''}`).join(', ') || '(none)'}`,
         ...(plan.skipped.length > 0 ? [`skipped: ${plan.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}`] : []),
       ],

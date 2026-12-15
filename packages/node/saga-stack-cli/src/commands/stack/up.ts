@@ -83,7 +83,7 @@ import {
 import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi, seedNoteLines } from '../../stack-api.js';
 import { buildMeshArtifact, meshBuiltLine, meshToolsFlag, meshToolsFor } from '../../mesh-build.js';
-import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv } from '../../runtime/mesh-artifact.js';
+import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv, meshPartialLine } from '../../runtime/mesh-artifact.js';
 import type { MeshToolProc } from '../../runtime/mesh-artifact.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
@@ -954,8 +954,10 @@ export default class StackUp extends BaseCommand {
         return { built: false, reason: result.problem.message };
       }
       say(`ⓘ mesh manifest: ${meshBuiltLine(result)}`);
+      if (result.coverage?.state === 'partial') say(`ⓘ ${meshPartialLine(result.coverage)}`);
       return {
         built: result.outcome.written,
+        coverage: result.coverage,
         outDir,
         exitCode: result.outcome.code,
         countsLine: result.outcome.countsLine ?? null,

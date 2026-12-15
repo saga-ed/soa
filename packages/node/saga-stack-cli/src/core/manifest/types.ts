@@ -215,7 +215,35 @@ export interface ServiceDef {
    * iam.wootdev.com 401'd every GraphQL call for hours — soa#305).
    */
   adoptEnv?: readonly string[];
+  /**
+   * How this service's LISTEN ADDRESS is chosen (soa#605). Absent ⇒ the service
+   * listens on every interface and has no setting to change that (a bare
+   * `listen(port)`): it cannot be told to bind to loopback without a code change.
+   * See `ServiceBind` and docs/service-identity.md ("Listen address").
+   */
+  bind?: ServiceBind;
+  /**
+   * The env key this service reads as the comma list of CLIENT IDS allowed on its
+   * service-only surface (soa#605). With the mock verifier a caller is identified
+   * by its bare name, but the service's own allow-list still decides who gets in,
+   * and an empty list denies everyone. `ss` sets the key to the callers of the
+   * service-identity links the manifest declares INTO this service
+   * (core/service-identity.ts `allowlistedCallers`); with no such link the key is
+   * left unset. A `launch.env` entry of the same name wins.
+   */
+  callerAllowlistEnv?: string;
 }
+
+/**
+ * How a service's listen address is chosen (soa#605).
+ *  - `env`      — the service reads `key` as its listen host. `ss` sets it to
+ *                 loopback whenever the launch carries the mock service
+ *                 verifier switch (core/service-identity.ts).
+ *  - `loopback` — already loopback on every launch, mock or not; `by` says what
+ *                 pins it (the launch line, the launch env, the repo's own dev
+ *                 script, or the dev server's default).
+ */
+export type ServiceBind = { kind: 'env'; key: string } | { kind: 'loopback'; by: string };
 
 export interface MeshDef {
   id: MeshId;
@@ -237,8 +265,74 @@ export interface MeshDef {
   timeoutSec: number;
 }
 
+/**
+ * An argument a job accepts after `--` on `ss stack run-job`. Anything not
+ * listed is refused before the job starts.
+ */
+export interface JobArgDef {
+  /** The flag as typed, e.g. `--orphan-since`. */
+  flag: string;
+  /** Present ⇒ the flag takes one value matching `pattern` (a whole-string regex source). */
+  value?: { pattern: string; hint: string };
+  description: string;
+}
+
+/**
+ * A JOB: work a service does NOT as its long-running process but as a
+ * short-lived task — deployed, a scheduled task started from the service's image
+ * with a different command. `ss stack run-job` runs one once, in the foreground,
+ * from the service's checkout, in the env the service's own process gets in that
+ * slot (docs/jobs.md). Pure data; the logic lives in `core/jobs.ts`.
+ */
+export interface JobDef {
+  /** Unique within its service, e.g. `attendance-sweep-plan`. */
+  id: string;
+  /** The service whose checkout, launch env and dependencies the job runs with. */
+  service: ServiceId;
+  description: string;
+  /**
+   * argv, run from the service's checkout dir (`<repo root>/<subpath>`) with no
+   * shell. Mirrors the deployed task's command, relative to the service dir.
+   */
+  command: readonly string[];
+  /** Arguments the caller may append after `--`. Absent ⇒ none. */
+  args?: readonly JobArgDef[];
+  /**
+   * Env set ON TOP of the service's resolved launch env (`${TOKEN}` templates are
+   * expanded like `ServiceDef.launch.env`). Keep it to what the job cannot run
+   * without; everything else is the service's own env.
+   */
+  env?: Readonly<Record<string, string>>;
+  /**
+   * Names of optional switches the job reads. `ss` never sets them: a caller
+   * exports one in their shell (the job inherits the shell env, as a service
+   * does). Listed so `jobs` and `--dry-run` can show them.
+   */
+  switches?: readonly string[];
+  /** Files (relative to the service dir) that must exist — typically the built entrypoint. */
+  requires?: readonly string[];
+  /**
+   * Services that must ALSO answer before the job starts, beyond its own service
+   * and what that depends on — e.g. the consumer of what the job emits. Their
+   * dependencies are included.
+   */
+  alsoNeeds?: readonly ServiceId[];
+  /**
+   * `off` ⇒ the job runs WITHOUT the mock service identity: the switch and the
+   * bind key are both set EMPTY in its env, whatever the slot gives the service.
+   * For a job whose own guard needs a variable that a service's mock gate reads
+   * as "deployed" (the gate then refuses to load the process). The only value is
+   * `off`: a job can drop the mock, never ask for it.
+   */
+  serviceIdentity?: 'off';
+  /** How the deployed task is scheduled, in words (shown by `ss stack jobs`). */
+  schedule?: string;
+}
+
 export interface Manifest {
   services: Readonly<Record<ServiceId, ServiceDef>>;
   databases: Readonly<Record<DbId, DatabaseDef>>;
   mesh: Readonly<Record<MeshId, MeshDef>>;
+  /** Jobs (docs/jobs.md). Optional so a hand-built manifest need not carry any. */
+  jobs?: readonly JobDef[];
 }

@@ -270,6 +270,15 @@ export function resolveSet(file: WorktreeSetsFile, name: string): WorktreeSet {
   return set;
 }
 
+/**
+ * The set bound to `slot`, if any. Slots are owned one-per-set (enforced at
+ * parse), so there is at most one. Slot 0 is never a set's slot.
+ */
+export function setForSlot(file: WorktreeSetsFile, slot: number): WorktreeSet | undefined {
+  if (slot < 1) return undefined;
+  return Object.values(file.sets).find((set) => set.slot === slot);
+}
+
 /** The mutable subset of parsed flags `applySetToFlags` rewrites. */
 export type SetInjectableFlags = {
   slot?: number;

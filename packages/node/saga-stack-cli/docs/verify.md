@@ -65,4 +65,11 @@ checkout, but it **cannot** flip verify's verdict (that's guaranteed by construc
 posture result type has no "fail" variant). gh/git/network hiccups during posture degrade to
 a "couldn't check" note, never a crash.
 
+## Service identity
+
+`ss stack verify --service-identity` checks the local mock service verifier per
+service-to-service link (bare caller name accepted, no header refused), and that each service
+binding the mock listens on loopback only. It is a standalone
+check, not part of `--full`. → [service-identity.md](./service-identity.md)
+
 ← [Getting started](./getting-started.md) · [snapshots →](./snapshots.md)

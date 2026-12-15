@@ -33,6 +33,7 @@
 import { launchOrder } from './launch-order.js';
 import { getDb, getMesh, getService, manifest } from './manifest/index.js';
 import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
+import { allowlistedCallers, identityLaunchEnv, manifestLinkSource, mockBindProblem } from './service-identity.js';
 
 // ── token / context contract ────────────────────────────────────────────────
 
@@ -301,6 +302,13 @@ export interface LaunchContext {
   repoRoots: Record<RepoKey, string>;
   /** The up.sh scalar variables, resolved to final strings. */
   tokens: LaunchTokens;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot, so every
+   * process launched from this context is publicly reachable even without
+   * `--tunnel` (no `TUNNEL_DOMAIN`). Forces the mock service verifier switch
+   * empty, exactly as `TUNNEL_DOMAIN` does. Absent ⇒ false.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** One fully-resolved native launch: ready for the runtime to spawn + health-poll. */
@@ -330,7 +338,7 @@ const TOKEN_RE = /\$\{([A-Z0-9_]+)\}/g;
  * /context drift, never a silent passthrough. `where` is folded into the error
  * so the audit pinpoints which launch env var broke.
  */
-function expand(template: string, tokens: Record<string, string | undefined>, where: string): string {
+export function expandLaunchTokens(template: string, tokens: Record<string, string | undefined>, where: string): string {
   return template.replace(TOKEN_RE, (_match, name: string) => {
     const value = tokens[name];
     if (value === undefined) {
@@ -555,13 +563,28 @@ export function resolveLaunchEnv(
   // Laid down FIRST so a per-service launch.env key could override it (none do).
   // SAGA_LOCAL=1 is the soa-env local declaration (packages/node/env DESIGN §4);
   // every lane here is a locally-run process, so it applies to all of them.
+  // SAGA_LOCAL_SERVICE_IDENTITY=mock (soa#605) asks each API to bind its mock
+  // service verifier; forced empty under --tunnel AND whenever the tunnel is
+  // attached to this slot (core/service-identity.ts). With the switch, a service
+  // that binds the mock also gets its loopback bind key (same helper, so the two
+  // are never set apart); a mock binder with no bind setting is refused here.
   const env: Record<string, string> = {
     PINO_LOGGER_LEVEL: ctx.tokens.PINO_LOGGER_LEVEL,
     PINO_LOGGER_ISEXPRESSCONTEXT: ctx.tokens.PINO_LOGGER_ISEXPRESSCONTEXT,
     SAGA_LOCAL: '1',
+    ...identityLaunchEnv(service, def.bind, Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
-    env[key] = expand(template, tokens, `${service}.launch.env.${key}`);
+    env[key] = expandLaunchTokens(template, tokens, `${service}.launch.env.${key}`);
+  }
+
+  // soa#605: a service with its own caller allow-list is told who its declared
+  // callers are — the mock identifies a caller, the allow-list still admits it.
+  // No declared caller ⇒ the key stays unset (the service's own default applies).
+  const allowlistKey = def.callerAllowlistEnv;
+  if (allowlistKey !== undefined && !(allowlistKey in env)) {
+    const callers = allowlistedCallers(service, manifestLinkSource(m));
+    if (callers.length > 0) env[allowlistKey] = callers.join(',');
   }
 
   // M13 LISTEN-PORT FIX: a backend whose listen port is env-driven
@@ -582,7 +605,13 @@ export function resolveLaunchEnv(
   // bind it. See core/inspector.ts and docs/instrumentation.md.
 
   // Lane overrides win (env last-wins, matching up.sh's trailing splat).
-  return { ...env, ...laneOverlay(service, lane, ctx) };
+  const resolved = { ...env, ...laneOverlay(service, lane, ctx) };
+  // soa#605: checked on the FINAL env, so neither a launch.env entry nor a lane
+  // overlay can leave the mock switch on a mock-binding service without its
+  // loopback bind. A violation refuses the launch.
+  const problem = mockBindProblem(service, def.bind, resolved);
+  if (problem !== null) throw new Error(`launch-plan: ${problem}`);
+  return resolved;
 }
 
 /** Join a repo root + repo-relative subpath without depending on node:path (pure). */
@@ -604,7 +633,7 @@ function laneBaseUrl(service: ServiceId, lane: Lane, ctx: LaunchContext, m: Mani
     return `http://localhost:${port}`;
   }
   const tokens = ctx.tokens as unknown as Record<string, string | undefined>;
-  return expand(def.lane[lane], tokens, `${service}.lane.${lane}`);
+  return expandLaunchTokens(def.lane[lane], tokens, `${service}.lane.${lane}`);
 }
 
 /** Concatenate a lane base URL and a health path, collapsing the seam slash. */
@@ -633,7 +662,7 @@ export function launchPlan(
     return {
       id,
       cwd: joinPath(ctx.repoRoots[def.repo], def.subpath),
-      command: expand(def.launch.cmd, ctx.tokens as unknown as Record<string, string>, `${id}.launch.cmd`),
+      command: expandLaunchTokens(def.launch.cmd, ctx.tokens as unknown as Record<string, string>, `${id}.launch.cmd`),
       env: resolveLaunchEnv(id, lane, ctx, m),
       healthUrl: healthUrlFor(base, def.healthPath),
       healthPath: def.healthPath,
@@ -706,6 +735,12 @@ export interface LaunchContextInputs {
    * `resolveOverlays()`. Absent/`''` ⇒ cold start (see `OPENFGA_STORE_ID`).
    */
   openfgaStoreId?: string;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot (the runtime
+   * reads it from runtime/tunnel-state.ts BEFORE calling `defaultLaunchContext`).
+   * Carried to `LaunchContext.tunnelAttached`.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** `postgresql://<owner>:<pw>@localhost:<meshPgPort>/<dbname>` — derived from the manifest DatabaseDef. */
@@ -849,5 +884,5 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
       : {}),
   };
 
-  return { ports, repoRoots: inputs.repoRoots, tokens };
+  return { ports, repoRoots: inputs.repoRoots, tokens, ...(inputs.tunnelAttached ? { tunnelAttached: true } : {}) };
 }

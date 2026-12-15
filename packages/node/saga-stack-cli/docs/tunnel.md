@@ -5,6 +5,12 @@ Tunnel mode exposes the browser-facing services of your **local** stack at
 profile) can reach the stack running on **your** machine — "dev VMs are back." The services keep
 running locally under `pnpm dev` with HMR; the tunnel is a front door, not a deploy.
 
+Because a tunnelled stack is publicly reachable, the local mock service verifier is **off**
+whenever the tunnel is attached: under `--tunnel`, and for anything launched on slot 0 while
+the tunnel is still running (`ss stack down` and `ss stack restart` do not stop it).
+Service-only calls into the services that bind it are refused
+([service-identity.md](./service-identity.md)).
+
 The canonical use case: **run a live Connect session and invite coworkers to join it** over a
 publicly-reachable URL. That whole flow is the concierge below.
 
@@ -136,6 +142,10 @@ ss stack tunnel status     # frpc process + per-URL health probes
 ss stack tunnel up|down    # (re)attach / stop the tunnels
 ss stack tunnel urls       # print the public URL table
 ```
+
+`ss stack tunnel up` re-attaches a stack that was launched with `--tunnel`. It **refuses** to
+attach over a stack launched without it (programs-api or authz-api still running with the mock
+service verifier): run `ss stack down`, then `ss stack up --tunnel`.
 
 ## `ss e2e … --tunnel`
 

@@ -24,6 +24,11 @@
  * vendored copy (`vendor/.vms-moniker`) rather than in the soa checkout. The
  * flag→argv/env mapping (`flagMap.tunnel`) is unchanged; only the path is repointed.
  *
+ * MOCK SERVICE VERIFIER (soa#605): `up` REFUSES while programs-api or authz-api was
+ * launched with `SAGA_LOCAL_SERVICE_IDENTITY=mock` and may still be running — the
+ * stack has to be relaunched with `ss stack up --tunnel` first. See
+ * docs/service-identity.md.
+ *
  *   node bin/dev.js stack tunnel up
  *   node bin/dev.js stack tunnel status
  *   node bin/dev.js stack tunnel moniker
@@ -32,6 +37,7 @@
 import { dirname } from 'node:path';
 import { Args, Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
+import { deriveInstance } from '../../core/derive-instance.js';
 import * as flagMap from '../../core/flag-map.js';
 import type { TunnelVerb } from '../../core/flag-map.js';
 import { resolveVendorScript } from '../../runtime/index.js';
@@ -73,6 +79,11 @@ export default class StackTunnel extends BaseCommand {
     // Reuse the pure flag→argv/env mapping, but RESOLVE + RUN the VENDORED copy
     // (vendor/tunnel.sh) instead of soa's tools/synthetic-dev/tunnel.sh.
     const plan = flagMap.tunnel(args.verb as TunnelVerb, { vmsBase: flags['vms-base'] });
+    // soa#605: `up` on its own is a (re)attach — it must not put a service that was
+    // launched with the mock service verifier behind a public name.
+    if (args.verb === 'up') {
+      await this.refuseTunnelOverMock(flags['state-dir'] ?? deriveInstance({ slot: 0 }).stateDir);
+    }
     const script = resolveVendorScript('tunnel.sh');
     await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
   }

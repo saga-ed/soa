@@ -42,6 +42,11 @@ import type { ForeignProc } from '../../core/foreign-procs.js';
 import { DATA_SQL, assessData } from '../../core/verify-data.js';
 import type { DataAssessment, DataReadings } from '../../core/verify-data.js';
 import { parseOverlayTsv } from '../../core/overlay-tsv.js';
+import { bindsMock, identityLinks, manifestLinkSource, staticBindChecks, unlinkedBinders } from '../../core/service-identity.js';
+import type { BindCheck, BinderCheck, ExposureCheck, LinkCheck } from '../../core/service-identity.js';
+import { checkBinders, checkLinks } from '../../runtime/service-identity.js';
+import { judgeProgramsProjection } from '../../core/authz-projection.js';
+import type { ProjectionCheck } from '../../core/authz-projection.js';
 import type { PostureLine } from '../../core/verify-posture.js';
 import { assessPosture, meshContainer, resolveOverlayRepo, resolveRepoRoot } from '../../runtime/index.js';
 import type { ScriptContext } from '../../runtime/index.js';
@@ -85,6 +90,11 @@ export default class StackVerify extends BaseCommand {
         'run the CANONICAL complete check FULLY NATIVELY: native health gate + native DATA (D1–D5) + native source-posture (P1–P4). --health-only skips the posture/freshness pass.',
       default: false,
     }),
+    'service-identity': Flags.boolean({
+      description:
+        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.',
+      default: false,
+    }),
     'all-slots': Flags.boolean({
       description:
         'report EVERY active slot (0..9) instead of a single --slot. A slot is active when its state dir holds a live service pid or its soa-s<N> compose project has running containers (the `ss set list` ACTIVE probe). Each slot gets its own health section (offset ports); with --full each also gets its own DATA section read against THAT slot’s soa-s<N> mesh, and the shared source-posture runs ONCE. Cannot be combined with --slot N>0 or --set (those target one slot). --only/--with are ignored.',
@@ -126,6 +136,40 @@ export default class StackVerify extends BaseCommand {
         this.warn('--only is ignored with --full (the native DATA + posture checks cover the whole stack).');
       }
       await this.runFull(flags);
+      return;
+    }
+
+    // ── --service-identity: the per-link mock verifier check, at any slot (soa#605). ──
+    if (flags['service-identity']) {
+      const profile = deriveInstance({ slot: flags.slot });
+      const excluded = new Set(profile.slot > 0 ? profile.excludedServices : []);
+      const ids = resolveServiceSet(flags.only, flags.with, (m) => this.error(m)).filter((id) => !excluded.has(id));
+      const baseUrl = (id: ServiceId): string => `http://localhost:${profile.portOverrides[id] ?? manifest.services[id].port}`;
+      const links = await checkLinks(this.getIdentityFetch(), identityLinks(manifestLinkSource(manifest), ids), baseUrl);
+      // A mock binder no stack service calls has no link row: ask it directly, or
+      // nothing shows its mock is bound and gating.
+      const binders = await checkBinders(this.getIdentityFetch(), unlinkedBinders(manifestLinkSource(manifest), ids), baseUrl);
+      // The listen address of every mock binder in the set. STATIC: the launch
+      // plan and the launcher's recorded contract must not carry the mock without
+      // the loopback bind. Then, on THIS machine's own non-loopback addresses only,
+      // the service must not answer a bare service name.
+      const port = (id: ServiceId): number => profile.portOverrides[id] ?? manifest.services[id].port;
+      const stateDir = flags['state-dir'] ?? profile.stateDir;
+      const tunnelState = this.getTunnelState();
+      const bind = staticBindChecks(ids, this.tunnelAttached(profile.slot), (id) => tunnelState.contract(stateDir, id), manifest);
+      const probe = this.getMockExposureProbe();
+      const exposure = await Promise.all(ids.filter(bindsMock).map((id) => probe(id, port(id))));
+      const passed =
+        links.every((l) => l.verdict !== 'fail') &&
+        binders.every((b) => b.verdict !== 'fail') &&
+        bind.every((b) => b.verdict !== 'fail') &&
+        exposure.every((e) => e.verdict !== 'exposed');
+      if (flags['output-json']) {
+        this.log(JSON.stringify({ serviceIdentity: { passed, links, binders, bind, exposure } }, null, 2));
+      } else {
+        for (const line of renderServiceIdentity(links, flags.porcelain, bind, exposure, binders)) this.log(line);
+      }
+      if (!passed) this.exit(1);
       return;
     }
 
@@ -173,6 +217,15 @@ export default class StackVerify extends BaseCommand {
     // it; NEVER let it flip the exit code — `stack cold-start` is what reaps them.
     const foreign = await this.findForeign(probe, profile);
 
+    // authz-api's PROGRAMS projection: warm, or still answering denies? Asked only
+    // when both ends are in the set and authz-api is up. REPORT-ONLY — a cold
+    // projection is a seeding state, not a service that is down.
+    const authzRow = rows.find((r) => r.id === 'authz-api');
+    const projection: ProjectionCheck | undefined =
+      authzRow?.ok && rows.some((r) => r.id === 'programs-api')
+        ? judgeProgramsProjection(await this.getJsonFetch()(`${new URL(authzRow.url).origin}/health/details`), profile.slot)
+        : undefined;
+
     if (flags['output-json']) {
       this.log(
         JSON.stringify(
@@ -186,6 +239,7 @@ export default class StackVerify extends BaseCommand {
             })),
             notCloned: notCloned.map((n) => ({ id: n.id, repo: n.repo, repoDir: n.repoDir })),
             foreign: foreign.map((f) => ({ id: f.id, port: f.port, pid: f.pid, command: f.command })),
+            ...(projection ? { authzProgramsProjection: projection } : {}),
             summary: {
               total: rows.length,
               up,
@@ -205,6 +259,7 @@ export default class StackVerify extends BaseCommand {
       }
       for (const n of notCloned) this.log(`${n.id}=not-cloned`);
       for (const f of foreign) this.log(`${f.id}=foreign`);
+      if (projection) this.log(`authz-programs-projection=${projection.state}`);
       this.log(`passed=${passed}`);
     } else {
       for (const r of rows) this.log(formatRow(r));
@@ -212,6 +267,7 @@ export default class StackVerify extends BaseCommand {
         this.log(`⚠ ${n.id.padEnd(16)} ${n.repoDir}  (not cloned: ${n.repo} repo not present)`);
       }
       for (const f of foreign) this.log(formatForeign(f));
+      if (projection) this.log(formatProjection(projection));
       this.log(
         passed
           ? `verify: PASS — ${up}/${rows.length} required services up` +
@@ -590,6 +646,53 @@ export default class StackVerify extends BaseCommand {
   }
 }
 
+/** Render the service-identity report: one row per link and per listen-address check, then a verdict line (PURE). */
+export function renderServiceIdentity(
+  links: readonly LinkCheck[],
+  porcelain: boolean,
+  bind: readonly BindCheck[] = [],
+  exposure: readonly ExposureCheck[] = [],
+  binders: readonly BinderCheck[] = [],
+): string[] {
+  const exposed = exposure.filter((e) => e.verdict === 'exposed');
+  const failed =
+    links.filter((l) => l.verdict === 'fail').length +
+    binders.filter((b) => b.verdict === 'fail').length +
+    bind.filter((b) => b.verdict === 'fail').length +
+    exposed.length;
+  if (porcelain) {
+    return [
+      ...links.map((l) => `${l.caller}->${l.callee}=${l.verdict}`),
+      ...binders.map((b) => `binder:${b.service}=${b.verdict}`),
+      ...bind.map((b) => `bind:${b.service}=${b.verdict}`),
+      ...exposure.map((e) => `exposure:${e.service}=${e.verdict}`),
+      `passed=${failed === 0}`,
+    ];
+  }
+  const glyph = { pass: green('✓'), fail: red('✗'), skip: dim('·') };
+  const rows = links.map((l) => `${glyph[l.verdict]} ${`${l.caller} → ${l.callee}`.padEnd(30)} ${dim(l.detail)}`);
+  const bindRows = [
+    ...binders.map((b) => `${glyph[b.verdict]} ${`(no stack caller) → ${b.service}`.padEnd(30)} ${dim(b.detail)}`),
+    ...bind.map((b) => `${glyph[b.verdict]} ${`${b.service} listen address`.padEnd(30)} ${dim(b.detail)}`),
+    ...exposure.map(
+      (e) =>
+        `${e.verdict === 'exposed' ? glyph.fail : e.verdict === 'unchecked' || e.verdict === 'pre-mock' ? glyph.skip : glyph.pass} ` +
+        `${`${e.service} beyond loopback`.padEnd(30)} ${dim(e.detail)}`,
+    ),
+  ];
+  if (links.length === 0 && bindRows.length === 0) return [dim('· no service-to-service link in this service set')];
+  const probed = links.filter((l) => l.verdict !== 'skip').length;
+  const direct = binders.filter((b) => b.verdict !== 'skip').length;
+  const directNote = binders.length === 0 ? '' : `; ${direct} of ${binders.length} uncalled binder(s) probed directly`;
+  return [
+    ...rows,
+    ...bindRows,
+    failed === 0
+      ? `verify --service-identity: PASS — ${probed} link(s) probed, ${links.length - probed} skipped${directNote}`
+      : `verify --service-identity: FAIL — ${failed} failed check(s) (${probed} link(s) probed). See docs/service-identity.md.`,
+  ];
+}
+
 /** Render one posture line with verify.sh's ✓/⚠/· glyphs. */
 function renderPostureLine(l: PostureLine): string {
   if (l.level === 'ok') return `${green('✓')} ${dim(l.message)}`;
@@ -669,4 +772,10 @@ export function isTolerated(id: ServiceId, tolerate: Set<string>): boolean {
   if (tolerate.has(id)) return true;
   const repo = manifest.services[id].repo; // e.g. 'SAGA_DASH'
   return tolerate.has(repo) || tolerate.has(repo.toLowerCase().replace(/_/g, '-'));
+}
+
+/** The human line for authz-api's programs projection (report-only). */
+export function formatProjection(check: ProjectionCheck): string {
+  const glyph = check.state === 'warm' ? green('✓') : check.state === 'cold' ? yellow('⚠') : dim('·');
+  return `${glyph} authz programs projection: ${check.detail}`;
 }

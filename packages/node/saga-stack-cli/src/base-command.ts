@@ -39,7 +39,7 @@ import { Command } from '@oclif/core';
 import type { Interfaces } from '@oclif/core';
 import { dirname, join } from 'node:path';
 import { SET_UNSUPPORTED_COMMAND_MESSAGE, SLOT_UNSUPPORTED_COMMAND_MESSAGE, baseFlags } from './shared-flags.js';
-import { SET_REPO_KEYS, applySetToFlags, resolveSet } from './core/set/index.js';
+import { SET_REPO_KEYS, applySetToFlags, resolveSet, setForSlot } from './core/set/index.js';
 import type { SetInjectableFlags, SetRepoKey, WorktreeSet } from './core/set/index.js';
 import { checkWorktreeSet, makeCheckpointStore, makeSlotActiveProbe } from './runtime/index.js';
 import { stampMatches, writeStamp } from './runtime/prep-stamp.js';
@@ -50,6 +50,17 @@ import { deriveInstance } from './core/derive-instance.js';
 import type { InstanceProfile } from './core/derive-instance.js';
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
+import { makeSlotSecretStore } from './runtime/slot-secret.js';
+import type { SlotSecretStore } from './runtime/slot-secret.js';
+import { makeMockExposureProbe, makeRealIdentityFetch, makeRealJsonFetch } from './runtime/service-identity.js';
+import type { IdentityFetch, JsonFetch, MockExposureProbe } from './runtime/service-identity.js';
+import { makeTunnelState } from './runtime/tunnel-state.js';
+import type { TunnelState } from './runtime/tunnel-state.js';
+import { makeProcessInterrupt, makeRealJobRunner } from './runtime/job-runner.js';
+import type { Interrupt, JobRunner } from './runtime/job-runner.js';
+import type { LaunchContext } from './core/launch-plan.js';
+import { tunnelRefusal } from './core/service-identity.js';
+import { getService } from './core/manifest/index.js';
 import { resolveIamUrl } from './core/login.js';
 import type { RepoKey as ManifestRepoKey } from './core/manifest/index.js';
 import type { RecordUp, Runtime } from './stack-api.js';
@@ -234,6 +245,21 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * Opt-in: does a typed `--slot N` WITHOUT `--set` resolve the set bound to
+   * slot N, exactly as if `--set <that set>` had been typed? Default `false`.
+   * For commands that act on ONE running service of a slot that is already up
+   * (`run-job`, `restart --only`): the code to act from is the slot's, so the
+   * slot alone identifies it. A typed repo flag still beats the set, and a slot
+   * with no set bound is left as typed.
+   */
+  protected resolvesSetFromSlot(): boolean {
+    return false;
+  }
+
+  /** The set `parse` resolved from a bare `--slot N` (see `resolvesSetFromSlot`), for the command to report. */
+  protected slotResolvedSet: string | undefined;
+
+  /**
    * Opt-in: does this command DRIVE a slot's stack (⇒ write an advisory claim
    * on entry)? Default `false` — read-only commands never touch `claim.json`.
    * The mutating lifecycle set overrides this to `true`; the claim hook in
@@ -400,6 +426,29 @@ export abstract class BaseCommand extends Command {
 
       applySetToFlags(result.flags as SetInjectableFlags, typed, set);
       injectedSet = set.name;
+    } else if (this.resolvesSetFromSlot() && this.setAware()) {
+      // A bare `--slot N`: the slot's own set supplies the checkouts. An
+      // unreadable sets file is not this command's error to raise — it was not
+      // asked for a set — so it falls back to the flags as typed.
+      const typedSlot = (result.flags as { slot?: unknown }).slot;
+      if (typeof typedSlot === 'number' && typedSlot > 0) {
+        let set: WorktreeSet | undefined;
+        try {
+          set = setForSlot(this.getSetStore().load(), typedSlot);
+        } catch {
+          set = undefined;
+        }
+        if (set !== undefined) {
+          const typed = new Set(
+            result.raw
+              .filter((t): t is { type: 'flag'; flag: string; input: string } => t.type === 'flag')
+              .map((t) => t.flag),
+          );
+          applySetToFlags(result.flags as SetInjectableFlags, typed, set);
+          injectedSet = set.name;
+          this.slotResolvedSet = set.name;
+        }
+      }
     }
 
     const slot = (result.flags as { slot?: unknown }).slot;
@@ -503,7 +552,7 @@ export abstract class BaseCommand extends Command {
    * host-global `pkill`), so `down --slot N` can't touch a peer slot's processes.
    */
   protected getServiceStopper(): ServiceStopper {
-    return (stateDir: string) => stopServices(stateDir);
+    return (stateDir: string, only?: readonly string[]) => stopServices(stateDir, only === undefined ? {} : { only });
   }
 
   /**
@@ -902,6 +951,68 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * The per-slot secret store seam (qboard#967) — production is the only place
+   * the slot's sessions read secret is generated and its 0600 file written.
+   */
+  protected getSlotSecretStore(): SlotSecretStore {
+    return makeSlotSecretStore();
+  }
+
+  /**
+   * The tunnel-state seam (soa#605) — production reads tunnel.sh's `frpc.pid` and
+   * the launcher's recorded adopt contracts (runtime/tunnel-state.ts).
+   */
+  protected getTunnelState(): TunnelState {
+    return makeTunnelState();
+  }
+
+  /**
+   * Is the tunnel attached to THIS slot's processes right now (soa#605)? The
+   * tunnel fronts the fixed slot-0 ports, so a peer slot is never behind it.
+   * Every launch path asks this, so a launch made while frpc is running gets the
+   * mock service verifier switch forced empty whether or not it passed `--tunnel`.
+   */
+  protected tunnelAttached(slot: number): boolean {
+    return slot === 0 && this.getTunnelState().live();
+  }
+
+  /**
+   * Refuse to attach the tunnel while a mock-capable service that was launched
+   * WITH the switch may still be running (soa#605) — called before every
+   * `tunnel.sh up`. "May still be running" = its recorded pid is alive, or its
+   * slot-0 health endpoint answers (a watch child can outlive its recorded pid).
+   */
+  protected async refuseTunnelOverMock(stateDir: string): Promise<void> {
+    const prober = this.getProber();
+    const running: string[] = [];
+    for (const { id, pidAlive } of this.getTunnelState().mockLaunched(stateDir)) {
+      const def = getService(id);
+      const healthUrl = `http://localhost:${def.port}/${def.healthPath.replace(/^\/+/, '')}`;
+      if (pidAlive || (await prober.probe(healthUrl)).ok) running.push(id);
+    }
+    if (running.length > 0) this.error(tunnelRefusal(running));
+  }
+
+  /** The HTTP seam for `stack verify --service-identity` (soa#605). */
+  protected getIdentityFetch(): IdentityFetch {
+    return makeRealIdentityFetch();
+  }
+
+  /** The JSON-read seam for `stack verify`'s authz projection check (authz-api `/health/details`). */
+  protected getJsonFetch(): JsonFetch {
+    return makeRealJsonFetch();
+  }
+
+  /**
+   * The post-launch exposure check for services that bind the mock verifier
+   * (soa#605): does one answer a bare service name on this machine's own
+   * non-loopback addresses? Every launch path wires it into its runtime.
+   */
+  protected getMockExposureProbe(): MockExposureProbe {
+    return makeMockExposureProbe();
+  }
+
+  /**
    * Resolve the M9 auto-pull mode from the native flags + env: `--pull` ⇒ `'all'`;
    * `--no-auto-pull` OR `NO_AUTO_PULL=1` ⇒ `false` (opt out); otherwise `'auto'` (the
    * default pre-build sync). Mirrors up.sh's precedence (`DO_PULL` wins; `NO_AUTO_PULL`
@@ -932,6 +1043,73 @@ export abstract class BaseCommand extends Command {
    */
   protected scriptContextFromFlags(flags: WorkspaceFlags): ScriptContext {
     return repoContextFromFlags(flags as Record<string, unknown>);
+  }
+
+  /**
+   * The ONE place a slot's `LaunchContext` is assembled from resolved inputs —
+   * shared by `buildNativeRuntime` (every launch path) and `jobLaunchContext`
+   * (`stack run-job`), so a job resolves its env against exactly what a launch
+   * of its service does.
+   */
+  private slotLaunchContext(a: {
+    profile: InstanceProfile;
+    stateDir: string;
+    repoRoots: Record<ManifestRepoKey, string>;
+    vendorDir: string;
+    overlays: NativeOverlays;
+    authzOverlay?: { withAuthz: boolean; storeId?: string };
+    rtsmFleetPath?: string;
+  }): LaunchContext {
+    const { profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath } = a;
+    return defaultLaunchContext({
+      stateDir,
+      repoRoots,
+      vendorDir,
+      portOverrides: profile.portOverrides,
+      meshOffset: profile.meshOffset,
+      pinoLevel: process.env.PINO_LOGGER_LEVEL,
+      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
+      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
+      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
+      sandbox: overlays.sandbox,
+      tunnel: overlays.tunnel,
+      rtsmFleetPath,
+      withAuthz: authzOverlay?.withAuthz,
+      openfgaStoreId: authzOverlay?.storeId,
+      withJanusMock: overlays.janusMock?.withJanusMock,
+      // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
+      tunnelAttached: this.tunnelAttached(profile.slot),
+    });
+  }
+
+  /**
+   * The launch context a JOB of this slot resolves against (soa#605) — the plain
+   * stack-lane context of `buildNativeRuntime`, built WITHOUT its side effects: a
+   * job joins a running slot, so nothing is generated, written or claimed here.
+   * The slot's generated rtsm fleet file is referenced only when `up` already
+   * wrote it. The tunnel is read live, as for every launch.
+   */
+  protected jobLaunchContext(flags: NativeRuntimeFlags, profile: InstanceProfile): { ctx: LaunchContext; stateDir: string } {
+    const sctx: ScriptContext = this.scriptContextFromFlags(flags);
+    const repoRoots = {} as Record<ManifestRepoKey, string>;
+    for (const repo of Object.keys(REPO_DEFAULT_DIR) as ManifestRepoKey[]) {
+      repoRoots[repo] = resolveRepoRoot(repo, sctx);
+    }
+    const vendorDir = dirname(resolveVendorScript('rtsm-fleet-local.json'));
+    const stateDir = flags['state-dir'] ?? profile.stateDir;
+    const slotFleet = `${stateDir}/rtsm-fleet-s${profile.slot}.json`;
+    const rtsmFleetPath = profile.slot > 0 && this.getRepoDirCheck()(slotFleet) ? slotFleet : undefined;
+    return { ctx: this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays: {}, rtsmFleetPath }), stateDir };
+  }
+
+  /** The job process seam (soa#605) — production is the only place a job is spawned. */
+  protected getJobRunner(): JobRunner {
+    return makeRealJobRunner();
+  }
+
+  /** The interruption seam for `stack run-job` (soa#605) — production listens for SIGINT / SIGTERM. */
+  protected getInterrupt(): Interrupt {
+    return makeProcessInterrupt();
   }
 
   protected buildNativeRuntime(
@@ -991,27 +1169,17 @@ export abstract class BaseCommand extends Command {
       }
     }
 
-    const launchContext = defaultLaunchContext({
-      stateDir,
-      repoRoots,
-      vendorDir,
-      portOverrides: profile.portOverrides,
-      meshOffset: profile.meshOffset,
-      pinoLevel: process.env.PINO_LOGGER_LEVEL,
-      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
-      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
-      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
-      sandbox: overlays.sandbox,
-      tunnel: overlays.tunnel,
-      rtsmFleetPath,
-      withAuthz: authzOverlay?.withAuthz,
-      openfgaStoreId: authzOverlay?.storeId,
-      withJanusMock: overlays.janusMock?.withJanusMock,
-    });
+    const launchContext = this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath });
 
     return {
       lane: 'stack',
       launchContext,
+      // qboard#967: lazy — only an `up` that launches sessions-api resolves it.
+      sessionsReadSecret: () => this.getSlotSecretStore()(stateDir),
+      // A per-service restart JOINS a running slot: the slot's existing value, never a new one.
+      sessionsReadSecretExisting: () => this.getSlotSecretStore()(stateDir, { create: false }),
+      // soa#605: a mock binder that answers beyond loopback is stopped, launch failed.
+      mockExposure: this.getMockExposureProbe(),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

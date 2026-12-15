@@ -54,7 +54,7 @@ function stampDataset(step: SeedStep, datasetsBySystem: Map<ServiceId, string>):
   }
   return {
     ...step,
-    env: { kind: step.env.kind, vars: { ...step.env.vars, [SEED_DATASET_VAR]: dataset } },
+    env: { ...step.env, vars: { ...step.env.vars, [SEED_DATASET_VAR]: dataset } },
     ...(optionalSteps === undefined ? {} : { optionalSteps }),
   };
 }
@@ -139,6 +139,20 @@ export function composeSeedPlan(
     // #221 multi-seed: stamp the dataset onto a CLONE of the surviving step.
     // Record every mapped system the emitted step reaches (incl. nested
     // optionalSteps) so coherence sees a system stamped only via a sub-step.
+    // An online step waits on services being up; one that is not in the stack
+    // never will be. (The owner is active — checked above — so this is a step
+    // that also needs a service the owner does not depend on.)
+    const absent = step.requiresServiceUp.filter((id) => !active.has(id));
+    if (absent.length > 0) {
+      skipped.push({
+        id,
+        service: step.service,
+        reason: 'service-inactive',
+        detail: `${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not in the active stack`,
+      });
+      continue;
+    }
+
     const emitted = stampDataset(step, datasetsBySystem);
     recordStamped(emitted, datasetsBySystem, stampedSystems);
 

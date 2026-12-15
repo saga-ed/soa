@@ -189,6 +189,16 @@ export function logFilePath(stateDir: string, id: string): string {
   return join(stateDir, `${id}.log`);
 }
 
+/**
+ * The exact command that stops the stack recorded under `stateDir`: the slot's
+ * own `--slot N` for a default slot dir, else `--state-dir <dir>`.
+ */
+export function downCommand(stateDir: string): string {
+  if (/^\/tmp\/sds-synthetic\/?$/.test(stateDir)) return 'ss stack down';
+  const slot = /^\/tmp\/sds-synthetic-s(\d+)\/?$/.exec(stateDir)?.[1];
+  return slot !== undefined ? `ss stack down --slot ${slot}` : `ss stack down --state-dir ${stateDir}`;
+}
+
 /** Path to a service's adopt-contract fingerprint under the state dir (soa#305). */
 export function contractFilePath(stateDir: string, id: string): string {
   return join(stateDir, `${id}.env-contract`);
@@ -292,7 +302,10 @@ export function makeRealLauncher(deps: RealLauncherDeps = {}): ServiceLauncher {
             return {
               id: spec.id,
               ok: false,
-              reason: `already up but its launch-env contract can't be verified — refusing to adopt a possibly-drifted process. Expected ${expected}, recorded ${recorded ?? '(none)'}. Stop the foreign process and re-run so this CLI relaunches it with the stamp.`,
+              reason:
+                `already up but its launch-env contract can't be verified — refusing to adopt a possibly-drifted process. Expected ${expected}, recorded ${recorded ?? '(none)'}. ` +
+                `Run \`${downCommand(stateDir)}\`, then re-run this command so it relaunches the stack with the stamp. ` +
+                '(Right after upgrading ss this happens once per running stack: a newer ss stamps more keys than the one that launched it.)',
             };
           }
         }

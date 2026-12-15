@@ -20,10 +20,20 @@
  *    The default writer is replaced by a no-op. The suites that exercise it spy
  *    `BaseCommand.prototype.getClaimWriter`, or build the real one with their own
  *    injected deps (any deps ⇒ the real writer).
+ *  - The mesh manifest settings (soa#605): with `$SAGA_STACK_MESH_ON_UP` set in a
+ *    developer's shell, every in-process `stack up` would run the REAL mesh tool
+ *    into the real state dir; with `$SAGA_STACK_MESH_TOOLS` set, a suite would find
+ *    the real tool. Both are cleared; the suites that exercise them set them
+ *    explicitly against a stub tool in a temp dir.
+ *
+ * `real-state-guard.ts` (globalSetup) FAILS the run if anything under the real
+ * state root is created, modified or removed anyway.
  */
 import { vi } from 'vitest';
 
 process.env.SAGA_STACK_SESSIONS_READ_SECRET = 'off';
+delete process.env.SAGA_STACK_MESH_ON_UP;
+delete process.env.SAGA_STACK_MESH_TOOLS;
 
 vi.mock('../../runtime/tunnel-state.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../runtime/tunnel-state.js')>()),

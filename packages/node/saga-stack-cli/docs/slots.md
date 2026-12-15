@@ -42,6 +42,7 @@ data. Validated: two concurrent stacks show **zero DB/redis cross-talk**.
 | volumes | `soa_*` | `soa-s1_*` |
 | state / pids | `/tmp/sds-synthetic` | `/tmp/sds-synthetic-s1` |
 | snapshots | base dir | per-slot dir |
+| mesh manifest ([`ss mesh build`](./mesh-manifest.md)) | `/tmp/sds-synthetic/mesh` | `/tmp/sds-synthetic-s1/mesh` |
 
 ## Tear down just one slot
 

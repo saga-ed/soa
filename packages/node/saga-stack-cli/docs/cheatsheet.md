@@ -155,6 +155,18 @@ ss set rm feat-sched --and-worktrees --yes         # also remove ss-created work
 A set owns its slot (1–9) — `--set` + a conflicting `--slot` is a hard error. `--set` supplies the
 slot and pins its repo to your worktree; the rest of the closure comes from your default checkouts.
 
+## Service-mesh manifest (local artifact)
+
+```bash
+ss mesh build --slot 3        # tool run against slot 3's checkouts → /tmp/sds-synthetic-s3/mesh/
+ss mesh build --dry-run       # the exact tool command, nothing run
+ss mesh status --slot 3       # built when, from which checkouts, stale?
+ss stack up --set feat-sched --mesh-manifest   # opt-in build after a healthy up (fail-soft)
+```
+
+Needs a checkout of the tools repository (`--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, or
+`<dev>/town-square-tools`); ss never clones or installs it. → [mesh-manifest](./mesh-manifest.md)
+
 ## Integration workflows (slot-0)
 
 ```bash
@@ -228,6 +240,6 @@ defined set; `ss stack status --slot N` probes one slot.
 [sub-stacks](./sub-stacks-and-bundles.md) · [slots](./slots.md) · [worktree-sets](./worktree-sets.md) ·
 [verify](./verify.md) · [snapshots](./snapshots.md) · [e2e](./e2e.md) · [e2e-flows](./e2e-flows.md) ·
 [integration](./integration.md) · [cold-start](./cold-start.md) ·
-[instrumentation](./instrumentation.md) · [jobs](./jobs.md) · [faq](./faq.md)
+[instrumentation](./instrumentation.md) · [jobs](./jobs.md) · [mesh-manifest](./mesh-manifest.md) · [faq](./faq.md)
 </content>
 </invoke>

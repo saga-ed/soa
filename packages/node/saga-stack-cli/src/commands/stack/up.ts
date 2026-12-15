@@ -82,6 +82,9 @@ import {
 } from '../../core/service-identity.js';
 import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi, seedNoteLines } from '../../stack-api.js';
+import { buildMeshArtifact, meshBuiltLine, meshToolsFlag, meshToolsFor } from '../../mesh-build.js';
+import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv } from '../../runtime/mesh-artifact.js';
+import type { MeshToolProc } from '../../runtime/mesh-artifact.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
 /** `--sandbox <name>` shape gate (up.sh ~2154; the composition API's IDENTIFIER shape). */
@@ -190,6 +193,11 @@ export default class StackUp extends BaseCommand {
       description:
         'NATIVE (Phase 2): a switchboard workspace.json selecting per-service run mode (local-source/sandbox) — the general case of --only/--sandbox.',
     }),
+    'mesh-manifest': Flags.boolean({
+      allowNo: true,
+      description: `after a healthy bring-up, build the service-mesh manifest artifact into <state-dir>/mesh (as \`ss mesh build\`). OFF by default; on with this flag or ${MESH_ON_UP_ENV}=1, and --no-mesh-manifest wins over the env. Fail-soft: a missing tool or failed build is one line and never changes up's exit status.`,
+    }),
+    'mesh-tools': meshToolsFlag,
   };
 
   /** M7 Phase 2: `stack up` brings up an isolated `soa-s<N>` stack at slot > 0. */
@@ -205,6 +213,11 @@ export default class StackUp extends BaseCommand {
   /** Slot claims: `up` DRIVES the slot's stack — record the advisory claim on entry. */
   protected claimsSlot(): boolean {
     return true;
+  }
+
+  /** The mesh tool process seam (`--mesh-manifest`) — production spawns the real tool. */
+  protected getMeshToolProc(): MeshToolProc {
+    return makeRealMeshToolProc();
   }
 
   async run(): Promise<void> {
@@ -814,6 +827,10 @@ export default class StackUp extends BaseCommand {
       this.log(`⚠ prep: ${w.repo} ${w.kind} failed (non-fatal, continued)`);
     }
 
+    // soa#605 (opt-in): the service-mesh manifest as a local build artifact. FAIL-SOFT —
+    // one line either way, and nothing it does reaches up's exit status.
+    const meshManifest = await this.maybeBuildMeshManifest(flags, profile.stateDir);
+
     // Report.
     const launchedIds = up.launched.map(
       (r) => `${r.id}${r.adoptedForeign ? ' (already up, FOREIGN)' : r.alreadyUp ? ' (already up)' : ''}`,
@@ -840,6 +857,7 @@ export default class StackUp extends BaseCommand {
             }
           : {}),
         ...(up.av ? { av: { attempted: up.av.attempted, ok: up.av.ok } } : {}),
+        ...(meshManifest ? { meshManifest } : {}),
         launched: up.launched.map((r) => ({ id: r.id, ok: r.ok, alreadyUp: r.alreadyUp ?? false, pid: r.pid ?? null })),
         skipped: up.skipped.map((s) => ({ id: s.id, repo: s.repo, repoDir: s.repoDir })),
         mesh: { ok: up.mesh.ok, units: up.mesh.units.map((u) => ({ id: u.id, ok: u.ok })) },
@@ -886,6 +904,55 @@ export default class StackUp extends BaseCommand {
     );
 
     if (!seeded.ok) this.exit(1);
+  }
+
+  /**
+   * soa#605: build the service-mesh manifest artifact after a healthy bring-up, when
+   * opted in (`--mesh-manifest`, or `$SAGA_STACK_MESH_ON_UP`; `--no-mesh-manifest`
+   * wins). Uses the SAME checkouts this up resolved (its flags, set-injected). Never
+   * throws and never exits: one informational line, and a JSON summary for
+   * `--output-json`. Off ⇒ `undefined`, so a default `up` is byte-identical.
+   */
+  private async maybeBuildMeshManifest(
+    flags: NativeFlags & { 'mesh-manifest'?: boolean; 'mesh-tools'?: string; set?: string; 'state-dir'?: string },
+    slotStateDir: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const on = flags['mesh-manifest'] ?? meshOnUpFromEnv(process.env[MESH_ON_UP_ENV]);
+    if (!on) return undefined;
+    const outDir = meshArtifactDir(flags['state-dir'] ?? slotStateDir);
+    try {
+      const result = await buildMeshArtifact({
+        flags: flags as Record<string, unknown>,
+        tools: meshToolsFor(flags),
+        outDir,
+        strict: false,
+        slot: flags.slot,
+        set: flags.set ?? null,
+        git: this.getGitRunner(),
+        proc: this.getMeshToolProc(),
+        now: () => new Date(),
+      });
+      // --output-json carries it as `meshManifest` instead of a line.
+      const say = (line: string): void => {
+        if (!flags['output-json']) this.log(line);
+      };
+      if (result.kind === 'unready') {
+        say(`ⓘ mesh manifest skipped: ${result.problem.message}`);
+        return { built: false, reason: result.problem.message };
+      }
+      say(`ⓘ mesh manifest: ${meshBuiltLine(result)}`);
+      return {
+        built: result.outcome.written,
+        outDir,
+        exitCode: result.outcome.code,
+        countsLine: result.outcome.countsLine ?? null,
+        elapsedMs: result.elapsedMs,
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!flags['output-json']) this.log(`ⓘ mesh manifest skipped: ${reason}`);
+      return { built: false, reason };
+    }
   }
 
   /**

@@ -2375,7 +2375,7 @@
       "enableJsonFlag": false,
       "examples": [
         "<%= config.bin %> <%= command.id %> --slot 3",
-        "<%= config.bin %> <%= command.id %> --set journey-fix --strict",
+        "<%= config.bin %> <%= command.id %> --set my-set --strict",
         "<%= config.bin %> <%= command.id %> --out /tmp/my-mesh --dry-run"
       ],
       "flags": {
@@ -2415,7 +2415,7 @@
           "type": "option"
         },
         "mesh-tools": {
-          "description": "path to a checkout of the tools repository that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else <dev>/town-square-tools)",
+          "description": "path to the checkout that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else the conventional sibling checkout under <dev>)",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "mesh-tools",
@@ -2513,7 +2513,7 @@
         },
         "strict": {
           "allowNo": false,
-          "description": "pass --strict to the tool: every finding is an error, and a build with findings writes only <out>/rejected/",
+          "description": "pass --strict to the tool: every finding is an error, a missing repository fails, and a build with findings writes only <out>/rejected/. Without it ss passes --allow-partial (absent or out-of-step repositories are skipped, listed, and the manifest says coverage partial)",
           "name": "strict",
           "type": "boolean"
         },
@@ -5588,14 +5588,14 @@
     "stack:run-job": {
       "aliases": [],
       "args": {
-        "job": {
-          "description": "the job id (see `stack jobs`)",
-          "name": "job",
-          "required": true
-        },
         "service": {
           "description": "the service the job belongs to (see `stack jobs`)",
           "name": "service",
+          "required": true
+        },
+        "job": {
+          "description": "the job id (see `stack jobs`)",
+          "name": "job",
           "required": true
         }
       },
@@ -7434,7 +7434,7 @@
           "type": "boolean"
         },
         "mesh-tools": {
-          "description": "path to a checkout of the tools repository that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else <dev>/town-square-tools)",
+          "description": "path to the checkout that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else the conventional sibling checkout under <dev>)",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "mesh-tools",
@@ -7785,7 +7785,7 @@
         },
         "service-identity": {
           "allowNo": false,
-          "description": "mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.",
+          "description": "mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee carrying the caller’s bare name (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.",
           "name": "service-identity",
           "type": "boolean"
         },

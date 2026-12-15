@@ -1,8 +1,7 @@
 /**
  * The per-link service-identity check (soa#605) — the HTTP half of
  * `ss stack verify --service-identity`. Two GETs per link against the callee's
- * service-only probe: one carrying the caller's bare name as `x-service-token`,
- * one with no header. No token is minted and nothing is read from anywhere but
+ * service-only probe: one carrying the caller's bare name, one with no header. No token is minted and nothing is read from anywhere but
  * the slot's own processes.
  */
 
@@ -10,15 +9,17 @@ import { networkInterfaces } from 'node:os';
 import {
   IDENTITY_TARGETS,
   MALFORMED_CLIENT_ID,
+  SERVICE_TOKEN_HEADER,
   VERIFY_CLIENT_ID,
   bareClientId,
   identityLinks,
   judgeBinder,
   judgeExposure,
   judgeLink,
+  judgeTunnelBinder,
   manifestLinkSource,
 } from '../core/service-identity.js';
-import type { BinderCheck, ExposureCheck, IdentityLink, LinkCheck } from '../core/service-identity.js';
+import type { BinderCheck, ExposureCheck, HttpOutcome, IdentityLink, LinkCheck, TunnelBinderCheck } from '../core/service-identity.js';
 import type { ServiceId } from '../core/manifest/index.js';
 
 /** The HTTP seam: resolve to the response status (tests inject a fake). */
@@ -67,9 +68,9 @@ export async function checkLinks(
       if ('unprobed' in target) return { ...link, verdict: 'skip', detail: `not probed: ${target.unprobed}` };
       const url = `${baseUrl(link.callee)}${target.probe.path}`;
       const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
-        status(url, { 'x-service-token': bareClientId(link.caller) }),
+        status(url, { [SERVICE_TOKEN_HEADER]: bareClientId(link.caller) }),
         status(url, {}),
-        target.probe.premock === undefined ? undefined : status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
+        target.probe.premock === undefined ? undefined : status(url, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }),
       ]);
       return judgeLink(link, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
@@ -93,9 +94,9 @@ export async function checkBinders(
       if (target === undefined || !('probe' in target)) return null;
       const url = `${baseUrl(id)}${target.probe.path}`;
       const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
-        status(url, { 'x-service-token': VERIFY_CLIENT_ID }),
+        status(url, { [SERVICE_TOKEN_HEADER]: VERIFY_CLIENT_ID }),
         status(url, {}),
-        status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
+        status(url, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }),
       ]);
       return judgeBinder(id, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
@@ -153,7 +154,7 @@ export function makeMockExposureProbe(
     const probe = target.probe;
     const caller = identityLinks(manifestLinkSource()).find((l) => l.callee === service)?.caller ?? service;
     const ask = (address: string, token: string): Promise<number> =>
-      fetchFn(`http://${address}:${port}${probe.path}`, { 'x-service-token': token }).catch(() => 0);
+      fetchFn(`http://${address}:${port}${probe.path}`, { [SERVICE_TOKEN_HEADER]: token }).catch(() => 0);
     const observations = await Promise.all(
       hosts().map(async (address) => {
         const status = await ask(address, bareClientId(caller));
@@ -164,5 +165,69 @@ export function makeMockExposureProbe(
       }),
     );
     return judgeExposure(service, observations, probe);
+  };
+}
+
+// ── attaching the tunnel: ask every mock binder on its slot-0 port ───────────
+
+/** The HTTP seam for the tunnel check: never throws; classifies a failure (tests inject a fake). */
+export type OutcomeFetch = (url: string, headers: Record<string, string>) => Promise<HttpOutcome>;
+
+const TUNNEL_PROBE_TIMEOUT_MS = 2000;
+
+/** Error codes that mean "nothing can be listening there", not "no answer". */
+const NOTHING_THERE = new Set(['ECONNREFUSED', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EAFNOSUPPORT', 'EHOSTUNREACH']);
+
+export function makeRealOutcomeFetch(timeoutMs = TUNNEL_PROBE_TIMEOUT_MS): OutcomeFetch {
+  return async (url, headers) => {
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      await res.body?.cancel().catch(() => undefined);
+      return { status: res.status };
+    } catch (err) {
+      const e = err as { name?: string; message?: string; cause?: { code?: string } };
+      const code = e.cause?.code;
+      if (code !== undefined && NOTHING_THERE.has(code)) return { absent: true };
+      return { error: e.name === 'TimeoutError' ? `no answer within ${timeoutMs} ms` : (code ?? e.message ?? 'request failed') };
+    }
+  };
+}
+
+/** The loopback addresses a slot-0 port is asked on (a process may listen on either). */
+export const LOOPBACK_ADDRESSES = ['127.0.0.1', '[::1]'] as const;
+
+/** Everything the tunnel check needs about one binder besides HTTP. */
+export interface TunnelBinderContext {
+  pidAlive: boolean;
+  recorded: 'mock' | 'off' | null;
+  /** The service's health path (asked of a binder with no read-only probe, to see whether it listens). */
+  healthPath: string;
+}
+
+export type TunnelBinderProbe = (service: ServiceId, port: number, ctx: TunnelBinderContext) => Promise<TunnelBinderCheck>;
+
+/**
+ * Ask one mock binder, on its slot-0 port at each loopback address, the mock's
+ * own question (a bare service name); for a probe declared `premock`, an address
+ * that took it is asked once more with a value no mock accepts. A binder with no
+ * read-only probe is asked its health path, only to learn whether it listens.
+ */
+export function makeTunnelBinderProbe(fetchFn: OutcomeFetch = makeRealOutcomeFetch()): TunnelBinderProbe {
+  return async (service, port, ctx) => {
+    const target = IDENTITY_TARGETS[service];
+    const named = await Promise.all(
+      LOOPBACK_ADDRESSES.map(async (address) => {
+        const base = `http://${address}:${port}`;
+        if (target === undefined || 'skip' in target || 'unprobed' in target) {
+          return { address, outcome: await fetchFn(`${base}/${ctx.healthPath.replace(/^\/+/, '')}`, {}) };
+        }
+        const probe = target.probe;
+        const caller = identityLinks(manifestLinkSource()).find((l) => l.callee === service)?.caller ?? service;
+        const outcome = await fetchFn(`${base}${probe.path}`, { [SERVICE_TOKEN_HEADER]: bareClientId(caller) });
+        const again = probe.premock !== undefined && 'status' in outcome && outcome.status !== 401 && outcome.status !== 403;
+        return { address, outcome, ...(again ? { malformed: await fetchFn(`${base}${probe.path}`, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }) } : {}) };
+      }),
+    );
+    return judgeTunnelBinder(service, { named, pidAlive: ctx.pidAlive, recorded: ctx.recorded });
   };
 }

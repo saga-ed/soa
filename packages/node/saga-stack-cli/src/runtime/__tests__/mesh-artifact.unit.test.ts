@@ -14,11 +14,16 @@ import {
   meshGeneratedAt,
   meshOnUpFromEnv,
   meshRepoArg,
+  isAllowPartialUnknown,
+  meshCoverage,
+  meshPartialLine,
   meshToolAbsent,
+  meshToolOutdated,
   parseCountsLine,
   planMeshRepos,
   resolveMeshToolsDir,
   toolRepoKeys,
+  MESH_TOOLS_DIR_NAME,
 } from '../mesh-artifact.js';
 
 const SHA = 'a'.repeat(40);
@@ -30,8 +35,8 @@ describe('resolveMeshToolsDir — flag, then env, then the sibling checkout', ()
   it('the env wins over the sibling', () => {
     expect(resolveMeshToolsDir({ env: '/e', dev: '/d' })).toEqual({ dir: '/e', source: 'env' });
   });
-  it('falls back to <dev>/town-square-tools', () => {
-    expect(resolveMeshToolsDir({ dev: '/d' })).toEqual({ dir: '/d/town-square-tools', source: 'sibling' });
+  it('falls back to the conventional <dev> sibling checkout', () => {
+    expect(resolveMeshToolsDir({ dev: '/d' })).toEqual({ dir: `/d/${MESH_TOOLS_DIR_NAME}`, source: 'sibling' });
   });
 });
 
@@ -75,13 +80,15 @@ describe('argument construction', () => {
     expect(meshRepoArg({ key: 'alpha', path: '/w/alpha', sha: '' })).toBe('alpha=/w/alpha');
     expect(meshRepoArg({ key: 'alpha', path: '/w/alpha', sha: 'abc' })).toBe('alpha=/w/alpha');
   });
-  it('non-strict by default', () => {
+  it('non-strict by default, which passes --allow-partial', () => {
     expect(
       meshBuildArgs({ repos: [{ key: 'alpha', path: '/w/alpha' }, { key: 'beta', path: '/w/beta', sha: SHA }], strict: false, generatedAt: '2026-01-02T03:04:05Z', outDir: '/o' }),
-    ).toEqual(['build', '--repo', 'alpha=/w/alpha', '--repo', `beta=/w/beta@${SHA}`, '--generated-at', '2026-01-02T03:04:05Z', '--out', '/o']);
+    ).toEqual(['build', '--allow-partial', '--repo', 'alpha=/w/alpha', '--repo', `beta=/w/beta@${SHA}`, '--generated-at', '2026-01-02T03:04:05Z', '--out', '/o']);
   });
-  it('--strict is passed through', () => {
-    expect(meshBuildArgs({ repos: [], strict: true, generatedAt: 'T', outDir: '/o' }).slice(0, 2)).toEqual(['build', '--strict']);
+  it('--strict is passed through, and then --allow-partial is NOT', () => {
+    const argv = meshBuildArgs({ repos: [], strict: true, generatedAt: 'T', outDir: '/o' });
+    expect(argv.slice(0, 2)).toEqual(['build', '--strict']);
+    expect(argv).not.toContain('--allow-partial');
   });
   it('the generated-at time is ISO-8601 UTC to the second', () => {
     expect(meshGeneratedAt(new Date('2026-01-02T03:04:05.678Z'))).toBe('2026-01-02T03:04:05Z');
@@ -89,11 +96,28 @@ describe('argument construction', () => {
 });
 
 describe('tool problems — one line, a fix, a distinct exit code', () => {
-  it('absent: names the location and the clone command', () => {
+  it('absent: names the location and how to point at one — no repository name, no clone URL', () => {
     const p = meshToolAbsent({ dir: '/d/tools', source: 'env' });
     expect(p.exit).toBe(MESH_EXIT.toolAbsent);
-    expect(p.message).toMatch(/^mesh tool not found: no tools\/mesh\/bin\/mesh under \/d\/tools \(\$SAGA_STACK_MESH_TOOLS\)\. Fix: git clone \S+ \/d\/tools/);
-    expect(p.message).not.toContain('\n');
+    expect(p.message).toBe('mesh tool not found at /d/tools ($SAGA_STACK_MESH_TOOLS): pass --mesh-tools <checkout> or set $SAGA_STACK_MESH_TOOLS');
+    expect(p.message).not.toMatch(/git clone|github/);
+    expect(p.message).not.toContain(MESH_TOOLS_DIR_NAME);
+  });
+  it('outdated: a usage error (exit 2) naming --allow-partial is "update the tool", exit 14; anything else is not', () => {
+    expect(isAllowPartialUnknown(2, "mesh: unknown option '--allow-partial'")).toBe(true);
+    expect(isAllowPartialUnknown(2, 'mesh: missing repository sds')).toBe(false);
+    expect(isAllowPartialUnknown(1, '--allow-partial')).toBe(false);
+    expect(meshToolOutdated()).toEqual({ exit: MESH_EXIT.toolOutdated, message: expect.stringMatching(/^mesh tool is too old .*--allow-partial.*update the mesh tool checkout/) });
+  });
+  it('coverage: reads the top-level coverage; names only keys ss knows, counts the rest', () => {
+    const body = JSON.stringify({ coverage: { state: 'partial', repos_absent: ['sds', 'not-an-ss-repo'], repos_out_of_step: ['rostering'], out_of_step_entries: 3 } });
+    const c = meshCoverage(body, ['sds', 'rostering', 'soa'])!;
+    expect(c).toEqual({ state: 'partial', absent: 2, outOfStep: 1, absentKnown: ['sds'], outOfStepKnown: ['rostering'] });
+    expect(meshPartialLine(c)).toBe('mesh manifest is PARTIAL: 2 repositories absent, 1 out of step; absent: sds; out of step: rostering (coverage.state in mesh.json)');
+    expect(meshPartialLine(c)).not.toContain('not-an-ss-repo');
+    expect(meshCoverage(JSON.stringify({ coverage: { state: 'complete', repos_absent: [], repos_out_of_step: [] } }), [])?.state).toBe('complete');
+    expect(meshCoverage('{}', [])).toBeNull();
+    expect(meshCoverage('not json', [])).toBeNull();
   });
   it('install.sh --check 0 is ready', () => {
     expect(classifyToolCheck(0, '', '/t')).toBeNull();

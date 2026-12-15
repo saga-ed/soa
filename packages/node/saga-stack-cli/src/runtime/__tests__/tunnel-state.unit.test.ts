@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { contractRecordsMock, tunnelRefusal } from '../../core/service-identity.js';
 
-const { makeTunnelState, TUNNEL_STATE_DIR } =
+const { makeTunnelState, findFrpcProcesses, TUNNEL_STATE_DIR } =
   await vi.importActual<typeof import('../tunnel-state.js')>('../tunnel-state.js');
 
 const KEY = 'SAGA_LOCAL_SERVICE_IDENTITY';
@@ -28,7 +28,7 @@ afterEach(() => {
 describe('tunnel state — is frpc running', () => {
   it('reads the pid file tunnel.sh writes, in tunnel.sh’s own state dir', () => {
     expect(TUNNEL_STATE_DIR).toBe('/tmp/sds-synthetic');
-    const state = makeTunnelState({ tunnelStateDir: dir });
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => [] });
     expect(state.live()).toBe(false); // no pid file
 
     writeFileSync(join(dir, 'frpc.pid'), `${process.pid}\n`);
@@ -48,7 +48,7 @@ describe('tunnel state — is frpc running', () => {
     });
     writeFileSync(join(dir, 'frpc.pid'), '4242\n');
     try {
-      expect(makeTunnelState({ tunnelStateDir: dir }).live()).toBe(true);
+      expect(makeTunnelState({ tunnelStateDir: dir, findFrpc: () => [] }).live()).toBe(true);
     } finally {
       spy.mockRestore();
     }
@@ -57,7 +57,7 @@ describe('tunnel state — is frpc running', () => {
 
 describe('tunnel state — who was launched with the mock switch', () => {
   it('lists exactly the mock-capable services whose recorded contract says mock', () => {
-    const state = makeTunnelState({ tunnelStateDir: dir });
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => [] });
     expect(state.mockLaunched(dir)).toEqual([]);
 
     writeFileSync(join(dir, 'programs-api.env-contract'), JSON.stringify({ CORS_ORIGIN: 'x', [KEY]: 'mock' }));
@@ -89,5 +89,39 @@ describe('tunnel state — who was launched with the mock switch', () => {
     const msg = tunnelRefusal(['programs-api']);
     expect(msg).toContain('refusing to attach the tunnel: programs-api was launched with SAGA_LOCAL_SERVICE_IDENTITY=mock');
     expect(msg).toContain('`ss stack down`, then `ss stack up --tunnel`');
+  });
+});
+
+describe('tunnel state — an frpc nobody recorded (soa#605)', () => {
+  it('a running process named frpc counts as live even with no pid file, and says which pid', () => {
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => [4242] });
+    expect(state.live()).toBe(true);
+    expect(state.liveness?.()).toEqual({ live: true, why: 'process', detail: expect.stringContaining('pid 4242') });
+  });
+
+  it('a process list that cannot be read fails CLOSED: live, reason unknown', () => {
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => null });
+    expect(state.live()).toBe(true);
+    expect(state.liveness?.()).toMatchObject({ live: true, why: 'unknown' });
+  });
+
+  it('the recorded pid wins and the process list is not needed', () => {
+    let asked = 0;
+    writeFileSync(join(dir, 'frpc.pid'), `${process.pid}\n`);
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => { asked += 1; return null; } });
+    expect(state.liveness?.()).toMatchObject({ live: true, why: 'pid-file' });
+    expect(asked).toBe(0);
+  });
+
+  it('the real process scan answers on this machine (a list, never a throw)', () => {
+    const found = findFrpcProcesses();
+    expect(found === null || Array.isArray(found)).toBe(true);
+  });
+
+  it('servicePidAlive reads the launcher pid file for one service', () => {
+    const state = makeTunnelState({ tunnelStateDir: dir, findFrpc: () => [] });
+    expect(state.servicePidAlive?.(dir, 'programs-api')).toBe(false);
+    writeFileSync(join(dir, 'programs-api.pid'), `${process.pid}\n`);
+    expect(state.servicePidAlive?.(dir, 'programs-api')).toBe(true);
   });
 });

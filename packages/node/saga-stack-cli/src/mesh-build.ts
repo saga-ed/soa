@@ -10,7 +10,6 @@
 import { existsSync } from 'node:fs';
 import { Flags } from '@oclif/core';
 import { SET_REPO_KEYS } from './core/set/index.js';
-import type { WorktreeSet } from './core/set/index.js';
 import { REPO_ENV_VAR, repoContextFromFlags } from './runtime/repos.js';
 import { resolveRepoRoot } from './runtime/scripts.js';
 import type { GitRunner } from './runtime/git.js';
@@ -18,7 +17,9 @@ import {
   MESH_TOOLS_ENV,
   checkMeshTool,
   meshGeneratedAt,
+  meshToolOutdated,
   planMeshRepos,
+  readMeshCoverage,
   readToolRepoKeys,
   resolveMeshToolsDir,
   runMeshBuild,
@@ -27,6 +28,7 @@ import {
 import type {
   MeshBuildOutcome,
   MeshCheckout,
+  MeshCoverage,
   MeshRepoPlan,
   MeshToolProblem,
   MeshToolProc,
@@ -35,49 +37,8 @@ import type {
 
 /** `--mesh-tools <dir>` — shared by `mesh build`/`mesh status` and `stack up`. */
 export const meshToolsFlag = Flags.string({
-  description: `path to a checkout of the tools repository that holds tools/mesh (default: $${MESH_TOOLS_ENV}, else <dev>/town-square-tools)`,
+  description: `path to the checkout that holds tools/mesh (default: $${MESH_TOOLS_ENV}, else the conventional sibling checkout under <dev>)`,
 });
-
-/**
- * Apply the worktree set bound to `slot` (when the user gave `--slot N` but no
- * `--set`) to the flag bag, so the artifact describes the checkouts under test.
- * Repos the user typed keep their typed path. Returns the set used, if any.
- */
-export function applySlotSet(
-  flags: Record<string, unknown>,
-  typed: ReadonlySet<string>,
-  sets: Record<string, WorktreeSet>,
-): WorktreeSet | undefined {
-  const slot = flags.slot;
-  if (typeof slot !== 'number' || slot <= 0 || typeof flags.set === 'string') return undefined;
-  const set = Object.values(sets).find((s) => s.slot === slot);
-  if (set === undefined) return undefined;
-  for (const [repo, entry] of Object.entries(set.repos)) {
-    if (entry !== undefined && !typed.has(repo)) flags[repo] = entry.path;
-  }
-  return set;
-}
-
-/**
- * `applySlotSet` for a parsed command: the typed flags come from oclif's raw
- * tokens; an unreadable sets file degrades to "no set" with a warning (the
- * `stack slots` stance).
- */
-export function slotSetFor(
-  flags: Record<string, unknown>,
-  raw: readonly { type: string; flag?: string }[],
-  loadSets: () => Record<string, WorktreeSet>,
-  warn: (message: string) => void,
-): WorktreeSet | undefined {
-  if (typeof flags.slot !== 'number' || flags.slot <= 0 || typeof flags.set === 'string') return undefined;
-  const typed = new Set(raw.filter((t) => t.type === 'flag' && typeof t.flag === 'string').map((t) => t.flag as string));
-  try {
-    return applySlotSet(flags, typed, loadSets());
-  } catch (error) {
-    warn(`worktree-sets file unreadable — using the default checkouts (${error instanceof Error ? error.message : String(error)})`);
-    return undefined;
-  }
-}
 
 /** Every repo ss knows, at the path ss resolves for these flags, with HEAD + branch when it is a checkout. */
 export async function resolveMeshCheckouts(flags: Record<string, unknown>, git: GitRunner): Promise<MeshCheckout[]> {
@@ -107,7 +68,7 @@ export interface MeshBuildRequest {
 
 export type MeshBuildResult =
   | { kind: 'unready'; problem: MeshToolProblem }
-  | { kind: 'built'; outcome: MeshBuildOutcome; plan: MeshRepoPlan; outDir: string; elapsedMs: number };
+  | { kind: 'built'; outcome: MeshBuildOutcome; plan: MeshRepoPlan; outDir: string; elapsedMs: number; coverage: MeshCoverage | null };
 
 /** Check the tool, resolve checkouts, run the build and record provenance. Never throws for tool problems. */
 export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuildResult> {
@@ -126,6 +87,9 @@ export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuil
     outDir: req.outDir,
     proc: req.proc,
   });
+  // A tool from before `--allow-partial` answers it with a usage error: say "update it", not "build failed".
+  if (outcome.toolOutdated) return { kind: 'unready', problem: meshToolOutdated() };
+  const coverage = outcome.written ? readMeshCoverage(req.outDir, SET_REPO_KEYS) : null;
   const toolsSha = (await req.git.headSha(req.tools.dir)).trim();
   writeMeshProvenance(req.outDir, {
     version: 1,
@@ -140,8 +104,9 @@ export async function buildMeshArtifact(req: MeshBuildRequest): Promise<MeshBuil
     set: req.set,
     repos: plan.pass.map((c) => ({ key: c.key, path: c.path, sha: c.sha || null, branch: c.branch || null })),
     skipped: plan.skipped,
+    coverage,
   });
-  return { kind: 'built', outcome, plan, outDir: req.outDir, elapsedMs: Date.now() - started };
+  return { kind: 'built', outcome, plan, outDir: req.outDir, elapsedMs: Date.now() - started, coverage };
 }
 
 /** The tool location for a parsed flag bag. */

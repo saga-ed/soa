@@ -227,6 +227,12 @@ export interface StackSeams {
    * leave a mock-verifying process listening beyond loopback by omission.
    */
   mockExposure: MockExposureProbe;
+  /**
+   * Is the tunnel attached NOW (soa#605) — `() => this.tunnelAttached(profile.slot)`.
+   * Asked after each launch wave so a tunnel that attached mid-launch undoes the
+   * mock binders this launch started. Optional only for unit fakes.
+   */
+  tunnelAttachedNow?: () => boolean;
 }
 
 /**
@@ -328,6 +334,7 @@ export function buildStackContext(
     sessionsReadSecret: () => seams.slotSecretStore(stateDir),
     // soa#605: the SAME exposure check `BaseCommand.buildNativeRuntime` wires.
     mockExposure: seams.mockExposure,
+    ...(seams.tunnelAttachedNow ? { tunnelAttachedNow: seams.tunnelAttachedNow } : {}),
     soaRoot: repoRoots.SOA,
     sagaDashRoot: repoRoots.SAGA_DASH,
     launcher: seams.launcher,

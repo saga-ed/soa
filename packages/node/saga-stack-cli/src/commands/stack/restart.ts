@@ -237,8 +237,13 @@ export default class StackRestart extends BaseCommand {
     const overlayDown = new Set(await unhealthyServices(prober, overlayIds, profile));
     const overlayOpts = closureOptsForIds(overlayIds.filter((id) => !overlayDown.has(id)));
     const overlays: NativeOverlays = resolveFlagOverlays(overlayOpts.withAuthz, overlayOpts.withJanusMock);
-    const runtime = this.buildNativeRuntime(flags, profile, overlays);
-    if (runtime.launchContext.tunnelAttached) {
+    // A dry run builds NO runtime: `buildNativeRuntime` generates the slot's fleet
+    // file into its state dir. The side-effect-free context `run-job` uses gives the
+    // same checkouts and tunnel state.
+    const dryRun = flags['dry-run'];
+    const runtime = dryRun ? undefined : this.buildNativeRuntime(flags, profile, overlays);
+    const launchContext = runtime?.launchContext ?? this.jobLaunchContext(flags, profile).ctx;
+    if (launchContext.tunnelAttached) {
       this.error(
         'the tunnel is attached to slot 0: its services run with the tunnel env, which a restart cannot rebuild. ' +
           'Re-run `ss stack up --tunnel` to relaunch them, or `ss stack tunnel down` first.',
@@ -247,7 +252,7 @@ export default class StackRestart extends BaseCommand {
 
     // ── preconditions: refuse, never fix ─────────────────────────────────────
     const exists = this.getRepoDirCheck();
-    const rootOf = (id: ServiceId): string => runtime.launchContext.repoRoots[manifest.services[id].repo];
+    const rootOf = (id: ServiceId): string => launchContext.repoRoots[manifest.services[id].repo];
     for (const id of ids) {
       if (!exists(rootOf(id))) this.error(`${id}'s checkout is not present at ${rootOf(id)} — nothing to relaunch it from.`);
     }
@@ -256,7 +261,8 @@ export default class StackRestart extends BaseCommand {
     const needed = computeClosure(manifest, ids, overlayOpts)
       .services.filter((id) => !ids.includes(id) && !profile.excludedServices.includes(id));
     const depsDown = await unhealthyServices(prober, needed, profile);
-    if (depsDown.length > 0) {
+    // A dry run previews a slot that is down too: it names what would refuse.
+    if (depsDown.length > 0 && !dryRun) {
       this.error(
         `slot ${profile.slot} is not ready: ${depsDown.join(', ')} ${depsDown.length === 1 ? 'does' : 'do'} not answer ` +
           `${depsDown.length === 1 ? 'its' : 'their'} health check, and ${ids.join(', ')} ${ids.length === 1 ? 'depends' : 'depend'} on ` +
@@ -290,12 +296,18 @@ export default class StackRestart extends BaseCommand {
       `overlay (read off the running slot): ${overlayNames.join(', ') || '(none)'}`,
       `left running, untouched: ${needed.join(', ') || '(none)'}`,
     ];
-    if (flags['dry-run']) {
+    if (dryRun || runtime === undefined) {
       this.emit(
         flags,
         { native: true, dryRun: true, slot: profile.slot, set: this.slotResolvedSet ?? null, only: ids, overlays: overlayNames, untouched: needed,
-          checkouts: Object.fromEntries(ids.map((id) => [id, rootOf(id)])) },
-        [...planLines, 'dry-run: nothing stopped, nothing launched'],
+          depsDown, checkouts: Object.fromEntries(ids.map((id) => [id, rootOf(id)])) },
+        [
+          ...planLines,
+          ...(depsDown.length > 0
+            ? [`would REFUSE: ${depsDown.join(', ')} ${depsDown.length === 1 ? 'does' : 'do'} not answer its health check (bring the slot up first: \`ss stack up${slotHint}\`)`]
+            : []),
+          'dry-run: nothing stopped, nothing launched, nothing written',
+        ],
       );
       return;
     }

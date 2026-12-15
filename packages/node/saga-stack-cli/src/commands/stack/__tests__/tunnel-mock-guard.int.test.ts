@@ -18,9 +18,11 @@ import { installCoreSeams } from '../../../__tests__/helpers/seams.js';
 import { BaseCommand } from '../../../base-command.js';
 import { computeClosure } from '../../../core/closure.js';
 import { deriveInstance } from '../../../core/derive-instance.js';
-import { manifest } from '../../../core/manifest/index.js';
+import { getService, manifest } from '../../../core/manifest/index.js';
 import type { ServiceId } from '../../../core/manifest/index.js';
 import { TUNNEL_ATTACHED_NOTICE, TUNNEL_NOTICE } from '../../../core/service-identity.js';
+import type { HttpOutcome } from '../../../core/service-identity.js';
+import { makeTunnelBinderProbe } from '../../../runtime/service-identity.js';
 import { buildStackContext } from '../../../e2e-orchestrate.js';
 import type { StackSeams } from '../../../e2e-orchestrate.js';
 import type { GitRunner, LaunchSpec, RunResult, Runner, ScriptInvocation, ViteClear } from '../../../runtime/index.js';
@@ -351,5 +353,110 @@ describe('`e2e run` / `develop` launches (buildStackContext)', () => {
     for (const id of ['sessions-api', 'ads-adm-api', 'connect-api']) {
       expect(viaE2e[id], id).toContain('"SAGA_STACK_SESSIONS_READ_SECRET_ID":"abc123def456"');
     }
+  });
+});
+
+// ── review S1: the binder ports are asked, whatever the state files say ──────
+
+describe('S1: `tunnel up` asks every mock binder on its slot-0 port', () => {
+  /** What each port answers; absent ⇒ nothing listens. */
+  let answers: Map<number, (headers: Record<string, string>) => HttpOutcome>;
+  const portOf = (id: ServiceId): number => getService(id).port;
+  const takesBareName = (): HttpOutcome => ({ status: 200 });
+
+  beforeEach(() => {
+    answers = new Map();
+    const fetchFn = async (url: string, headers: Record<string, string>): Promise<HttpOutcome> => {
+      const u = new URL(url);
+      if (u.hostname !== '127.0.0.1') return { absent: true };
+      return answers.get(Number(u.port))?.(headers) ?? { absent: true };
+    };
+    vi.spyOn(proto, 'getTunnelBinderProbe').mockReturnValue(makeTunnelBinderProbe(fetchFn));
+  });
+
+  it('(a) --state-dir pointing elsewhere no longer skips the check: a binder taking a bare name refuses', async () => {
+    answers.set(portOf('programs-api'), takesBareName);
+    await expect(StackTunnel.run(['up', '--state-dir', '/some/other/dir', ...WS], config)).rejects.toThrow(
+      /refusing to attach the tunnel[\s\S]*programs-api: mock verifier bound/,
+    );
+    expect(tunnelVerbs).toEqual([]);
+  });
+
+  it('(b) a binder with NO contract file is asked too', async () => {
+    // The fake tunnel state records nothing at all.
+    answers.set(portOf('authz-api'), takesBareName);
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/authz-api: mock verifier bound/);
+    expect(tunnelVerbs).toEqual([]);
+  });
+
+  it('a check that cannot decide refuses: a timeout, a 5xx, a live pid with nothing on the port', async () => {
+    answers.set(portOf('programs-api'), () => ({ error: 'no answer within 2000 ms' }));
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/programs-api: cannot tell — no readable answer/);
+
+    answers.clear();
+    answers.set(portOf('authz-api'), () => ({ status: 502 }));
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/authz-api: cannot tell — HTTP 502/);
+
+    answers.clear();
+    vi.spyOn(proto, 'getTunnelState').mockReturnValue({ ...tunnelState, servicePidAlive: (_d, id) => id === 'sessions-api' });
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/sessions-api: cannot tell — its recorded pid is alive/);
+    expect(tunnelVerbs).toEqual([]);
+  });
+
+  it('binders that refuse a bare name (launched with the mock off) let the tunnel attach', async () => {
+    for (const id of ['programs-api', 'authz-api', 'sessions-api', 'ads-adm-api'] as ServiceId[]) {
+      answers.set(portOf(id), () => ({ status: 401 }));
+    }
+    await StackTunnel.run(['up', ...WS], config);
+    expect(tunnelVerbs).toEqual(['up']);
+  });
+
+  it('a checkout from before the mock (trusts ANY value) is reported, not refused — as it behaved before', async () => {
+    answers.set(portOf('sessions-api'), () => ({ status: 200 }));
+    await StackTunnel.run(['up', ...WS], config);
+    expect(tunnelVerbs).toEqual(['up']);
+    expect(printed.join('\n')).toMatch(/sessions-api: no mock verifier in its checkout/);
+  });
+
+  it('chat-api (no read-only probe) listening with no record of the switch off refuses; with one, attaches', async () => {
+    answers.set(portOf('chat-api'), () => ({ status: 200 }));
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/chat-api: cannot tell/);
+    vi.spyOn(proto, 'getTunnelState').mockReturnValue({
+      ...tunnelState,
+      contract: (_d, id) => (id === 'chat-api' ? JSON.stringify({ [KEY]: '' }) : null),
+    });
+    await StackTunnel.run(['up', ...WS], config);
+    expect(tunnelVerbs).toEqual(['up']);
+  });
+
+  it('(c) race, tunnel side: a binder that comes up while frpc attaches takes the tunnel straight back down', async () => {
+    const inner = (proto.getRunner as () => Runner)();
+    vi.spyOn(proto, 'getRunner').mockReturnValue({
+      async run(spec: ScriptInvocation): Promise<RunResult> {
+        const r = await inner.run(spec);
+        // A racing plain `up` brings programs-api up with the mock while tunnel.sh runs.
+        if (spec.command.endsWith('tunnel.sh') && spec.args[0] === 'up') answers.set(portOf('programs-api'), takesBareName);
+        return r;
+      },
+    });
+    await expect(StackTunnel.run(['up', ...WS], config)).rejects.toThrow(/tunnel was taken down again[\s\S]*programs-api: mock verifier bound/);
+    expect(tunnelVerbs).toEqual(['up', 'down']);
+    expect(frpc).toBe(false);
+  });
+
+  it('(c) race, launch side: frpc attaching mid-launch stops the mock binders this launch started and fails it', async () => {
+    let waves = 0;
+    vi.spyOn(proto, 'getTunnelState').mockReturnValue({
+      ...tunnelState,
+      // Read once to build the env (no tunnel), then true from the first post-wave check on.
+      live: () => {
+        waves += 1;
+        return waves > 1;
+      },
+    });
+    await expect(StackUp.run([...FAST, ...WS], config)).rejects.toThrow();
+    const out = printed.join('\n');
+    expect(out).toMatch(/the tunnel attached while this launch was running: .*launched with SAGA_LOCAL_SERVICE_IDENTITY=mock/);
+    settle();
   });
 });

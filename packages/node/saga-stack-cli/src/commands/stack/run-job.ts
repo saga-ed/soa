@@ -75,7 +75,7 @@ export default class StackRunJob extends BaseCommand {
     '<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep --slot 8 -- --orphan-since 2026-11-01',
   ];
 
-  // Explicit: the generated manifest sorts arguments by name, which would print them reversed.
+  // Explicit so the `-- <job args>` tail shows (the command is not strict).
   static usage = 'stack run-job <service> <job> [--slot N | --set <name>] [--dry-run] [--every <duration>] [--json] [-- <job args>]';
 
   // Tokens after `--` are the job's own arguments.

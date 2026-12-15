@@ -17,6 +17,10 @@
  *  - the file is opened with `O_NOFOLLOW` and checked ON THE OPEN DESCRIPTOR: a
  *    symlink, a non-regular file or a file owned by someone else is REFUSED (an
  *    error naming the path), never read, written or chmod-ed;
+ *  - a file of our own that other users could read (any group/other mode bit) is
+ *    treated as disclosed: a value is never handed out from it. A bring-up
+ *    replaces it with a new value (so every holder is relaunched on the next
+ *    `up`); a read-only caller is refused;
  *  - a new value is created exclusively (`wx`), which never follows a link; a
  *    malformed file of our own is unlinked first, not overwritten in place.
  *
@@ -27,7 +31,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { join } from 'node:path';
 import { READ_SECRET_ENV_VAR, SESSIONS_READ_SECRET_FILE } from '../core/sessions-read-secret.js';
@@ -59,15 +63,22 @@ function refuse(path: string, why: string): never {
 }
 
 /** Owned by the current user (always true where the platform has no uids). */
-function mine(st: Stats): boolean {
+function ownedByMe(st: Stats): boolean {
   return typeof process.getuid !== 'function' || st.uid === process.getuid();
+}
+
+/** Seams for the checks no unprivileged test can stage for real. */
+export interface SlotSecretDeps {
+  /** Is this file / dir owned by the current user? Default: uid comparison. */
+  isMine?: (st: Stats) => boolean;
 }
 
 /**
  * Read the existing file's content through a descriptor that provably names a
- * regular file of ours. `null` ⇒ absent. Re-tightens a loosened mode.
+ * regular file of ours. `null` ⇒ absent; `'disclosed'` ⇒ ours, but readable by
+ * other users (its value is not to be used).
  */
-function readOwned(path: string): string | null {
+function readOwned(path: string, mine: (st: Stats) => boolean): string | null | 'disclosed' {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -82,14 +93,15 @@ function readOwned(path: string): string | null {
     const st = fstatSync(fd);
     if (!st.isFile()) refuse(path, 'it is not a regular file');
     if (!mine(st)) refuse(path, 'it is owned by another user');
-    if ((st.mode & 0o077) !== 0) fchmodSync(fd, 0o600);
+    if ((st.mode & 0o077) !== 0) return 'disclosed';
     return readFileSync(fd, 'utf8');
   } finally {
     closeSync(fd);
   }
 }
 
-export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env): SlotSecretStore {
+export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env, deps: SlotSecretDeps = {}): SlotSecretStore {
+  const mine = deps.isMine ?? ownedByMe;
   return (stateDir: string, opts: SlotSecretOptions = {}): SlotReadSecret | undefined => {
     if (env[READ_SECRET_ENV_VAR]?.trim().toLowerCase() === 'off') return undefined;
     const path = join(stateDir, SESSIONS_READ_SECRET_FILE);
@@ -106,8 +118,12 @@ export function makeSlotSecretStore(env: NodeJS.ProcessEnv = process.env): SlotS
     if (!dir.isDirectory()) refuse(stateDir, 'the state dir is not a real directory');
     if (!mine(dir)) refuse(stateDir, 'the state dir is owned by another user');
 
-    const existing = readOwned(path);
-    if (existing !== null) {
+    const existing = readOwned(path, mine);
+    if (existing === 'disclosed') {
+      if (!create) refuse(path, 'other users can read it, so its value may be known to them (a bring-up replaces it)');
+      // Ours, but readable by others: never hand that value out — replace it.
+      unlinkSync(path);
+    } else if (existing !== null) {
       const value = existing.trim();
       if (VALID.test(value)) return { value, id: digest(value), path };
       if (!create) return undefined;

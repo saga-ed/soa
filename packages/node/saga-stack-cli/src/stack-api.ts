@@ -40,7 +40,7 @@ import { launchPlan, resolveLaunchEnv } from './core/launch-plan.js';
 import { READ_SECRET_ENV_KEYS, READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
 import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
-import { SERVICE_IDENTITY_ENV_KEY, SERVICE_IDENTITY_MOCK, bindsMock, exposureRefusal } from './core/service-identity.js';
+import { SERVICE_IDENTITY_ENV_KEY, SERVICE_IDENTITY_MOCK, bindsMock, exposureRefusal, tunnelRaceRefusal } from './core/service-identity.js';
 import type { ExposureCheck } from './core/service-identity.js';
 import type { MockExposureProbe } from './runtime/service-identity.js';
 import { recordPlan } from './core/record-plan.js';
@@ -132,6 +132,14 @@ export interface Runtime {
    * service is stopped and the launch fails. Absent ⇒ not asked (unit tests).
    */
   mockExposure?: MockExposureProbe;
+  /**
+   * soa#605: is the tunnel attached to this slot NOW? Asked after each launch
+   * wave: a launch whose env was built while no tunnel was attached, and that
+   * carried the mock switch, is undone (its mock binders stopped, the launch
+   * failed) if the tunnel attached meanwhile — the `up` vs `tunnel up` race.
+   * Absent ⇒ not asked (unit tests).
+   */
+  tunnelAttachedNow?: () => boolean;
   /** Absolute soa checkout root — `make up` runs in `<soaRoot>/infra`. */
   soaRoot: string;
   /** Resolved saga-dash root for the `sync-dash-local-defaults` prelaunch hook. */
@@ -1194,6 +1202,20 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
             if (check.verdict !== 'exposed') continue;
             const stopped = (await launcher.stopServices([id])).some((r) => r.stopped);
             return { ok: false, sessionsReadSecret, mockExposure, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: id, failedReason: exposureRefusal(check, getService(id, manifest).bind, stopped) };
+          }
+        }
+        // soa#605: the tunnel may have attached while this wave ran (a `tunnel up`
+        // racing this launch saw no binder yet). Every mock binder launched so far
+        // carries an env built for "no tunnel": stop them and fail.
+        if (runtime.tunnelAttachedNow) {
+          const carrying = launched
+            .filter((r) => r.ok)
+            .map((r) => r.id as ServiceId)
+            .filter((id) => bindsMock(id) && byId.get(id)?.env[SERVICE_IDENTITY_ENV_KEY] === SERVICE_IDENTITY_MOCK);
+          if (carrying.length > 0 && runtime.tunnelAttachedNow()) {
+            const results = await launcher.stopServices(carrying);
+            const stopped = carrying.every((id) => results.some((r) => r.id === id && r.stopped));
+            return { ok: false, sessionsReadSecret, mockExposure, autoPull, av, mesh, prep, provision, migrate, dash, dashConfigEnv, coachWeb, launched, skipped, failedAt: carrying[0]!, failedReason: tunnelRaceRefusal(carrying, stopped) };
           }
         }
       }

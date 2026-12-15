@@ -144,8 +144,11 @@ ss stack tunnel urls       # print the public URL table
 ```
 
 `ss stack tunnel up` re-attaches a stack that was launched with `--tunnel`. It **refuses** to
-attach over a stack launched without it (programs-api or authz-api still running with the mock
-service verifier): run `ss stack down`, then `ss stack up --tunnel`.
+attach while any service that binds the local mock service verifier may be verifying with it on
+a slot-0 port — it asks each one on its port, whatever `--state-dir` says, and a check that
+cannot decide refuses too — and takes the tunnel straight back down if one appears while it
+attaches. Run `ss stack down`, then `ss stack up --tunnel`. See
+[service identity](./service-identity.md#a-tunnel-turns-it-off).
 
 ## `ss e2e … --tunnel`
 

@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { contractFilePath, makeRealLauncher, pidFilePath, stopServices } from '../launcher.js';
+import { contractFilePath, downCommand, makeRealLauncher, pidFilePath, stopServices } from '../launcher.js';
 
 // Mock node:child_process so the DEFAULT SpawnFn's options can be pinned (the
 // injectable `deps.spawn` seam sits ABOVE the `detached: true` flag, so only a
@@ -278,6 +278,21 @@ describe('makeRealLauncher.launch adopt-contract guard (soa#305)', () => {
 
     expect(res.ok).toBe(false);
     expect(res.reason).toContain('iam.saga.org');
+  });
+
+  it('a refused adoption says exactly what to run (the one-time refusal after upgrading ss)', async () => {
+    for (const [dir, cmd] of [
+      ['/tmp/sds-synthetic', 'ss stack down'],
+      ['/tmp/sds-synthetic-s3', 'ss stack down --slot 3'],
+      ['/tmp/test-state', 'ss stack down --state-dir /tmp/test-state'],
+    ] as const) {
+      const { prober } = seqProber([true]);
+      const res = await makeRealLauncher({ stateDir: dir, prober, readContract: () => null }).launch(GUARDED);
+      expect(res.ok).toBe(false);
+      expect(res.reason).toContain(`Run \`${cmd}\`, then re-run this command`);
+      expect(res.reason).toContain('Right after upgrading ss');
+    }
+    expect(downCommand('/tmp/sds-synthetic-s12/')).toBe('ss stack down --slot 12');
   });
 
   it('adopts when the recorded fingerprint MATCHES what we would stamp', async () => {

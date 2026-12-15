@@ -259,6 +259,7 @@ export default class DevelopSessionAdm extends BaseCommand {
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
       mockExposure: this.getMockExposureProbe(),
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       // Native-prep seams: R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed — required for a slot > 0 bring-up (mirrors connect).
       pgProbe: this.getPgProbe(),

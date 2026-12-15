@@ -325,8 +325,6 @@ export interface JobDef {
    * `off`: a job can drop the mock, never ask for it.
    */
   serviceIdentity?: 'off';
-  /** How the deployed task is scheduled, in words (shown by `ss stack jobs`). */
-  schedule?: string;
 }
 
 export interface Manifest {

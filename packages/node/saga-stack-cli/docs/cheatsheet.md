@@ -164,8 +164,8 @@ ss mesh status --slot 3       # built when, from which checkouts, stale?
 ss stack up --set feat-sched --mesh-manifest   # opt-in build after a healthy up (fail-soft)
 ```
 
-Needs a checkout of the tools repository (`--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, or
-`<dev>/town-square-tools`); ss never clones or installs it. → [mesh-manifest](./mesh-manifest.md)
+Needs a checkout of the mesh tool (`--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, or the
+conventional sibling checkout under `<dev>`); ss never clones or installs it. → [mesh-manifest](./mesh-manifest.md)
 
 ## Integration workflows (slot-0)
 

@@ -83,7 +83,7 @@ import {
 import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi, seedNoteLines } from '../../stack-api.js';
 import { buildMeshArtifact, meshBuiltLine, meshToolsFlag, meshToolsFor } from '../../mesh-build.js';
-import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv } from '../../runtime/mesh-artifact.js';
+import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv, meshPartialLine } from '../../runtime/mesh-artifact.js';
 import type { MeshToolProc } from '../../runtime/mesh-artifact.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
@@ -508,8 +508,13 @@ export default class StackUp extends BaseCommand {
     // `bind` is each service's listen address: loopback for the mock binders.
     const identity = describeServiceIdentity(flags.tunnel === true, this.tunnelAttached(flags.slot), closure.services);
 
+    // soa#605: the opt-in mesh manifest build a real up would run afterwards.
+    const meshOn = flags['mesh-manifest'] ?? meshOnUpFromEnv(process.env[MESH_ON_UP_ENV]);
+    const meshPlanned = meshOn ? meshArtifactDir(flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir) : undefined;
+
     const json: Record<string, unknown> = {
       dryRun: true,
+      ...(meshPlanned ? { meshManifest: { wouldBuild: true, outDir: meshPlanned } } : {}),
       serviceIdentity: identity.json,
       requested: resolvedRequest,
       services: closure.services,
@@ -553,6 +558,7 @@ export default class StackUp extends BaseCommand {
       identity.line,
       identity.bindLine,
       ...(readSecret ? [readSecret.line] : []),
+      ...(meshPlanned ? [`mesh manifest: would build into ${meshPlanned} after a healthy bring-up (--mesh-manifest / $${MESH_ON_UP_ENV})`] : []),
     ];
     if (isOnly && noSeed) {
       textLines.push(`native partial-stack: would launch ${launchSet.length} service(s); no seed (--no-seed: launch only)`);
@@ -771,9 +777,9 @@ export default class StackUp extends BaseCommand {
       const script = resolveVendorScript('tunnel.sh');
       const plan = flagMap.tunnel('up');
       // soa#605: a mock-capable service OUTSIDE this launch set (e.g. `--only`) that an
-      // earlier plain `up` started with the mock switch must not end up behind the tunnel.
-      await this.refuseTunnelOverMock(flags['state-dir'] ?? profile.stateDir);
-      await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
+      // earlier plain `up` started with the mock switch must not end up behind the
+      // tunnel — checked before frpc starts and again after (a racing `up`).
+      await this.attachTunnelGuarded(flags['state-dir'] ?? profile.stateDir, { cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
       this.log(`tunnel mode: browser plane at https://<svc>.${overlays.tunnel.domain}`);
     }
 
@@ -829,7 +835,8 @@ export default class StackUp extends BaseCommand {
 
     // soa#605 (opt-in): the service-mesh manifest as a local build artifact. FAIL-SOFT —
     // one line either way, and nothing it does reaches up's exit status.
-    const meshManifest = await this.maybeBuildMeshManifest(flags, profile.stateDir);
+    // Only after a healthy bring-up: a failed seed builds nothing.
+    const meshManifest = await this.maybeBuildMeshManifest(flags, profile.stateDir, seeded.ok);
 
     // Report.
     const launchedIds = up.launched.map(
@@ -916,9 +923,15 @@ export default class StackUp extends BaseCommand {
   private async maybeBuildMeshManifest(
     flags: NativeFlags & { 'mesh-manifest'?: boolean; 'mesh-tools'?: string; set?: string; 'state-dir'?: string },
     slotStateDir: string,
+    healthy: boolean,
   ): Promise<Record<string, unknown> | undefined> {
     const on = flags['mesh-manifest'] ?? meshOnUpFromEnv(process.env[MESH_ON_UP_ENV]);
     if (!on) return undefined;
+    if (!healthy) {
+      const reason = 'the bring-up did not finish (seed failed)';
+      if (!flags['output-json']) this.log(`ⓘ mesh manifest skipped: ${reason}`);
+      return { built: false, reason };
+    }
     const outDir = meshArtifactDir(flags['state-dir'] ?? slotStateDir);
     try {
       const result = await buildMeshArtifact({
@@ -941,8 +954,10 @@ export default class StackUp extends BaseCommand {
         return { built: false, reason: result.problem.message };
       }
       say(`ⓘ mesh manifest: ${meshBuiltLine(result)}`);
+      if (result.coverage?.state === 'partial') say(`ⓘ ${meshPartialLine(result.coverage)}`);
       return {
         built: result.outcome.written,
+        coverage: result.coverage,
         outDir,
         exitCode: result.outcome.code,
         countsLine: result.outcome.countsLine ?? null,
@@ -1081,6 +1096,7 @@ type DryRunFlags = WorkspaceFlags & {
   seed?: string;
   'no-seed'?: boolean;
   'state-dir'?: string;
+  'mesh-manifest'?: boolean;
 };
 type NativeFlags = DryRunFlags & {
   'state-dir'?: string;

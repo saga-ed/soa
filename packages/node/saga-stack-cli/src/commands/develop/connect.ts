@@ -301,6 +301,7 @@ export default class DevelopConnect extends BaseCommand {
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
       mockExposure: this.getMockExposureProbe(),
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       // Native-prep seams: buildStackContext wires them into the runtime at EVERY
       // slot so StackApi.up runs R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed (mirrors e2e run.ts — required for a slot > 0 bring-up,

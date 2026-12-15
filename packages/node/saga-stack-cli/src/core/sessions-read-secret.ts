@@ -1,13 +1,9 @@
 /**
  * The sessions lifecycle read secret in a slot (qboard#967, soa#488) — PURE.
  *
- * sessions-api gates `sessions.lifecycle.batchGet` on a shared value: it reads
- * `LIFECYCLE_READ_SHARED_SECRET` and expects the same bytes in the
- * `x-sessions-read-secret` header (program-hub
- * `apps/node/sessions-api/src/inversify.config.ts:293`, `src/trpc.ts:62`).
+ * sessions-api gates its lifecycle read on a value shared with its readers.
  * Unset, it answers 503 and every reader quietly switches its feature off —
- * which is how every local stack has run, because the value was in no
- * `.env.example` and `ss` never set it.
+ * which is how every local stack ran before `ss` set it.
  *
  * It is a value shared between processes of ONE slot, so `ss` generates one per
  * slot and hands it to sessions-api and to every reader.
@@ -31,17 +27,8 @@ export const READ_SECRET_ID_KEY = 'SAGA_STACK_SESSIONS_READ_SECRET_ID';
 export const READ_SECRET_ENV_VAR = 'SAGA_STACK_SESSIONS_READ_SECRET';
 
 /**
- * Who holds the value, and under which env name.
- *  - sessions-api — the verifier (`LIFECYCLE_READ_SHARED_SECRET`).
- *  - connect-api  — the presence lifecycle refresher (qboard
- *    `apps/node/connectv3-api/src/config.ts:146`, `SESSIONS_READ_SECRET`).
- *  - ads-adm-api  — the attendance sweep's reconcile pass (sds
- *    `apps/node/ads-adm-api/src/bin/attendance-sweep.ts:170`, `SESSIONS_READ_SECRET`).
- *    The sweep is a separate bin; the API process never reads the variable. The
- *    sweep is run with `ss stack run-job` (core/jobs.ts), which resolves the
- *    service's env and hands the job the slot's EXISTING value.
- * No other reader exists in program-hub, qboard, coach, sds or saga-dash
- * (searched 2026-12-14).
+ * Who holds the value, and under which env name (the name each service reads).
+ * ads-adm-api's holder is its sweep job (`ss stack run-job`), not the API process.
  */
 export const READ_SECRET_ENV_KEYS: Partial<Record<ServiceId, string>> = {
   'sessions-api': 'LIFECYCLE_READ_SHARED_SECRET',

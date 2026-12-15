@@ -4,7 +4,10 @@
  * spawned, signalled, fetched, or read from /tmp.
  */
 
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
 import { Config } from '@oclif/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installCoreSeams } from '../../../__tests__/helpers/seams.js';
@@ -173,6 +176,52 @@ describe('restart --only in a slot', () => {
     expect(out()).toContain('ads-adm-api: /fixed/dev/student-data-system');
     expect(out()).toMatch(/left running, untouched: .*sessions-api/);
     expect(out()).toContain('dry-run: nothing stopped, nothing launched');
+  });
+});
+
+describe('review S2: --dry-run writes nothing and previews a slot that is down', () => {
+  /** Every file under `dir`: relative path → sha256 + size + mtime. */
+  function snapshot(dir: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (d: string): void => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else {
+          const st = statSync(p);
+          out[relative(dir, p)] = `${createHash('sha256').update(readFileSync(p)).digest('hex')} ${st.size} ${st.mtimeMs}`;
+        }
+      }
+    };
+    walk(dir);
+    return out;
+  }
+
+  it('the state dir is byte-unchanged after a dry run, with the REAL fleet generator wired (control: a real run writes)', async () => {
+    vi.mocked(proto.getSlotFleetGen).mockRestore();
+    const stateDir = mkdtempSync(join(tmpdir(), 'ss-restart-dry-'));
+    try {
+      writeFileSync(join(stateDir, 'claim.json'), '{"keep":"me"}\n');
+      const before = snapshot(stateDir);
+      await restart(['--only', 'ads-adm-api', '--dry-run', '--state-dir', stateDir]);
+      expect(snapshot(stateDir)).toEqual(before);
+      expect(existsSync(join(stateDir, 'rtsm-fleet-s8.json'))).toBe(false);
+      expect(out()).toContain('dry-run: nothing stopped, nothing launched, nothing written');
+
+      // Control: the same command without --dry-run generates the slot's fleet file there.
+      await restart(['--only', 'ads-adm-api', '--state-dir', stateDir]);
+      expect(existsSync(join(stateDir, 'rtsm-fleet-s8.json'))).toBe(true);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a slot whose dependencies are down is previewed (names what would refuse) instead of erroring', async () => {
+    down.add('sessions-api');
+    await restart(['--only', 'ads-adm-api', '--dry-run']);
+    expect(out()).toMatch(/would REFUSE: sessions-api does not answer its health check/);
+    expect(stopCalls).toEqual([]);
+    expect(launches).toEqual([]);
   });
 });
 

@@ -7,8 +7,8 @@
  *    opt-out. The suites that exercise it inject a fake store
  *    (`BaseCommand.prototype.getSlotSecretStore`) or call the real one against
  *    their own temp dir.
- *  - The tunnel state (soa#605) reads tunnel.sh's `frpc.pid` and the launcher's
- *    recorded contracts there; a developer with a live tunnel would otherwise
+ *  - The tunnel state (soa#605) reads tunnel.sh's `frpc.pid`, the process list
+ *    and the launcher's recorded contracts there; a developer with a live tunnel would otherwise
  *    see every launch test flip the mock switch off. The default store is
  *    replaced by "no tunnel, nothing recorded". The suites that exercise it spy
  *    `BaseCommand.prototype.getTunnelState`, or build the real one over their
@@ -37,7 +37,7 @@ delete process.env.SAGA_STACK_MESH_TOOLS;
 
 vi.mock('../../runtime/tunnel-state.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../runtime/tunnel-state.js')>()),
-  makeTunnelState: () => ({ live: () => false, mockLaunched: () => [], contract: () => null }),
+  makeTunnelState: () => ({ live: () => false, mockLaunched: () => [], contract: () => null, servicePidAlive: () => false }),
 }));
 
 // The post-launch exposure check (soa#605) sends requests to the machine's own
@@ -52,6 +52,10 @@ vi.mock('../../runtime/service-identity.js', async (importOriginal) => {
     // `stack verify` reads authz-api's /health/details for the projection check: a
     // suite must not ask whatever real slot is listening. Default: no answer.
     makeRealJsonFetch: () => async (): Promise<unknown> => null,
+    // `tunnel up` asks every mock binder on its slot-0 port: a suite must not ask
+    // whatever real slot 0 is listening. Default: nothing listens anywhere.
+    makeTunnelBinderProbe: (fetchFn?: Parameters<typeof real.makeTunnelBinderProbe>[0]) =>
+      real.makeTunnelBinderProbe(fetchFn ?? (async () => ({ absent: true as const }))),
   };
 });
 

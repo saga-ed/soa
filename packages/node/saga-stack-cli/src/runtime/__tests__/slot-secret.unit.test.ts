@@ -3,7 +3,7 @@
  * point of the module is the file it writes and that file's permissions.
  */
 
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,17 +50,18 @@ describe('makeSlotSecretStore', () => {
     expect(store(join(dir, 's1'))!.value).not.toBe(store(join(dir, 's2'))!.value);
   });
 
-  it('re-tightens a file whose mode was loosened, and replaces a malformed one', () => {
+  it('a file other users can read is never trusted: a bring-up replaces it with a NEW owner-only value; a malformed one is replaced too', () => {
     const store = makeSlotSecretStore({});
     const first = store(dir)!;
     chmodSync(first.path, 0o644);
-    expect(store(dir)).toEqual(first);
-    expect(statSync(first.path).mode & 0o777).toBe(0o600);
-
-    writeFileSync(first.path, 'not-a-secret\n', { mode: 0o644 });
     const replaced = store(dir)!;
-    expect(replaced.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(replaced.value).not.toBe(first.value);
     expect(statSync(replaced.path).mode & 0o777).toBe(0o600);
+
+    writeFileSync(replaced.path, 'not-a-secret\n', { mode: 0o600 });
+    const again = store(dir)!;
+    expect(again.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(statSync(again.path).mode & 0o777).toBe(0o600);
   });
 
   it('refuses a pre-planted symlink: the link target is neither written, chmod-ed nor trusted', () => {
@@ -115,6 +116,55 @@ describe('makeSlotSecretStore', () => {
   it('SAGA_STACK_SESSIONS_READ_SECRET=off writes nothing and returns undefined', () => {
     expect(makeSlotSecretStore({ SAGA_STACK_SESSIONS_READ_SECRET: 'off' })(dir)).toBeUndefined();
     expect(() => statSync(join(dir, SESSIONS_READ_SECRET_FILE))).toThrow();
+  });
+});
+
+describe('ownership and mode (review: the untested refusal paths)', () => {
+  /** Pretend the given kind of entry is owned by someone else; everything else is ours. */
+  const otherOwns = (kind: 'file' | 'dir') => ({ isMine: (st: { isFile(): boolean; isDirectory(): boolean }) => (kind === 'file' ? !st.isFile() : !st.isDirectory()) });
+
+  it('WRONG OWNER (file): refused with the path, in both modes; the file is neither read into a value, rewritten nor chmod-ed', () => {
+    const path = join(dir, SESSIONS_READ_SECRET_FILE);
+    const planted = `${'a'.repeat(64)}\n`;
+    writeFileSync(path, planted, { mode: 0o640 });
+    for (const opts of [undefined, { create: false }]) {
+      expect(() => makeSlotSecretStore({}, otherOwns('file') as never)(dir, opts)).toThrow(
+        new RegExp(`refusing to use ${path} — it is owned by another user`),
+      );
+    }
+    expect(readFileSync(path, 'utf8')).toBe(planted);
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+  });
+
+  it('WRONG OWNER (state dir): refused before the file is looked at', () => {
+    expect(() => makeSlotSecretStore({}, otherOwns('dir') as never)(dir)).toThrow(/the state dir is owned by another user/);
+    expect(() => makeSlotSecretStore({}, otherOwns('dir') as never)(dir, { create: false })).toThrow(/owned by another user/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('WRONG MODE, read-only: a value other users could read is refused, and the file is left as found', () => {
+    const first = makeSlotSecretStore({})(dir)!;
+    chmodSync(first.path, 0o604);
+    expect(() => makeSlotSecretStore({})(dir, { create: false })).toThrow(/other users can read it/);
+    expect(readFileSync(first.path, 'utf8')).toBe(`${first.value}\n`);
+    expect(statSync(first.path).mode & 0o777).toBe(0o604);
+  });
+
+  it('SYMLINK to a file of ours with a valid value: still refused (never followed)', () => {
+    const target = join(dir, 'elsewhere');
+    writeFileSync(target, `${'b'.repeat(64)}\n`, { mode: 0o600 });
+    const stateDir = join(dir, 'state');
+    mkdirSync(stateDir);
+    symlinkSync(target, join(stateDir, SESSIONS_READ_SECRET_FILE));
+    expect(() => makeSlotSecretStore({})(stateDir)).toThrow(/it is a symbolic link/);
+    expect(() => makeSlotSecretStore({})(stateDir, { create: false })).toThrow(/it is a symbolic link/);
+  });
+
+  it('MISSING: a bring-up creates it; a read-only caller gets undefined and nothing is created', () => {
+    expect(makeSlotSecretStore({})(dir, { create: false })).toBeUndefined();
+    expect(readdirSync(dir)).toEqual([]);
+    expect(makeSlotSecretStore({})(dir)).toBeDefined();
+    expect(readdirSync(dir)).toEqual([SESSIONS_READ_SECRET_FILE]);
   });
 });
 

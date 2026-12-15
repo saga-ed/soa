@@ -1,16 +1,15 @@
 # Service identity in a local stack — the mock verifier
 
-Deployed, one Saga service calls another with a token minted by iam-api, sent as
-`x-service-token`, and the callee verifies it. **A local `ss` stack does not run that path.**
-Instead `ss` sets one switch on every process it launches:
+Deployed, one Saga service calls another with a token minted by iam-api, and the callee
+verifies it. **A local `ss` stack does not run that path.** Instead `ss` sets one switch on
+every process it launches:
 
 ```
 SAGA_LOCAL_SERVICE_IDENTITY=mock
 ```
 
-and each API that would otherwise refuse the call binds a **mock verifier**: it takes the
-`x-service-token` value as the caller's client id, verbatim. Callers do not change — locally
-they already send their bare service name (ads-adm-api sends `ads-adm-api`).
+and each API that would otherwise refuse the call binds a local **mock verifier** that needs no
+token. Callers do not change.
 
 No token is minted, iam-api is not involved, and nothing is fetched from outside the slot: no
 cloud login, no credentials on your machine, works offline and in CI.
@@ -19,23 +18,20 @@ cloud login, no credentials on your machine, works offline and in CI.
 
 - **Who binds it:** every stack service with a service-only surface of its own —
   programs-api, authz-api, sessions-api, sis-api, ads-adm-api, chat-api, transcripts-api and
-  insights-api (the [binder table](#the-mock-binders) below). Without it their service-only
-  procedures answer 401. iam-api has no mock: locally it does not read the service header.
+  insights-api (the [binders](#the-mock-binders) below). Without it their service-only
+  procedures answer 401. iam-api has no mock.
 - **A checkout may predate it.** A slot can run any of these from a checkout that has no mock
   yet. That is supported — see [compatibility](#compatibility-a-checkout-without-the-mock).
-- **What it accepts:** a plain client id (letters, digits, `_`, `-`). No header still means
-  401; anything token-shaped is rejected. Per-client allow-lists in the callee keep running
-  on that id.
+- **Per-client allow-lists** in the callee keep running.
 - **The gate is in the service, not in `ss`.** A service binds the mock only when the switch
-  is exactly `mock` **and** the process is a local one (`SAGA_LOCAL=1`, no container or
-  function runtime) **and** real verification is not switched on; otherwise it refuses to
-  boot. Each service logs one warning at start-up when the mock is bound.
+  is exactly `mock` **and** the process is a local one **and** real verification is not
+  switched on; otherwise it refuses to boot. Each service logs one warning at start-up when
+  the mock is bound.
 
 ## Listen address: a mock-verifying service is on loopback only
 
 The mock takes the caller's word for who it is. A service that binds it while listening on
-every interface would let anyone on your network send `x-service-token: <a service name>` and
-reach its service-only operations — on programs-api that includes a write. So whenever a launch
+every interface would let anyone on your network reach its service-only operations. So whenever a launch
 carries the switch, `ss` also tells each service that binds the mock to listen on this machine
 only:
 
@@ -74,35 +70,16 @@ tunnel client forwards to `127.0.0.1`.
 
 ### The mock binders
 
-| Service | Bind host | In its adoption contract | Probe (read-only, identity only) | A checkout without the mock |
-|---|---|---|---|---|
-| programs-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host | `programs.listByOrganization` | refuses the bare name (401) — skipped, "no mock verifier is bound" |
-| authz-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host | `authz.valuesAt` | same |
-| sessions-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host | `sessions.service.orgsByIds` | trusts any header value — skipped, "no mock verifier in this checkout" |
-| ads-adm-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host (plus its own keys) | `service.attendance.getBySessionIds` | trusts any header value — skipped, as above |
-| sis-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host | `portability.describe` | refuses the bare name (401) — skipped |
-| transcripts-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host, `INGEST_CLIENT_IDS` | `sessionMetrics.bySessions` | refuses the bare name (401) — skipped |
-| insights-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host, `INGEST_CLIENT_IDS` | `insights.getSessionSummary` | refuses the bare name (401) — skipped |
-| chat-api | `SAGA_LOCAL_BIND_HOST` | switch, bind host, `INGEST_CLIENT_IDS` | none — its service-only surface is writes only | not probed either way; says so |
-
-Notes on the probes:
-
-- **Each is a read, with ids that match nothing**, and asks one question: is a bare service name
-  taken as an identity?
-- **sessions-api** is probed on a service read gated by identity alone. Its lifecycle read is
-  *also* gated by the [read secret](#the-sessions-read-secret-separate-also-local-only), so it
-  would not isolate the identity check; the probe never sends the secret.
-- **sis-api, transcripts-api, insights-api** keep a per-client allow-list on the probed read.
-  A mock that takes the name answers 403 (identified, then not on the list); without a mock the
-  answer is 401. So for these a 403 counts as "the name was accepted as an identity". On a
-  declared link a 403 is reported as a failure: the allow-list does not name the caller.
-- **chat-api** has no read-only service-only call, so nothing is sent. Its launch plan and
-  recorded launch are still checked.
-
-**`INGEST_CLIENT_IDS`.** The three playback services refuse a caller that is not on their own
-allow-list. `ss` fills it from the service-identity links the manifest declares into each
-(`ServiceDef.callerAllowlistEnv`). No stack service calls them today, so no link is declared and
-the key stays unset; declaring a link is all it takes.
+programs-api, authz-api, sessions-api, ads-adm-api, sis-api, transcripts-api, insights-api and
+chat-api. Each gets `SAGA_LOCAL_BIND_HOST` with the switch, and both are in its adoption
+contract. `ss` checks each one with one read-only, service-only call whose ids match nothing,
+asking one question: is a bare service name taken as an identity? chat-api has no read-only
+service-only call, so it is never asked; its launch plan and recorded launch are still checked.
+Where a binder keeps its own per-client allow-list on the probed call, a 403 counts as "the
+name was taken, then not on the list". The three playback services also have their own caller
+allow-list setting (`ServiceDef.callerAllowlistEnv`), which `ss` fills from the
+service-identity links the manifest declares into each; none is declared today, so it stays
+unset.
 
 ### Compatibility: a checkout without the mock
 
@@ -114,8 +91,8 @@ feature branch. The stack does not break it:
 - **The post-launch check skips it, and says why.** One line per service:
   `service bind: <service> skipped — …`. Nothing is stopped.
   - *It refuses a bare name (401)* — real verification only: "no mock verifier is bound".
-  - *It trusts any header value* — sessions-api and ads-adm-api before their mock accepted the
-    header as-is whenever real verification was off. `ss` tells this apart from a mock that
+  - *It trusts any header value* — sessions-api and ads-adm-api before their mock did so
+    whenever real verification was off. `ss` tells this apart from a mock that
     ignored its bind by sending a second value no mock accepts: an older checkout takes it, a
     mock refuses it. "No mock verifier in this checkout". (This is how those two have always
     run locally; it is not something the stack introduced.)
@@ -151,7 +128,7 @@ environment. Those paths are covered only there.
 
 ## Deployed environments never set the switch
 
-`SAGA_LOCAL` and `SAGA_LOCAL_SERVICE_IDENTITY` are set by `ss` at launch and by nothing else.
+`SAGA_LOCAL_SERVICE_IDENTITY` is set by `ss` at launch and by nothing else.
 They must never appear in an infra template, a workflow, a deploy config, a Dockerfile or an
 entrypoint — and a service that found the switch set outside a local process would refuse to
 start rather than bind the mock.
@@ -172,9 +149,24 @@ running across `ss stack down` and `ss stack restart`.
 - **Any slot-0 launch while the tunnel is running** — a plain `ss stack up`, `ss stack restart`,
   `ss e2e run`, `ss develop …` — does the same, and says the mock is off *because the tunnel is
   attached*. To get the mock back: `ss stack tunnel down`, then relaunch.
-- **`ss stack tunnel up` refuses** (and `up --tunnel` refuses to start the tunnel) while
-  a mock binder was launched with the switch and may still be running. Run
+- **`ss stack tunnel up` refuses** (and `up --tunnel` refuses to start the tunnel) while a
+  mock binder may be verifying with the mock on a slot-0 port. Fail-closed; any one of these
+  refuses:
+  - a recorded launch contract — under the `--state-dir` given **and** the default slot-0 state
+    dir — says it was launched with the switch, and it may still be running;
+  - asked on its slot-0 port (127.0.0.1 and ::1), it takes a bare service name as an identity,
+    whatever any state file says;
+  - the check cannot tell: no answer in time, a server error, a recorded pid alive with nothing
+    on the port, or chat-api listening with no recorded launch saying its switch is off.
+
+  A binder whose checkout predates the mock and trusts any header value is reported, not
+  refused: that is how it behaved before, with or without `ss`. The check runs again right
+  after frpc starts; if a binder appeared meanwhile (a plain `up` racing the attach), the
+  tunnel is taken straight back down (`tunnel.sh down`) and the command fails. Run
   `ss stack down`, then `ss stack up --tunnel`.
+- **A launch that races the tunnel is undone.** Every launch re-reads the tunnel state after
+  each wave; if the tunnel attached while it ran, the mock binders it started are stopped and
+  the launch fails.
 
 The launch commands themselves are not refused; browser-driven flows work as before.
 `--sandbox` keeps the switch. Peer slots (`--slot N`) are never behind the tunnel — it fronts
@@ -183,8 +175,16 @@ binder's adoption contract, so moving between a plain and a tunnelled stack refu
 already-running process instead of adopting it — stop it (`ss stack down`) and re-run.
 `ss stack restart --only` is refused while the tunnel is attached.
 
-`ss` knows the tunnel is running from the pid file `tunnel.sh` writes. A tunnel client started
-by hand, outside `ss stack tunnel` / `tunnel.sh`, is not seen.
+`ss` counts the tunnel as attached when the pid `tunnel.sh` records is alive, **or** any process
+named `frpc` is running (one started by hand included; found through `/proc`, or `pgrep` where
+there is none), **or** the process list cannot be read — then the mock stays off. An unrelated
+`frpc` therefore also turns the mock off; stop it to get the mock back.
+
+What `ss` still cannot see: a tunnel client under another name (an `frpc` binary renamed, or
+another tool — `ssh -R`, a different reverse proxy) started outside `ss`, and processes of
+other users hidden by the kernel (`/proc` mounted with `hidepid`). A mock binder started outside
+`ss` (no recorded contract) is caught by the port check when `tunnel up` runs, but not if it
+starts after the tunnel is already attached.
 
 ## Seeing it
 
@@ -228,17 +228,59 @@ and exits 1 on any failed check.
 
 ## The sessions read secret (separate, also local-only)
 
-sessions-api's lifecycle read (`sessions.lifecycle.batchGet`) is gated by a shared value, not
-by service identity. `ss` generates one value per slot, keeps it in
-`<state dir>/sessions-read-secret` (mode 0600; `ss` refuses a state dir or file it does not
-own, or a symbolic link at that path, rather than read or write through it) and hands it to sessions-api
-(`LIFECYCLE_READ_SHARED_SECRET`) and its readers, connect-api and ads-adm-api
-(`SESSIONS_READ_SECRET`), whenever sessions-api is launching — from `ss stack up`, `ss e2e run`
+sessions-api's lifecycle read is gated by a shared value, not by service identity. `ss`
+generates one value per slot, keeps it in `<state dir>/sessions-read-secret` (mode 0600; `ss`
+refuses a state dir or file it does not own, or a symbolic link at that path, rather than read
+or write through it; a file other users could read is never used — a bring-up replaces it with
+a new value, a read-only caller is refused) and hands it to sessions-api and its readers,
+connect-api and ads-adm-api, each under the setting name it reads, whenever sessions-api is launching — from `ss stack up`, `ss e2e run`
 and `ss develop …` alike. `up` prints the file path, a
 short digest and the holders — never the value; `up --dry-run` prints the same line with each
 holder's env key name and the value masked, and generates nothing. A holder relaunched alone with
 `ss stack restart --only` gets the slot's existing value. The ads-adm attendance sweep is run with
 `ss stack run-job` ([jobs](./jobs.md)), which hands it the slot's value. `SAGA_STACK_SESSIONS_READ_SECRET=off` leaves the
-variables unset.
+value unset.
+
+## What changes for everyone
+
+These apply to a plain `ss stack up` (and the other launch commands) after upgrading, whether or
+not you use any new command. Paths are under `packages/node/saga-stack-cli/`.
+
+1. **The mock binders listen on 127.0.0.1.** Every launch hands the eight binders
+   `SAGA_LOCAL_SERVICE_IDENTITY=mock` and `SAGA_LOCAL_BIND_HOST=127.0.0.1`
+   (`src/core/launch-plan.ts:575`, `src/core/service-identity.ts` `identityLaunchEnv`). Once a
+   binder's checkout honours the bind host it is no longer reachable on the host's LAN address:
+   a phone, VM or container that dials the host's IP breaks.
+2. **A running stack is refused adoption once.** The switch and the bind host are new adoption
+   keys on every binder, and ads-adm-api also gained `AUTHZ_API_CLIENT_BASEURL`
+   (`src/core/manifest/services.ts:208,311,392,492,622,1084,1123,1162`); a read-secret holder
+   adds the secret's digest marker (`src/stack-api.ts:1181`). So the first `up` over a stack
+   started by an older `ss` fails with `refusing to adopt …` — the message now says exactly what
+   to run: `ss stack down` (`--slot N` / `--state-dir <dir>` for another slot), then the same
+   `up` again (`src/runtime/launcher.ts` `downCommand`).
+3. **sessions-api gets a generated read secret.** `up` creates `<stateDir>/sessions-read-secret`
+   and hands it to sessions-api and its readers, so the lifecycle reads switch on
+   (`src/stack-api.ts:1130`, `src/base-command.ts:1245`). Opt out:
+   `SAGA_STACK_SESSIONS_READ_SECRET=off`.
+4. **New post-launch HTTP probes.** After each wave, each mock binder that came up with the
+   switch is asked on this machine's own non-loopback addresses whether it answers a bare
+   service name: sequential per binder, 2 s timeout each (`src/stack-api.ts:1197`,
+   `src/runtime/service-identity.ts:130`). One that answers is stopped and the launch fails.
+5. **The seed changes.** The roster and full profiles gain two online programs-api backfill
+   steps, run with the backfill's apply setting on (`src/core/seed/profiles.ts:60,72`). And any
+   online step whose `requiresServiceUp` names a service that is not in the stack is now skipped
+   rather than run (`src/core/seed/compose-seed-plan.ts:145` — every step, not only the new ones).
+6. **`verify` asks authz-api one more thing.** An extra `GET /health/details` on authz-api, and
+   a porcelain line `authz-programs-projection=…` before `passed=`
+   (`src/commands/stack/verify.ts:226,262`).
+7. **The tunnel is detected more widely** (this follow-up). Any running process named `frpc`,
+   or an unreadable process list, now counts as an attached tunnel, so the mock is off for a
+   slot-0 launch (`src/runtime/tunnel-state.ts:83,159`); `ss stack tunnel up` probes each
+   binder's slot-0 port before and after attaching (`src/base-command.ts:1026`).
+8. **A world- or group-readable read-secret file is replaced** (this follow-up), so its holders
+   are refused adoption once and relaunched (`src/runtime/slot-secret.ts:122`).
+
+The mesh manifest build stays off unless asked for (`--mesh-manifest` or
+`SAGA_STACK_MESH_ON_UP`).
 
 ← [verify](./verify.md) · [tunnel](./tunnel.md) · [jobs](./jobs.md)

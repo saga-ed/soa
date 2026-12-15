@@ -543,15 +543,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // surveys_api_local: the Student Surveys sector's OWN database (sds#495),
     // hosted in this process but never sharing ads_adm's schema.
     databases: ['ads_adm_local', 'ledger_local', 'surveys_api_local'],
-    // Every edge is `s2s`: each of these calls carries ads-adm-api's service
-    // identity (`x-service-token`).
-    //  - programs-api: program display NAMES (`programs.get`, user-or-service) and
-    //    the sweep's district listing (`programs.listByOrganization`, service-only).
-    //    sessions-api projects no display strings, so the occurrence wire's
-    //    programName is only the programId echo (sds#275).
-    //  - iam-api: `service.users.getBulk` (display names for attendance rows).
-    //  - authz-api: `authz.valuesAt`, service-only — the per-program settings
-    //    read. authz-api was already in every ads-adm closure through sessions-api.
+    // Every edge is `s2s`: each of these calls carries ads-adm-api's service identity.
     dependsOn: ['iam-api', 'sessions-api', 'programs-api', 'authz-api'],
     depKinds: { 'iam-api': 's2s', 'sessions-api': 's2s', 'programs-api': 's2s', 'authz-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
@@ -1086,11 +1078,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'transcripts',
     isFrontend: false,
     optional: true,
-    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
-    // caller allow-list: `ss` fills it from the service-identity links declared
-    // into this service (none today, so it stays unset and every caller is
-    // denied by the list, as before). Fingerprinted so a process started with
-    // another list is not adopted.
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
     adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
     bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
     callerAllowlistEnv: 'INGEST_CLIENT_IDS',
@@ -1127,11 +1117,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'insights',
     isFrontend: false,
     optional: true,
-    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
-    // caller allow-list: `ss` fills it from the service-identity links declared
-    // into this service (none today, so it stays unset and every caller is
-    // denied by the list, as before). Fingerprinted so a process started with
-    // another list is not adopted.
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
     adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
     bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
     callerAllowlistEnv: 'INGEST_CLIENT_IDS',
@@ -1168,11 +1156,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'chat',
     isFrontend: false,
     optional: true,
-    // soa#605: a mock binder — see sis-api's note. INGEST_CLIENT_IDS is its own
-    // caller allow-list: `ss` fills it from the service-identity links declared
-    // into this service (none today, so it stays unset and every caller is
-    // denied by the list, as before). Fingerprinted so a process started with
-    // another list is not adopted.
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
     adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
     bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
     callerAllowlistEnv: 'INGEST_CLIENT_IDS',

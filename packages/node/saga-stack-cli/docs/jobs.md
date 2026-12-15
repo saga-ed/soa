@@ -1,8 +1,7 @@
 # Jobs — running a service's short-lived task in a slot
 
-Some of a service's work is not its long-running process. Deployed, it is a short-lived task
-started on a schedule from the same image with a different command — a planning pass, a sweep, a
-nightly sync. `ss stack up` launches each service as one long-running process and never runs
+Some of a service's work is not its long-running process but a short-lived task run from the
+same code with a different command — a planning pass, a sweep, a backfill. `ss stack up` launches each service as one long-running process and never runs
 these. **`ss stack run-job` does**: once, in the foreground, against a slot that is already up.
 
 ```bash
@@ -96,9 +95,9 @@ unset and the command says so.
 | programs-api | `scope-edges-backfill` | re-emit the scope-edge snapshot of every live program, period and pod |
 | programs-api | `school-mapping-snapshot` | emit the program-to-school bindings as one snapshot |
 
-Each sweep job sets `ADS_ADM_ATTENDANCE_SWEEP_ENABLED=true` — without it the entrypoint logs "skipped" and
-exits 0. The sweep's other switches are left alone: export one in your shell to turn it on for a
-run (`--dry-run` lists them and which are set).
+Each sweep job turns on the sweep's own enable setting — without it the entrypoint logs
+"skipped" and exits 0. A job may also list optional settings it reads from your shell;
+`--dry-run` lists them and which are set.
 
 ### Warming authz-api's programs projection
 
@@ -132,8 +131,7 @@ with a message, not failed.
 ## Adding a job
 
 A job is an entry in `src/core/manifest/jobs.ts`: the service it belongs to, an id, a description,
-the command (argv, run from the service's directory — the deployed task's command, relative to
-it), the arguments it accepts, any env beyond the service's own, the built files it needs, any
+the command (argv, run from the service's directory), the arguments it accepts, any env beyond the service's own, the built files it needs, any
 service that must be up beyond the service's own dependencies (`alsoNeeds`), and whether it must
 run without the mock switch (`serviceIdentity: 'off'`). Add
 one only when its entrypoint and arguments are certain from the owning repo's default branch. The

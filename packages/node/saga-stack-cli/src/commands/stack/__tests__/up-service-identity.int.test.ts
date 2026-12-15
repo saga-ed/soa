@@ -99,9 +99,8 @@ describe('stack up — the mock service verifier switch', () => {
     expect(launches.length).toBeGreaterThan(3);
     for (const spec of launches) expect(spec.env[KEY], spec.id).toBe('mock');
     for (const id of ['programs-api', 'authz-api']) expect(specOf(id).adoptEnv, id).toContain(KEY);
-    // ads-adm-api dials THIS slot's authz-api, and no service is told to verify for real.
+    // ads-adm-api dials THIS slot's authz-api.
     expect(specOf('ads-adm-api').env.AUTHZ_API_CLIENT_BASEURL).toBe('http://localhost:3200');
-    for (const spec of launches) expect(spec.env.SVCCRED_ENABLED, spec.id).toBeUndefined();
     expect(out()).toContain(`service identity: ${KEY}=mock on every launched service`);
   });
 

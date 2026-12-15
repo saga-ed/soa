@@ -231,12 +231,13 @@ describe('the env a job gets', () => {
 
 describe('what is shown', () => {
   it('names keys and marks the secret-backed one; NO value appears anywhere', () => {
-    const plan = planJob({ job: sweep, ctx: ctx8(), readSecret: SECRET });
-    const text = [...describeJobPlan(plan, { ADS_ADM_SWEEP_OUTCOMES_ENABLED: 'true' }), JSON.stringify(plan.envReport)].join('\n');
+    // An optional switch read from the caller's shell (an invented name).
+    const plan = planJob({ job: { ...sweep, switches: ['INVENTED_OPTIONAL_SWITCH'] }, ctx: ctx8(), readSecret: SECRET });
+    const text = [...describeJobPlan(plan, { INVENTED_OPTIONAL_SWITCH: 'true' }), JSON.stringify(plan.envReport)].join('\n');
     expect(text).toContain('SESSIONS_READ_SECRET (masked)');
     expect(text).toContain(`(id ${SECRET.id})`);
     expect(text).toContain('ADS_ADM_ATTENDANCE_SWEEP_ENABLED');
-    expect(text).toContain('set in this shell: ADS_ADM_SWEEP_OUTCOMES_ENABLED');
+    expect(text).toContain('set in this shell: INVENTED_OPTIONAL_SWITCH');
     expect(text).not.toContain(SECRET.value);
     // Not one resolved value (URLs, connection strings) is printed either.
     for (const value of Object.values(plan.env)) {

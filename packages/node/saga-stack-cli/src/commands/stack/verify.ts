@@ -92,7 +92,7 @@ export default class StackVerify extends BaseCommand {
     }),
     'service-identity': Flags.boolean({
       description:
-        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee with the caller’s bare name as x-service-token (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.',
+        'mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee carrying the caller’s bare name (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.',
       default: false,
     }),
     'all-slots': Flags.boolean({

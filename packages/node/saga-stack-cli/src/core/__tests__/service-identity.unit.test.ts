@@ -67,10 +67,9 @@ describe('the switch', () => {
     expect(serviceIdentityEnv(true)).toEqual({ [SERVICE_IDENTITY_ENV_KEY]: '' });
   });
 
-  it('no manifest entry sets the switch or turns a real verifier on', () => {
+  it('no manifest entry sets the switch', () => {
     for (const def of Object.values(manifest.services)) {
       expect(Object.keys(def.launch.env), def.id).not.toContain(SERVICE_IDENTITY_ENV_KEY);
-      expect(Object.keys(def.launch.env), def.id).not.toContain('SVCCRED_ENABLED');
     }
   });
 

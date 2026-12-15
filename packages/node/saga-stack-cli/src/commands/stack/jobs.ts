@@ -62,7 +62,6 @@ export default class StackJobs extends BaseCommand {
         command: [...j.command],
         args: (j.args ?? []).map((a) => ({ flag: a.flag, value: a.value?.hint ?? null, description: a.description })),
         switches: [...(j.switches ?? [])],
-        schedule: j.schedule ?? null,
         ready: notHealthy.length === 0,
         notHealthy,
       };
@@ -82,7 +81,7 @@ export default class StackJobs extends BaseCommand {
     }
     const slotFlag = profile.slot > 0 ? ` --slot ${profile.slot}` : '';
     for (const r of rows) {
-      this.log(`${r.ready ? '✓' : '✗'} ${r.service} ${r.job}${r.schedule ? `  (${r.schedule})` : ''}`);
+      this.log(`${r.ready ? '✓' : '✗'} ${r.service} ${r.job}`);
       this.log(`    ${r.description}`);
       for (const a of r.args) this.log(`    -- ${a.flag}${a.value ? ` <${a.value}>` : ''}: ${a.description}`);
       if (!r.ready) this.log(`    not ready in slot ${profile.slot}: ${r.notHealthy.join(', ')} not healthy`);

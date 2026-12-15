@@ -18,6 +18,9 @@ you have to reverse-engineer.
 > [integration](./docs/integration.md) · [instrumentation](./docs/instrumentation.md) ·
 > [service identity](./docs/service-identity.md) · [jobs](./docs/jobs.md) ·
 > [mesh manifest](./docs/mesh-manifest.md)).
+>
+> **Upgrading?** A plain `ss stack up` behaves differently since the local service identity
+> work: see [what changes for everyone](./docs/service-identity.md#what-changes-for-everyone).
 
 ```bash
 ss stack up --only scheduling-api,sessions-api   # boot just those + their deps
@@ -158,11 +161,11 @@ launch + seed. Idempotent (a re-up is a fast no-op) and validated byte-identical
 
 | Command | What it does |
 | --- | --- |
-| **`mesh build`** | Run the separate mesh discovery tool against the checkouts ss resolves for the slot (`--set` / the set bound to `--slot N` / your pins), writing `mesh.json`, `mesh-gaps.json`, `mesh.md` into `<state-dir>/mesh/` (`--out` overrides). Non-strict unless `--strict`; `--dry-run` prints the exact command. Never clones, installs or publishes. |
+| **`mesh build`** | Run the separate mesh discovery tool against the checkouts ss resolves for the slot (`--set` / the set bound to `--slot N` / your pins), writing `mesh.json`, `mesh-gaps.json`, `mesh.md` into `<state-dir>/mesh/` (`--out` overrides). Non-strict (`--allow-partial`; a partial manifest is reported in one line) unless `--strict`; `--dry-run` prints the exact command. Never clones, installs or publishes. |
 | **`mesh status`** | Where the artifact is, when it was built, from which checkouts, and whether any has moved since (read-only). |
 
 `stack up --mesh-manifest` (or `SAGA_STACK_MESH_ON_UP=1`) builds it after a healthy bring-up,
-fail-soft. Tool location: `--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, then `<dev>/town-square-tools`.
+fail-soft. Tool location: `--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, then the conventional sibling checkout under `<dev>`.
 → [docs/mesh-manifest.md](./docs/mesh-manifest.md)
 
 ## `ss e2e …` — flows as data

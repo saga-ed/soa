@@ -1,17 +1,16 @@
 /**
  * Service identity in a synthetic-dev slot (soa#605) — PURE.
  *
- * Deployed, a Saga service calls another with a token minted by iam-api, sent
- * as `x-service-token` and verified by the callee. A slot does NOT run that
- * path. Instead `ss` sets ONE switch on every process it launches:
+ * Deployed, a Saga service calls another with a token minted by iam-api and
+ * verified by the callee. A slot does NOT run that path. Instead `ss` sets ONE
+ * switch on every process it launches:
  *
  *   SAGA_LOCAL_SERVICE_IDENTITY=mock
  *
- * and each API that would otherwise refuse the call binds a MOCK verifier: it
- * takes the `x-service-token` value as the caller's client id, verbatim, with
- * no token, no iam-api round trip and no credentials of any kind. The services
- * gate the mock themselves (legal only in a local process; refused beside
- * `SVCCRED_ENABLED=true`), so the switch is inert anywhere else. Callers do not
+ * and each API that would otherwise refuse the call binds a local MOCK
+ * verifier that needs no token and no credentials of any kind. The services
+ * gate the mock themselves (legal only in a local process, and never beside
+ * real verification), so the switch is inert anywhere else. Callers do not
  * change: they already send their bare service name locally.
  *
  * `ss` never sets the switch on a stack reachable from outside, because a
@@ -48,6 +47,9 @@ import { manifest as defaultManifest } from './manifest/index.js';
 import type { DepKind, Manifest, ServiceBind, ServiceId } from './manifest/index.js';
 
 // ── the switch ───────────────────────────────────────────────────────────────
+
+/** The request header a caller's service identity travels in. */
+export const SERVICE_TOKEN_HEADER = 'x-service-token';
 
 /** The env key every mock-capable service reads (from its raw process env). */
 export const SERVICE_IDENTITY_ENV_KEY = 'SAGA_LOCAL_SERVICE_IDENTITY';
@@ -327,7 +329,7 @@ export function judgeExposure(
       service,
       verdict: 'pre-mock',
       detail:
-        `no mock verifier in this checkout: on ${open.map((o) => o.address).join(', ')} it trusts any x-service-token ` +
+        `no mock verifier in this checkout: on ${open.map((o) => o.address).join(', ')} it trusts any service header ` +
         `value, a malformed one included (${probe.premock}). It reads neither ${SERVICE_IDENTITY_ENV_KEY} nor ` +
         `${BIND_HOST_ENV_KEY} and listens as it did before — nothing to check until its checkout has the mock`,
     };
@@ -479,7 +481,7 @@ export function judgeTunnelBinder(service: ServiceId, obs: TunnelBinderObservati
     if (status >= 500) return out('undecided', `HTTP ${status} on ${address} — cannot tell whether the mock is bound`);
     if (!identified(probe, status)) return out('clear', `a bare service name is refused on ${address} (HTTP ${status})`);
     if (probe.premock !== undefined && malformed !== undefined && 'status' in malformed && tookMalformed(malformed.status)) {
-      return out('pre-mock', `on ${address} it trusts any x-service-token value, a malformed one included (${probe.premock})`);
+      return out('pre-mock', `on ${address} it trusts any service header value, a malformed one included (${probe.premock})`);
     }
     return out('mock', `took a bare service name as an identity on ${address} (HTTP ${status})`);
   });
@@ -529,7 +531,7 @@ export interface MeshLink {
   callee: ServiceId;
   /** How the caller depends on the callee, in the source's own vocabulary. */
   kind: DepKind;
-  /** True when the call carries the CALLER'S OWN service identity (an `x-service-token`). */
+  /** True when the call carries the CALLER'S OWN service identity. */
   serviceIdentity: boolean;
 }
 
@@ -654,24 +656,8 @@ const PROBE_UUID = '00000000-0000-4000-8000-0000000005e0';
 /**
  * Every service that is the callee of a service-identity link. A unit test
  * fails when such a link exists whose callee is missing here, so declaring an
- * `'s2s'` edge without deciding how it is served locally fails the build.
- *
- * Each probe is a service-only read chosen to touch no data (an unknown id, or
- * a call that stops at the allow-list):
- *  - programs-api    `programs.listByOrganization`.
- *  - authz-api       `authz.valuesAt`.
- *  - sessions-api    `sessions.service.orgsByIds` — gated by the service identity
- *                    ALONE. Not the lifecycle read ads-adm-api also makes: that one
- *                    is gated by the sessions read secret, not by identity.
- *  - ads-adm-api     `service.attendance.getBySessionIds`.
- *  - sis-api         `portability.describe` — a static answer behind a one-client
- *                    allow-list no stack service is on, so a mock-bound sis-api
- *                    answers 403 (identified, then denied) and never runs it.
- *  - transcripts-api `sessionMetrics.bySessions` — the partner read; a bare name
- *                    carries no scope, so it stops at 403 the same way.
- *  - insights-api    `insights.getSessionSummary` — behind the caller allow-list
- *                    (`callerAllowlistEnv`): 403 for a name not on it.
- *  - chat-api        none: its service-only procedures are all writes.
+ * `'s2s'` edge without deciding how it is served locally fails the build. Each
+ * probe is a read that touches no data (an id no seed uses).
  */
 export const IDENTITY_TARGETS: Partial<Record<ServiceId, IdentityTarget>> = {
   'programs-api': {
@@ -749,8 +735,7 @@ export function identityGaps(source: LinkSource = manifestLinkSource()): Identit
 }
 
 /**
- * The value a caller sends as `x-service-token` locally: its bare service name
- * (ads-adm-api sends `ads-adm-api`). The mock uses it verbatim as the client id.
+ * The value a caller sends locally: its bare service name.
  */
 export function bareClientId(caller: ServiceId): string {
   return caller;
@@ -817,7 +802,7 @@ export function judgeLink(
       ...base,
       verdict: 'skip',
       detail:
-        `${procedure}: no mock verifier in the callee's checkout — it trusts any x-service-token value, a malformed ` +
+        `${procedure}: no mock verifier in the callee's checkout — it trusts any service header value, a malformed ` +
         `one included (${p.premock}); the call works, the mock is not what is serving it`,
     };
   }
@@ -895,8 +880,8 @@ export function judgeBinder(
   const malformedTaken = obs.malformedStatus === 403 ? probe.forbidden === 'identified' : tookMalformed(obs.malformedStatus);
   if (malformedTaken) {
     return probe.premock !== undefined
-      ? out('skip', `no mock verifier in this checkout — it trusts any x-service-token value, a malformed one included (${probe.premock})`)
-      : out('fail', `a malformed x-service-token value was taken as an identity (HTTP ${obs.malformedStatus}) — the header is not checked by a mock verifier`);
+      ? out('skip', `no mock verifier in this checkout — it trusts any service header value, a malformed one included (${probe.premock})`)
+      : out('fail', `a malformed service header value was taken as an identity (HTTP ${obs.malformedStatus}) — the header is not checked by a mock verifier`);
   }
   if (!refused(obs.bareStatus)) {
     return out('fail', `a bare client id is accepted (HTTP ${obs.namedStatus}) but a call with NO header was not refused (${obs.bareStatus === 0 ? 'unreachable' : `HTTP ${obs.bareStatus}`})`);

@@ -1,8 +1,7 @@
 /**
  * The per-link service-identity check (soa#605) — the HTTP half of
  * `ss stack verify --service-identity`. Two GETs per link against the callee's
- * service-only probe: one carrying the caller's bare name as `x-service-token`,
- * one with no header. No token is minted and nothing is read from anywhere but
+ * service-only probe: one carrying the caller's bare name, one with no header. No token is minted and nothing is read from anywhere but
  * the slot's own processes.
  */
 
@@ -10,6 +9,7 @@ import { networkInterfaces } from 'node:os';
 import {
   IDENTITY_TARGETS,
   MALFORMED_CLIENT_ID,
+  SERVICE_TOKEN_HEADER,
   VERIFY_CLIENT_ID,
   bareClientId,
   identityLinks,
@@ -68,9 +68,9 @@ export async function checkLinks(
       if ('unprobed' in target) return { ...link, verdict: 'skip', detail: `not probed: ${target.unprobed}` };
       const url = `${baseUrl(link.callee)}${target.probe.path}`;
       const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
-        status(url, { 'x-service-token': bareClientId(link.caller) }),
+        status(url, { [SERVICE_TOKEN_HEADER]: bareClientId(link.caller) }),
         status(url, {}),
-        target.probe.premock === undefined ? undefined : status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
+        target.probe.premock === undefined ? undefined : status(url, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }),
       ]);
       return judgeLink(link, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
@@ -94,9 +94,9 @@ export async function checkBinders(
       if (target === undefined || !('probe' in target)) return null;
       const url = `${baseUrl(id)}${target.probe.path}`;
       const [namedStatus, bareStatus, malformedStatus] = await Promise.all([
-        status(url, { 'x-service-token': VERIFY_CLIENT_ID }),
+        status(url, { [SERVICE_TOKEN_HEADER]: VERIFY_CLIENT_ID }),
         status(url, {}),
-        status(url, { 'x-service-token': MALFORMED_CLIENT_ID }),
+        status(url, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }),
       ]);
       return judgeBinder(id, target.probe, { namedStatus, bareStatus, malformedStatus });
     }),
@@ -154,7 +154,7 @@ export function makeMockExposureProbe(
     const probe = target.probe;
     const caller = identityLinks(manifestLinkSource()).find((l) => l.callee === service)?.caller ?? service;
     const ask = (address: string, token: string): Promise<number> =>
-      fetchFn(`http://${address}:${port}${probe.path}`, { 'x-service-token': token }).catch(() => 0);
+      fetchFn(`http://${address}:${port}${probe.path}`, { [SERVICE_TOKEN_HEADER]: token }).catch(() => 0);
     const observations = await Promise.all(
       hosts().map(async (address) => {
         const status = await ask(address, bareClientId(caller));
@@ -223,9 +223,9 @@ export function makeTunnelBinderProbe(fetchFn: OutcomeFetch = makeRealOutcomeFet
         }
         const probe = target.probe;
         const caller = identityLinks(manifestLinkSource()).find((l) => l.callee === service)?.caller ?? service;
-        const outcome = await fetchFn(`${base}${probe.path}`, { 'x-service-token': bareClientId(caller) });
+        const outcome = await fetchFn(`${base}${probe.path}`, { [SERVICE_TOKEN_HEADER]: bareClientId(caller) });
         const again = probe.premock !== undefined && 'status' in outcome && outcome.status !== 401 && outcome.status !== 403;
-        return { address, outcome, ...(again ? { malformed: await fetchFn(`${base}${probe.path}`, { 'x-service-token': MALFORMED_CLIENT_ID }) } : {}) };
+        return { address, outcome, ...(again ? { malformed: await fetchFn(`${base}${probe.path}`, { [SERVICE_TOKEN_HEADER]: MALFORMED_CLIENT_ID }) } : {}) };
       }),
     );
     return judgeTunnelBinder(service, { named, pidAlive: ctx.pidAlive, recorded: ctx.recorded });

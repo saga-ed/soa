@@ -110,7 +110,7 @@ ss mesh diff --out /tmp/my-mesh              # <dir>/mesh.json
 ss mesh diff --manifest ./mesh.json          # any mesh.json
 ss mesh diff --all                           # also list matches and items outside the stack
 ss mesh diff --output-json                   # the whole report (versioned shape, below)
-ss mesh diff --exit-code                     # exit 1 when there is drift within the stack
+ss mesh diff --exit-code                     # exit 18 when there is drift within the stack
 ```
 
 **Names.** ss and the manifest mostly use the same names. The few that differ are one table in
@@ -136,7 +136,12 @@ signed in with `service-token` ↔ `s2s`; `none` / `user-cookie` ↔ `url`; `unk
 `service-identity-possible`, `token-mint` and `verifies-keyset` fit either `s2s` or `url`. A
 service is a frontend in ss when the member's kind is `web`. Jobs pair on (service, id) ↔
 (member, id); ss jobs carry no kind, so a job is never a kind mismatch. Identity targets (the
-`IDENTITY_TARGETS` keys) pair with the callees of `service-token` calls.
+`IDENTITY_TARGETS` keys) follow the same map: a target matches when some call to it may be
+`s2s` (any call that fits `s2s` above), and a callee the manifest lists without an ss target is
+manifest-only only when a call to it is certainly `s2s` (`service-token`). Each ss link first
+takes the manifest entries of its own family on its pair (service call, event or browser); only
+a link left with none takes another family's as a kind mismatch, so the result does not depend
+on the order of ss's lists. A link, job or target listed twice in ss counts once.
 
 **Coverage first.** The report's first line is the manifest's coverage. A repository counts as
 read when it is in `coverage.repos_read` and in neither `repos_absent` nor `repos_out_of_step`;
@@ -147,25 +152,35 @@ only, not owners. A schema_version 1 manifest has no coverage block: the coverag
 **unknown**, never complete, and a repository counts as read only if the manifest's inputs or
 members name it.
 
+Against a small synthetic manifest (`example-org/*`, one repository read, `coach` absent):
+
 ```
 mesh manifest is PARTIAL: 1 repository absent, 0 out of step; absent: coach — ss-only items from those repositories are reported as unknown, not drift
-mesh diff: 12 match, 27 ss-only, 2 manifest-only in the stack, 1 kind mismatch, 38 unknown (repository not read); 2 manifest-only outside the stack
+mesh diff: 5 match, 11 ss-only, 1 manifest-only in the stack, 0 kind mismatch, 62 unknown (repository not read); 2 manifest-only outside the stack
 unmapped ss names (no member, not guessed): …
 ss-only (in ss, not in the manifest):
-  link      sessions-api -> authz-api: ss url
-kind mismatch (same ends, different kind):
-  link      sis-api -> iam-api: ss s2s; manifest call/user-cookie
-…
+  service   transcripts-api (maps to no member)
+  …
+manifest-only, within the stack:
+  job       programs-api/example-backfill (scheduled)
+unknown (repository not read — not drift):
+  service   coach-api [coach not read]
+  …
+outside the stack: 2 manifest-only item(s) not listed (--all to list)
 ```
 
 | Exit | Meaning |
 |---|---|
 | 0 | the report was printed (drift or not) |
-| 1 | `--exit-code` and there is drift within the stack (`unknown` does not count) |
+| 1 | an uncaught error (oclif's own; never drift) |
 | 2 | usage error (e.g. `--out` with `--manifest`) |
 | 15 | no manifest — one line: build one with `ss mesh build` |
 | 16 | the manifest cannot be read, or is not a JSON object |
 | 17 | wrong schema: no integer `schema_version` of 1 or more, or a list that is not a list |
+| 18 | `--exit-code` and there is drift within the stack (`unknown` does not count) |
+
+On 15, 16 and 17 the message goes to stderr; with `--output-json` it is one JSON object on
+stdout instead: `{ "version": 1, "error": "no-manifest|unreadable|wrong-schema", "exit": 15, "message": "…" }`.
 
 Later schema versions only add fields, so any `schema_version` ≥ 1 is read and unknown keys are
 ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.ts`):

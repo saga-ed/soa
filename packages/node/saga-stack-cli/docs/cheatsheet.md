@@ -162,7 +162,7 @@ ss mesh build --slot 3        # tool run against slot 3's checkouts → /tmp/sds
 ss mesh build --dry-run       # the exact tool command, nothing run
 ss mesh status --slot 3       # built when, from which checkouts, stale?
 ss mesh diff --slot 3         # ss's own lists vs the manifest: drift report, writes nothing
-ss mesh diff --exit-code      # …exit 1 when there is drift within the stack
+ss mesh diff --exit-code      # …exit 18 when there is drift within the stack
 ss stack up --set feat-sched --mesh-manifest   # opt-in build after a healthy up (fail-soft)
 ```
 

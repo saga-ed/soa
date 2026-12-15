@@ -372,8 +372,9 @@ export const TUNNEL_NOTICE =
 
 /** The one line a launch prints when it was not asked for a tunnel but one is attached. */
 export const TUNNEL_ATTACHED_NOTICE =
-  `service identity: the mock verifier is OFF because the tunnel is attached (its frpc process is running, so ` +
-  `${SERVICE_IDENTITY_ENV_KEY} is not set) — ${REFUSED} To get it back: \`ss stack tunnel down\`, then relaunch.`;
+  `service identity: the mock verifier is OFF because the tunnel is attached or cannot be ruled out (an frpc ` +
+  `process is running, or the process list could not be read), so ${SERVICE_IDENTITY_ENV_KEY} is not set — ${REFUSED} ` +
+  'To get it back: `ss stack tunnel down` (or stop the frpc process), then relaunch.';
 
 /**
  * Does a recorded adopt contract (the launcher's `<id>.env-contract` body: a
@@ -397,6 +398,120 @@ export function tunnelRefusal(services: readonly string[]): string {
     `${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} (the local mock service verifier) and may still be running — ` +
     'a mock-verifying process must not sit behind a public name. Run `ss stack down`, then `ss stack up --tunnel` ' +
     '(it relaunches every service with the mock off, then starts the tunnel).'
+  );
+}
+
+// ── attaching the tunnel: is a mock binder listening on a slot-0 port? ───────
+
+/** One HTTP answer, as the tunnel check sees it. */
+export type HttpOutcome =
+  /** Nothing listens there (connection refused, or the address does not exist on this machine). */
+  | { absent: true }
+  /** Something is there but the answer could not be read (timeout, reset, …). */
+  | { error: string }
+  | { status: number };
+
+/**
+ * What one mock binder at its slot-0 port told the tunnel check:
+ *  - `absent`    — nothing listens on the port and nothing says it should;
+ *  - `clear`     — it answers, and a bare service name is refused: no mock bound;
+ *  - `pre-mock`  — it trusts ANY header value, a malformed one included: its
+ *                  checkout predates the mock (how it behaved before this
+ *                  change; reported, not refused);
+ *  - `mock`      — it took a bare service name as an identity: REFUSE;
+ *  - `undecided` — the check could not tell (no answer, a server error, a
+ *                  recorded pid alive but nothing on the port): REFUSE.
+ */
+export type TunnelBinderVerdict = 'absent' | 'clear' | 'pre-mock' | 'mock' | 'undecided';
+
+export interface TunnelBinderCheck {
+  service: ServiceId;
+  verdict: TunnelBinderVerdict;
+  /** What happened, in words. Never a header value. */
+  detail: string;
+}
+
+/** What the runtime observed for one binder, on each loopback address. */
+export interface TunnelBinderObservation {
+  /** Per address: the answer to the probe carrying a bare service name (or, for an unprobed binder, to its health path). */
+  named: ReadonlyArray<{ address: string; outcome: HttpOutcome; malformed?: HttpOutcome }>;
+  /** A recorded pid for this service is alive (in the given or the default slot-0 state dir). */
+  pidAlive: boolean;
+  /**
+   * What the recorded launch contracts say about the switch: `mock`, `off`
+   * (recorded empty), or `null` when no contract was found.
+   */
+  recorded: 'mock' | 'off' | null;
+}
+
+/** The switch as one recorded contract body has it: `mock`, `off` (present but not mock), or `null` (no record). */
+export function recordedSwitch(body: string | null): 'mock' | 'off' | null {
+  if (body === null) return null;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown> | null;
+    if (parsed === null || typeof parsed !== 'object' || !(SERVICE_IDENTITY_ENV_KEY in parsed)) return null;
+    return parsed[SERVICE_IDENTITY_ENV_KEY] === SERVICE_IDENTITY_MOCK ? 'mock' : 'off';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Judge one mock binder for `tunnel up` (PURE). Fails closed: every answer that
+ * is not provably "no mock here" or "nothing here" is `mock` or `undecided`,
+ * and both refuse the tunnel.
+ */
+export function judgeTunnelBinder(service: ServiceId, obs: TunnelBinderObservation): TunnelBinderCheck {
+  const target = IDENTITY_TARGETS[service];
+  const out = (verdict: TunnelBinderVerdict, detail: string): TunnelBinderCheck => ({ service, verdict, detail });
+  const per = obs.named.map(({ address, outcome, malformed }): TunnelBinderCheck => {
+    if ('absent' in outcome) return out('absent', `nothing listens on ${address}`);
+    if ('error' in outcome) return out('undecided', `no readable answer on ${address} (${outcome.error})`);
+    const status = outcome.status;
+    if (target === undefined || 'skip' in target) return out('clear', `no mock verifier (HTTP ${status} on ${address})`);
+    if ('unprobed' in target) {
+      // Listening, and there is no read-only call to ask it with: only its recorded launch can say.
+      if (obs.recorded === 'off') return out('clear', `listening on ${address}; its recorded launch has the switch off`);
+      if (obs.recorded === 'mock') return out('mock', `listening on ${address}; its recorded launch carries ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK}`);
+      return out('undecided', `listening on ${address}, it has no read-only probe, and no recorded launch (in the state dirs checked) says the mock is off`);
+    }
+    const probe = target.probe;
+    if (status >= 500) return out('undecided', `HTTP ${status} on ${address} — cannot tell whether the mock is bound`);
+    if (!identified(probe, status)) return out('clear', `a bare service name is refused on ${address} (HTTP ${status})`);
+    if (probe.premock !== undefined && malformed !== undefined && 'status' in malformed && tookMalformed(malformed.status)) {
+      return out('pre-mock', `on ${address} it trusts any x-service-token value, a malformed one included (${probe.premock})`);
+    }
+    return out('mock', `took a bare service name as an identity on ${address} (HTTP ${status})`);
+  });
+  for (const v of ['mock', 'undecided', 'pre-mock', 'clear'] as const) {
+    const hit = per.filter((c) => c.verdict === v);
+    if (hit.length > 0) return out(v, hit.map((c) => c.detail).join('; '));
+  }
+  if (obs.pidAlive) {
+    return out('undecided', 'its recorded pid is alive but nothing answers on its port (still starting, or listening elsewhere)');
+  }
+  return out('absent', per.map((c) => c.detail).join('; ') || 'not asked');
+}
+
+/** Why attaching the tunnel is refused after the per-binder check, and what to do instead. */
+export function tunnelBinderRefusal(checks: readonly TunnelBinderCheck[]): string {
+  const lines = checks.map((c) => `  ${c.service}: ${c.verdict === 'mock' ? 'mock verifier bound' : 'cannot tell'} — ${c.detail}`);
+  return [
+    'refusing to attach the tunnel: a mock binder on a slot-0 port is (or cannot be ruled out to be) verifying with the ' +
+      'local mock — a mock-verifying process must not sit behind a public name.',
+    ...lines,
+    'Run `ss stack down`, then `ss stack up --tunnel` (it relaunches every service with the mock off, then starts the tunnel). ' +
+      'If the stack was launched with --state-dir, pass the same --state-dir to `ss stack tunnel up`.',
+  ].join('\n');
+}
+
+/** Why a launch that carried the mock is undone because the tunnel attached while it ran. */
+export function tunnelRaceRefusal(services: readonly string[], stopped: boolean): string {
+  return (
+    `the tunnel attached while this launch was running: ${services.join(', ')} ${services.length === 1 ? 'was' : 'were'} ` +
+    `launched with ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} and would now sit behind a public name. ` +
+    `${stopped ? 'They have been stopped.' : 'ss could NOT stop every one of them — stop them now (`ss stack down`).'} ` +
+    'Relaunch with the tunnel attached (`ss stack up --tunnel`), or take the tunnel down first.'
   );
 }
 

@@ -52,15 +52,16 @@ import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
 import { makeSlotSecretStore } from './runtime/slot-secret.js';
 import type { SlotSecretStore } from './runtime/slot-secret.js';
-import { makeMockExposureProbe, makeRealIdentityFetch, makeRealJsonFetch } from './runtime/service-identity.js';
-import type { IdentityFetch, JsonFetch, MockExposureProbe } from './runtime/service-identity.js';
+import { makeMockExposureProbe, makeRealIdentityFetch, makeRealJsonFetch, makeTunnelBinderProbe } from './runtime/service-identity.js';
+import type { IdentityFetch, JsonFetch, MockExposureProbe, TunnelBinderProbe } from './runtime/service-identity.js';
 import { makeTunnelState } from './runtime/tunnel-state.js';
 import type { TunnelState } from './runtime/tunnel-state.js';
 import { makeProcessInterrupt, makeRealJobRunner } from './runtime/job-runner.js';
 import type { Interrupt, JobRunner } from './runtime/job-runner.js';
 import type { LaunchContext } from './core/launch-plan.js';
-import { tunnelRefusal } from './core/service-identity.js';
+import { mockBinders, recordedSwitch, tunnelBinderRefusal, tunnelRefusal } from './core/service-identity.js';
 import { getService } from './core/manifest/index.js';
+import type { ServiceId } from './core/manifest/index.js';
 import { resolveIamUrl } from './core/login.js';
 import type { RepoKey as ManifestRepoKey } from './core/manifest/index.js';
 import type { RecordUp, Runtime } from './stack-api.js';
@@ -976,21 +977,87 @@ export abstract class BaseCommand extends Command {
     return slot === 0 && this.getTunnelState().live();
   }
 
+  /** The per-binder HTTP check `refuseTunnelOverMock` runs on every slot-0 binder port (soa#605). */
+  protected getTunnelBinderProbe(): TunnelBinderProbe {
+    return makeTunnelBinderProbe();
+  }
+
   /**
-   * Refuse to attach the tunnel while a mock-capable service that was launched
-   * WITH the switch may still be running (soa#605) — called before every
-   * `tunnel.sh up`. "May still be running" = its recorded pid is alive, or its
-   * slot-0 health endpoint answers (a watch child can outlive its recorded pid).
+   * Refuse to attach the tunnel while a mock binder may be verifying with the
+   * mock on a slot-0 port (soa#605) — called before every `tunnel.sh up`, and
+   * again right after it. Fails closed; three independent signals, any one refuses:
+   *  1. a recorded contract (under `stateDir` AND the default slot-0 state dir,
+   *     whatever `--state-dir` was given) says it was launched with the switch,
+   *     and its recorded pid is alive or its health endpoint answers;
+   *  2. asked on its slot-0 port, it takes a bare service name as an identity,
+   *     whatever any state file says;
+   *  3. the check cannot tell (no answer, a server error, a recorded pid alive
+   *     with nothing on the port, an unprobed binder listening with no record
+   *     that its switch is off).
+   * A checkout that predates the mock and trusts any header value is reported,
+   * not refused: that is how it behaved before this change, with or without ss.
    */
   protected async refuseTunnelOverMock(stateDir: string): Promise<void> {
+    const problem = await this.tunnelOverMockProblem(stateDir);
+    if (problem !== null) this.error(problem);
+  }
+
+  /**
+   * Attach the tunnel (`tunnel.sh up`) with the mock refusal on BOTH sides of it
+   * (soa#605): refuse before; after, check again, and if a mock binder appeared
+   * while frpc came up (an `up` racing this attach), take the tunnel straight back
+   * down with `tunnel.sh down` and fail. Stopping the tunnel this command just
+   * started is the safe undo: it never touches processes another command owns.
+   */
+  protected async attachTunnelGuarded(
+    stateDir: string,
+    spec: { cwd: string; command: string; args: string[]; env: Record<string, string> },
+    flags: WorkspaceFlags,
+  ): Promise<void> {
+    await this.refuseTunnelOverMock(stateDir);
+    await this.runVendor(spec, flags);
+    const after = await this.tunnelOverMockProblem(stateDir);
+    if (after === null) return;
+    await this.runVendor({ ...spec, args: ['down'] }, flags, { propagateExit: false });
+    this.error(`the tunnel was taken down again (\`tunnel.sh down\`): a mock binder came up while it attached.\n${after}`);
+  }
+
+  /** `refuseTunnelOverMock` as a value: the refusal text, or null when the tunnel may attach. */
+  protected async tunnelOverMockProblem(stateDir: string): Promise<string | null> {
+    const dirs = [...new Set([stateDir, deriveInstance({ slot: 0 }).stateDir])];
+    const state = this.getTunnelState();
     const prober = this.getProber();
-    const running: string[] = [];
-    for (const { id, pidAlive } of this.getTunnelState().mockLaunched(stateDir)) {
-      const def = getService(id);
-      const healthUrl = `http://localhost:${def.port}/${def.healthPath.replace(/^\/+/, '')}`;
-      if (pidAlive || (await prober.probe(healthUrl)).ok) running.push(id);
+
+    // 1. recorded contracts (the check this command always made), over every dir.
+    const recordedRunning = new Set<ServiceId>();
+    for (const dir of dirs) {
+      for (const { id, pidAlive } of state.mockLaunched(dir)) {
+        if (recordedRunning.has(id)) continue;
+        const def = getService(id);
+        const healthUrl = `http://localhost:${def.port}/${def.healthPath.replace(/^\/+/, '')}`;
+        if (pidAlive || (await prober.probe(healthUrl)).ok) recordedRunning.add(id);
+      }
     }
-    if (running.length > 0) this.error(tunnelRefusal(running));
+    if (recordedRunning.size > 0) return tunnelRefusal([...recordedRunning]);
+
+    // 2 + 3. every binder, on its slot-0 port, whatever was recorded.
+    const probe = this.getTunnelBinderProbe();
+    const checks = await Promise.all(
+      mockBinders().map((id) => {
+        const def = getService(id);
+        const recorded = dirs.map((d) => recordedSwitch(state.contract(d, id)));
+        return probe(id, def.port, {
+          pidAlive: dirs.some((d) => state.servicePidAlive?.(d, id) ?? false),
+          recorded: recorded.includes('mock') ? 'mock' : recorded.includes('off') ? 'off' : null,
+          healthPath: def.healthPath,
+        });
+      }),
+    );
+    for (const c of checks.filter((x) => x.verdict === 'pre-mock')) {
+      this.warn(`${c.service}: no mock verifier in its checkout, but ${c.detail} — it is reachable that way behind the tunnel, as before`);
+    }
+    const refuse = checks.filter((c) => c.verdict === 'mock' || c.verdict === 'undecided');
+    return refuse.length > 0 ? tunnelBinderRefusal(refuse) : null;
   }
 
   /** The HTTP seam for `stack verify --service-identity` (soa#605). */
@@ -1180,6 +1247,8 @@ export abstract class BaseCommand extends Command {
       sessionsReadSecretExisting: () => this.getSlotSecretStore()(stateDir, { create: false }),
       // soa#605: a mock binder that answers beyond loopback is stopped, launch failed.
       mockExposure: this.getMockExposureProbe(),
+      // soa#605: the tunnel attaching WHILE a mock launch runs undoes it (stack-api).
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

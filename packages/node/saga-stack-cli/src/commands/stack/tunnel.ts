@@ -24,10 +24,12 @@
  * vendored copy (`vendor/.vms-moniker`) rather than in the soa checkout. The
  * flag→argv/env mapping (`flagMap.tunnel`) is unchanged; only the path is repointed.
  *
- * MOCK SERVICE VERIFIER (soa#605): `up` REFUSES while programs-api or authz-api was
- * launched with `SAGA_LOCAL_SERVICE_IDENTITY=mock` and may still be running — the
- * stack has to be relaunched with `ss stack up --tunnel` first. See
- * docs/service-identity.md.
+ * MOCK SERVICE VERIFIER (soa#605): `up` REFUSES while any service that binds the
+ * local mock verifier may be verifying with it on a slot-0 port — decided by
+ * asking each one on its port (whatever the state files say), plus the recorded
+ * launch contracts; a check that cannot tell refuses. It checks again after frpc
+ * starts and takes the tunnel back down if one appeared. The stack has to be
+ * relaunched with `ss stack up --tunnel` first. See docs/service-identity.md.
  *
  *   node bin/dev.js stack tunnel up
  *   node bin/dev.js stack tunnel status
@@ -79,12 +81,14 @@ export default class StackTunnel extends BaseCommand {
     // Reuse the pure flag→argv/env mapping, but RESOLVE + RUN the VENDORED copy
     // (vendor/tunnel.sh) instead of soa's tools/synthetic-dev/tunnel.sh.
     const plan = flagMap.tunnel(args.verb as TunnelVerb, { vmsBase: flags['vms-base'] });
-    // soa#605: `up` on its own is a (re)attach — it must not put a service that was
-    // launched with the mock service verifier behind a public name.
-    if (args.verb === 'up') {
-      await this.refuseTunnelOverMock(flags['state-dir'] ?? deriveInstance({ slot: 0 }).stateDir);
-    }
     const script = resolveVendorScript('tunnel.sh');
-    await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
+    const spec = { cwd: dirname(script), command: script, args: plan.args, env: plan.env };
+    // soa#605: `up` on its own is a (re)attach — it must not put a service that
+    // verifies with the mock behind a public name (checked before AND after).
+    if (args.verb === 'up') {
+      await this.attachTunnelGuarded(flags['state-dir'] ?? deriveInstance({ slot: 0 }).stateDir, spec, flags);
+      return;
+    }
+    await this.runVendor(spec, flags);
   }
 }

@@ -301,6 +301,7 @@ export default class E2eRun extends BaseCommand {
       slotSecretStore: this.getSlotSecretStore(),
       tunnelAttached: this.tunnelAttached(profile.slot),
       mockExposure: this.getMockExposureProbe(),
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       // Native-prep seams (built always; since FLIP 3 buildStackContext wires them
       // into the runtime at EVERY slot — including slot 0 — so the native StackApi.up
       // runs R2 provision + R3 migrate before launch+seed regardless of slot).

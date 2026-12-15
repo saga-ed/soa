@@ -771,9 +771,9 @@ export default class StackUp extends BaseCommand {
       const script = resolveVendorScript('tunnel.sh');
       const plan = flagMap.tunnel('up');
       // soa#605: a mock-capable service OUTSIDE this launch set (e.g. `--only`) that an
-      // earlier plain `up` started with the mock switch must not end up behind the tunnel.
-      await this.refuseTunnelOverMock(flags['state-dir'] ?? profile.stateDir);
-      await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
+      // earlier plain `up` started with the mock switch must not end up behind the
+      // tunnel — checked before frpc starts and again after (a racing `up`).
+      await this.attachTunnelGuarded(flags['state-dir'] ?? profile.stateDir, { cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
       this.log(`tunnel mode: browser plane at https://<svc>.${overlays.tunnel.domain}`);
     }
 

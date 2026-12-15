@@ -163,6 +163,7 @@ launch + seed. Idempotent (a re-up is a fast no-op) and validated byte-identical
 | --- | --- |
 | **`mesh build`** | Run the separate mesh discovery tool against the checkouts ss resolves for the slot (`--set` / the set bound to `--slot N` / your pins), writing `mesh.json`, `mesh-gaps.json`, `mesh.md` into `<state-dir>/mesh/` (`--out` overrides). Non-strict (`--allow-partial`; a partial manifest is reported in one line) unless `--strict`; `--dry-run` prints the exact command. Never clones, installs or publishes. |
 | **`mesh status`** | Where the artifact is, when it was built, from which checkouts, and whether any has moved since (read-only). |
+| **`mesh diff`** | How ss's hand-written services, links, jobs and identity targets differ from the built manifest: match / ss-only / manifest-only / kind mismatch / unknown (repository not read). Read-only, writes nothing, changes no list; `--all`, `--output-json`, `--exit-code`. |
 
 `stack up --mesh-manifest` (or `SAGA_STACK_MESH_ON_UP=1`) builds it after a healthy bring-up,
 fail-soft. Tool location: `--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, then the conventional sibling checkout under `<dev>`.

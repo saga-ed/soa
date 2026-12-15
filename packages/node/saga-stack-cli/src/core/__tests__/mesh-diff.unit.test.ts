@@ -1,0 +1,456 @@
+/**
+ * soa#605 step 1 — the pure `ss mesh diff` comparison (core/mesh-diff.ts).
+ *
+ * Every fixture is a small SYNTHETIC manifest written here by hand, with
+ * made-up members (`example-*`) and service names already public in this
+ * package. Covers: every bucket, the name table, aliases, the stack / outside
+ * scope split, partial coverage (and the unknown bucket), jobs, identity
+ * targets, the kind map, a wrong schema version, and a schema_version 1
+ * manifest (no coverage block → coverage unknown).
+ */
+
+import { describe, expect, it } from 'vitest';
+import { manifestJobSource } from '../jobs.js';
+import { manifest } from '../manifest/index.js';
+import {
+  MESH_DIFF_REPORT_VERSION,
+  SS_TO_MESH_NAMES,
+  compatibleSsKinds,
+  coverageLine,
+  diffMesh,
+  mapNames,
+  parseMeshManifest,
+  renderMeshDiff,
+  ssMeshDiffLists,
+  summaryLine,
+} from '../mesh-diff.js';
+import type { MeshDiffLists, MeshManifestView } from '../mesh-diff.js';
+import { IDENTITY_TARGETS, UNORDERED_LINKS, manifestLinkSource } from '../service-identity.js';
+
+const SHA = 'a'.repeat(40);
+
+type Raw = Record<string, unknown>;
+
+function member(id: string, repo: string, extra: Raw = {}): Raw {
+  return { id, also_known_as: [], kind: 'service', repo: `example-org/${repo}`, ...extra };
+}
+
+function link(from: string, to: string, kind: string, signIn: string, extra: Raw = {}): Raw {
+  return { from, to, kind, sign_in: signIn, via: { settings: ['X_URL'] }, envs: ['dev'], conditional: false, origin: 'template', ...extra };
+}
+
+/** A synthetic v2 manifest; repos `alpha` and `beta` read, complete. */
+function v2(over: Raw = {}): Raw {
+  return {
+    schema_version: 2,
+    visibility: 'private',
+    generated_at: '2026-01-02T03:04:05Z',
+    coverage: {
+      state: 'complete',
+      repos_absent: [],
+      repos_out_of_step: [],
+      out_of_step_entries: 0,
+      not_applicable_entries: 0,
+      repos_read: [
+        { repo: 'example-org/alpha', commit: SHA },
+        { repo: 'example-org/beta', commit: 'unpinned' },
+      ],
+    },
+    generator: { name: 'mesh', version: '0.1.0', assumptions: [] },
+    inputs: [],
+    members: [],
+    links: [],
+    browser_links: [],
+    jobs: [],
+    not_links: [],
+    datastores: [],
+    externals: [],
+    ...over,
+  };
+}
+
+function parse(raw: Raw): MeshManifestView {
+  const r = parseMeshManifest(JSON.stringify(raw));
+  if (!r.ok) throw new Error(r.message);
+  return r.manifest;
+}
+
+/** Synthetic ss lists over public service names, all in repos alpha / beta. */
+function lists(over: Partial<MeshDiffLists> = {}): MeshDiffLists {
+  return {
+    services: [
+      { id: 'iam-api', repo: 'alpha', isFrontend: false },
+      { id: 'sessions-api', repo: 'beta', isFrontend: false },
+      { id: 'programs-api', repo: 'beta', isFrontend: false },
+    ],
+    links: [],
+    jobs: [],
+    identityTargets: [],
+    ...over,
+  };
+}
+
+const MEMBERS = [member('iam-api', 'alpha'), member('sessions-api', 'beta'), member('programs-api', 'beta')];
+
+describe('parseMeshManifest', () => {
+  it('reads a v2 manifest (coverage, members, links, browser links, jobs)', () => {
+    const m = parse(v2({ members: MEMBERS, links: [link('sessions-api', 'iam-api', 'call', 'none', { to_read: false })] }));
+    expect(m.schemaVersion).toBe(2);
+    expect(m.coverage?.state).toBe('complete');
+    expect(m.coverage?.repos_read.map((r) => r.repo)).toEqual(['example-org/alpha', 'example-org/beta']);
+    expect(m.links[0]).toMatchObject({ from: 'sessions-api', to: 'iam-api', kind: 'call', sign_in: 'none', to_read: false });
+  });
+
+  it('refuses a wrong schema_version (missing, 0, a string) as `schema`', () => {
+    for (const v of [undefined, 0, '2', 1.5]) {
+      const r = parseMeshManifest(JSON.stringify({ ...v2(), schema_version: v }));
+      expect(r).toMatchObject({ ok: false, problem: 'schema' });
+    }
+  });
+
+  it('refuses non-JSON and non-objects as `unreadable`; a non-array list as `schema`', () => {
+    expect(parseMeshManifest('{not json')).toMatchObject({ ok: false, problem: 'unreadable' });
+    expect(parseMeshManifest('[1,2]')).toMatchObject({ ok: false, problem: 'unreadable' });
+    expect(parseMeshManifest(JSON.stringify(v2({ links: {} })))).toMatchObject({ ok: false, problem: 'schema' });
+  });
+
+  it('accepts a later schema_version and ignores keys it does not know', () => {
+    const m = parse({ ...v2({ members: MEMBERS }), schema_version: 3, something_new: [1] });
+    expect(m.schemaVersion).toBe(3);
+    expect(m.members).toHaveLength(3);
+  });
+});
+
+describe('names', () => {
+  it('the table is seeded with the four known differences', () => {
+    expect(SS_TO_MESH_NAMES).toEqual({ 'connect-api': 'connectv3-api', 'connect-web': 'connectv3-web', 'rtsm-api': 'rtsm', vishnu: 'vishnu-api' });
+  });
+
+  it('resolves by the table, by the same name, by alias; reports an unmapped name instead of guessing', () => {
+    const members = parse(
+      v2({
+        members: [
+          member('connectv3-api', 'alpha'),
+          member('iam-api', 'alpha'),
+          member('example-sessions', 'beta', { also_known_as: ['sessions-api'] }),
+          member('rtsm-v2', 'beta', { also_known_as: ['rtsm'] }),
+          member('vishnu-api-next', 'beta'),
+        ],
+      }),
+    ).members;
+    expect(mapNames(['connect-api', 'iam-api', 'sessions-api', 'rtsm-api', 'vishnu'], members)).toEqual([
+      { ss: 'connect-api', member: 'connectv3-api', via: 'table' },
+      { ss: 'iam-api', member: 'iam-api', via: 'same' },
+      { ss: 'sessions-api', member: 'example-sessions', via: 'alias' },
+      // the table names `rtsm`, which is an alias of rtsm-v2
+      { ss: 'rtsm-api', member: 'rtsm-v2', via: 'alias' },
+      // `vishnu-api-next` is NOT guessed
+      { ss: 'vishnu', member: null, via: null },
+    ]);
+  });
+});
+
+describe('compatibleSsKinds (the explicit kind map)', () => {
+  const l = (kind: string, sign_in: string) => ({ from: 'a', to: 'b', kind, sign_in });
+  it('maps manifest kinds and sign-in to ss kinds', () => {
+    expect(compatibleSsKinds(l('call', 'service-token'))).toEqual(['s2s']);
+    expect(compatibleSsKinds(l('call', 'none'))).toEqual(['url']);
+    expect(compatibleSsKinds(l('call', 'user-cookie'))).toEqual(['url']);
+    expect(compatibleSsKinds(l('call', 'service-identity-possible'))).toEqual(['s2s', 'url']);
+    expect(compatibleSsKinds(l('invoke', 'unknown'))).toEqual(['s2s', 'url']);
+    expect(compatibleSsKinds(l('token-mint', 'none'))).toEqual(['s2s', 'url']);
+    expect(compatibleSsKinds(l('event', 'none'))).toEqual(['event']);
+    expect(compatibleSsKinds(l('browser', 'user-cookie'), true)).toEqual(['browser']);
+  });
+});
+
+describe('diffMesh — buckets', () => {
+  it('match / ss-only / manifest-only / kind-mismatch for links, each item in exactly one bucket', () => {
+    const m = parse(
+      v2({
+        members: MEMBERS,
+        links: [
+          link('sessions-api', 'iam-api', 'call', 'none'), // match (url)
+          link('programs-api', 'iam-api', 'call', 'user-cookie'), // kind mismatch (ss says s2s)
+          link('iam-api', 'programs-api', 'call', 'none'), // manifest-only, within the stack
+        ],
+      }),
+    );
+    const r = diffMesh(
+      lists({
+        links: [
+          { caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' },
+          { caller: 'programs-api', callee: 'iam-api', kind: 's2s', origin: 'dependsOn' },
+          { caller: 'sessions-api', callee: 'programs-api', kind: 'url', origin: 'unordered' }, // ss-only
+        ],
+      }),
+      m,
+    );
+    expect(r.links.map((x) => [x.caller, x.callee, x.bucket, x.scope])).toEqual([
+      ['sessions-api', 'iam-api', 'match', 'stack'],
+      ['programs-api', 'iam-api', 'kind-mismatch', 'stack'],
+      ['sessions-api', 'programs-api', 'ss-only', 'stack'],
+      ['iam-api', 'programs-api', 'manifest-only', 'stack'],
+    ]);
+    expect(r.links[1]!.manifest).toEqual([{ from: 'programs-api', to: 'iam-api', kind: 'call', signIn: 'user-cookie', list: 'links' }]);
+    expect(r.links[2]!.ss).toEqual({ kind: 'url', origin: 'unordered' });
+    expect(r.drift).toBe(true);
+  });
+
+  it('events are compared consumer → publisher (the manifest runs publisher → consumer); a different family is a kind mismatch', () => {
+    const m = parse(
+      v2({
+        members: MEMBERS,
+        links: [
+          link('programs-api', 'sessions-api', 'event', 'none', { via: { event: 'example.thing.created', versions: [1], publisher_package: '@example/events' } }),
+          link('iam-api', 'sessions-api', 'event', 'none', { via: { event: 'example.user.created', versions: [1], publisher_package: '@example/events' } }),
+        ],
+      }),
+    );
+    const r = diffMesh(
+      lists({
+        links: [
+          { caller: 'sessions-api', callee: 'programs-api', kind: 'event', origin: 'dependsOn' },
+          { caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' },
+        ],
+      }),
+      m,
+    );
+    expect(r.links.map((x) => x.bucket)).toEqual(['match', 'kind-mismatch']);
+    expect(r.links[0]!.manifest![0]!.event).toBe('example.thing.created');
+  });
+
+  it('browser links come from browser_links', () => {
+    const m = parse(
+      v2({
+        members: [...MEMBERS, member('example-web', 'alpha', { kind: 'web' })],
+        browser_links: [{ ...link('example-web', 'iam-api', 'browser', 'user-cookie'), origin: 'web-settings' }],
+      }),
+    );
+    const r = diffMesh(
+      lists({
+        services: [...lists().services, { id: 'example-web', repo: 'alpha', isFrontend: true }],
+        links: [{ caller: 'example-web', callee: 'iam-api', kind: 'browser', origin: 'dependsOn' }],
+      }),
+      m,
+    );
+    expect(r.links).toEqual([expect.objectContaining({ bucket: 'match', manifest: [expect.objectContaining({ list: 'browser_links' })] })]);
+    expect(r.services.find((s) => s.ss === 'example-web')).toMatchObject({ bucket: 'match', ssKind: 'frontend', memberKind: 'web' });
+  });
+
+  it('services: a frontend/backend disagreement is a kind mismatch; an unmapped ss service is ss-only', () => {
+    const m = parse(v2({ members: [member('iam-api', 'alpha', { kind: 'web' }), member('sessions-api', 'beta')] }));
+    const r = diffMesh(lists(), m);
+    expect(r.services.map((s) => [s.ss, s.bucket])).toEqual([
+      ['iam-api', 'kind-mismatch'],
+      ['sessions-api', 'match'],
+      ['programs-api', 'ss-only'],
+    ]);
+    expect(r.names.find((n) => n.ss === 'programs-api')).toEqual({ ss: 'programs-api', member: null, via: null });
+  });
+
+  it('a pair with several manifest links of one family matches when any fits the ss kind', () => {
+    const m = parse(v2({ members: MEMBERS, links: [link('programs-api', 'iam-api', 'token-mint', 'service-token'), link('programs-api', 'iam-api', 'verifies-keyset', 'none')] }));
+    const r = diffMesh(lists({ links: [{ caller: 'programs-api', callee: 'iam-api', kind: 's2s', origin: 'dependsOn' }] }), m);
+    expect(r.links).toHaveLength(1);
+    expect(r.links[0]).toMatchObject({ bucket: 'match' });
+    expect(r.links[0]!.manifest).toHaveLength(2);
+  });
+
+  it('no differences ⇒ no drift', () => {
+    const m = parse(v2({ members: MEMBERS, links: [link('sessions-api', 'iam-api', 'call', 'none')] }));
+    const r = diffMesh(lists({ links: [{ caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' }] }), m);
+    expect(r.drift).toBe(false);
+    expect(r.summary).toEqual({ match: 4, 'ss-only': 0, 'manifest-only': 0, 'kind-mismatch': 0, unknown: 0, outside: 0 });
+    expect(renderMeshDiff(r).at(-1)).toBe('no within-stack drift');
+  });
+});
+
+describe('diffMesh — aliases and the name table in links and jobs', () => {
+  it('a link end named by alias and an ss name mapped by the table both line up', () => {
+    const m = parse(
+      v2({
+        members: [member('iam-api', 'alpha', { also_known_as: ['iam'] }), member('connectv3-api', 'beta')],
+        links: [link('connectv3-api', 'iam', 'call', 'none')],
+        jobs: [{ member: 'connectv3-api', id: 'example-nightly', kind: 'scheduled', runs: 'task', units: [], source: { repo: 'example-org/beta', path: 'x' } }],
+      }),
+    );
+    const r = diffMesh(
+      lists({
+        services: [
+          { id: 'iam-api', repo: 'alpha', isFrontend: false },
+          { id: 'connect-api', repo: 'beta', isFrontend: false },
+        ],
+        links: [{ caller: 'connect-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' }],
+        jobs: [{ service: 'connect-api', id: 'example-nightly' }],
+      }),
+      m,
+    );
+    expect(r.links.map((x) => x.bucket)).toEqual(['match']);
+    expect(r.jobs).toEqual([{ bucket: 'match', scope: 'stack', service: 'connect-api', id: 'example-nightly', member: 'connectv3-api', kind: 'scheduled' }]);
+  });
+});
+
+describe('diffMesh — scope', () => {
+  it('manifest-only items with an end ss does not run are `outside`, counted apart, and collapsed unless --all', () => {
+    const m = parse(
+      v2({
+        members: [...MEMBERS, member('example-worker', 'beta', { kind: 'worker' })],
+        links: [link('example-worker', 'iam-api', 'call', 'service-token'), link('iam-api', 'sessions-api', 'call', 'none')],
+        jobs: [{ member: 'example-worker', id: 'example-job', kind: 'one-shot', runs: 'task', units: [], source: { repo: 'example-org/beta', path: 'x' } }],
+      }),
+    );
+    const r = diffMesh(lists(), m);
+    expect(r.services.find((s) => s.member === 'example-worker')).toMatchObject({ bucket: 'manifest-only', scope: 'outside' });
+    expect(r.links.map((x) => [x.caller, x.bucket, x.scope])).toEqual([
+      ['example-worker', 'manifest-only', 'outside'],
+      ['iam-api', 'manifest-only', 'stack'],
+    ]);
+    expect(r.jobs[0]).toMatchObject({ bucket: 'manifest-only', scope: 'outside' });
+    // iam-api is the callee of a service-token call in the manifest, not an ss identity target: manifest-only in the stack
+    expect(r.identityTargets).toEqual([{ bucket: 'manifest-only', scope: 'stack', callee: 'iam-api', member: 'iam-api' }]);
+    expect(r.summary).toMatchObject({ 'manifest-only': 2, outside: 3 });
+    const text = renderMeshDiff(r).join('\n');
+    expect(text).toContain('outside the stack: 3 manifest-only item(s) not listed (--all to list)');
+    expect(text).not.toContain('example-worker');
+    const all = renderMeshDiff(r, { all: true }).join('\n');
+    expect(all).toContain('manifest-only, outside the stack (informational):');
+    expect(all).toContain('example-worker -> iam-api');
+    expect(all).toContain('match:');
+  });
+});
+
+describe('diffMesh — jobs', () => {
+  it('match, ss-only and manifest-only (within the stack)', () => {
+    const job = (memberId: string, id: string) => ({ member: memberId, id, kind: 'scheduled', runs: 'task', units: [], source: { repo: 'example-org/beta', path: 'x' } });
+    const m = parse(v2({ members: MEMBERS, jobs: [job('sessions-api', 'example-sweep'), job('programs-api', 'example-backfill')] }));
+    const r = diffMesh(
+      lists({
+        jobs: [
+          { service: 'sessions-api', id: 'example-sweep' },
+          { service: 'sessions-api', id: 'example-audit' },
+        ],
+      }),
+      m,
+    );
+    expect(r.jobs.map((j) => [j.service, j.id, j.bucket, j.scope])).toEqual([
+      ['sessions-api', 'example-sweep', 'match', 'stack'],
+      ['sessions-api', 'example-audit', 'ss-only', 'stack'],
+      ['programs-api', 'example-backfill', 'manifest-only', 'stack'],
+    ]);
+  });
+});
+
+describe('diffMesh — identity targets', () => {
+  it('ss IDENTITY_TARGETS keys vs the callees of service-token calls', () => {
+    const m = parse(v2({ members: MEMBERS, links: [link('sessions-api', 'programs-api', 'call', 'service-token')] }));
+    const r = diffMesh(lists({ identityTargets: ['programs-api', 'sessions-api'] }), m);
+    expect(r.identityTargets.map((t) => [t.callee, t.bucket])).toEqual([
+      ['programs-api', 'match'],
+      ['sessions-api', 'ss-only'],
+    ]);
+  });
+});
+
+describe('diffMesh — coverage', () => {
+  const partial = (): Raw =>
+    v2({
+      coverage: {
+        state: 'partial',
+        repos_absent: ['example-org/beta'],
+        repos_out_of_step: ['example-org/gamma'],
+        out_of_step_entries: 1,
+        not_applicable_entries: 0,
+        repos_read: [
+          { repo: 'example-org/alpha', commit: SHA },
+          { repo: 'example-org/gamma', commit: 'unpinned' },
+        ],
+      },
+      members: [member('iam-api', 'alpha')],
+    });
+
+  it('partial: ss-only items whose side lives in an unread repository are unknown, never drift; the first line says so', () => {
+    const r = diffMesh(
+      lists({
+        services: [...lists().services, { id: 'example-api', repo: 'gamma', isFrontend: false }, { id: 'example-other', repo: 'alpha', isFrontend: false }],
+        links: [
+          { caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' },
+          { caller: 'example-other', callee: 'iam-api', kind: 'url', origin: 'dependsOn' },
+        ],
+        jobs: [{ service: 'programs-api', id: 'example-job' }],
+        identityTargets: ['sessions-api'],
+      }),
+      parse(partial()),
+    );
+    expect(r.coverage).toEqual({ state: 'partial', absent: ['beta'], outOfStep: ['gamma'], read: ['alpha', 'gamma'] });
+    expect(r.services.map((s) => [s.ss, s.bucket, s.repo])).toEqual([
+      ['iam-api', 'match', undefined],
+      ['sessions-api', 'unknown', 'beta'],
+      ['programs-api', 'unknown', 'beta'],
+      ['example-api', 'unknown', 'gamma'], // out of step counts as not read
+      ['example-other', 'ss-only', undefined], // alpha WAS read: real drift
+    ]);
+    expect(r.links.map((x) => [x.caller, x.bucket, x.repo])).toEqual([
+      ['sessions-api', 'unknown', 'beta'],
+      ['example-other', 'ss-only', undefined],
+    ]);
+    expect(r.jobs[0]).toMatchObject({ bucket: 'unknown', repo: 'beta' });
+    expect(r.identityTargets[0]).toMatchObject({ bucket: 'unknown', repo: 'beta' });
+    expect(r.summary.unknown).toBe(6);
+    const lines = renderMeshDiff(r);
+    expect(lines[0]).toBe(
+      'mesh manifest is PARTIAL: 1 repository absent, 1 out of step; absent: beta; out of step: gamma — ss-only items from those repositories are reported as unknown, not drift',
+    );
+    expect(lines.join('\n')).toContain('unknown (repository not read — not drift):');
+  });
+
+  it('unknown items alone are not drift', () => {
+    const r = diffMesh(lists({ services: [{ id: 'sessions-api', repo: 'beta', isFrontend: false }] }), parse(partial()));
+    expect(r.summary).toMatchObject({ unknown: 1, 'ss-only': 0 });
+    expect(r.summary.outside).toBe(1); // iam-api member: ss does not list it here
+    expect(r.drift).toBe(false);
+  });
+
+  it('complete: the first line says complete', () => {
+    const r = diffMesh(lists(), parse(v2({ members: MEMBERS })));
+    expect(coverageLine(r)).toBe('mesh manifest coverage: complete (2 repositories read)');
+    expect(summaryLine(r)).toBe(
+      'mesh diff: 3 match, 0 ss-only, 0 manifest-only in the stack, 0 kind mismatch, 0 unknown (repository not read); 0 manifest-only outside the stack',
+    );
+  });
+
+  it('schema_version 1 (no coverage block): coverage unknown, said so; repositories read = those its inputs and members name', () => {
+    const raw = v2({ members: [member('iam-api', 'alpha')], inputs: [{ repo: 'example-org/delta', sha: 'unknown' }] });
+    delete raw.coverage;
+    raw.schema_version = 1;
+    const r = diffMesh(lists(), parse(raw));
+    expect(r.manifest.schemaVersion).toBe(1);
+    expect(r.coverage).toEqual({ state: 'unknown', absent: [], outOfStep: [], read: ['alpha', 'delta'] });
+    expect(r.services.map((s) => s.bucket)).toEqual(['match', 'unknown', 'unknown']);
+    expect(coverageLine(r)).toBe('mesh manifest coverage is UNKNOWN (schema_version 1, no coverage block) — not read as complete; repositories it names: alpha, delta');
+  });
+});
+
+describe('ssMeshDiffLists — read through the seams, changes nothing', () => {
+  it('reads every service, every link-seam link (UNORDERED_LINKS tagged), every job and identity target', () => {
+    const before = JSON.stringify(manifest);
+    const l = ssMeshDiffLists({
+      manifest,
+      links: manifestLinkSource(manifest),
+      unordered: UNORDERED_LINKS,
+      jobs: manifestJobSource(manifest),
+      identityTargets: Object.keys(IDENTITY_TARGETS),
+      repoName: (r) => r.toLowerCase(),
+    });
+    expect(l.services.map((s) => s.id)).toEqual(Object.keys(manifest.services));
+    expect(l.links).toHaveLength(manifestLinkSource(manifest).links.length);
+    expect(l.links.filter((x) => x.origin === 'unordered')).toHaveLength(UNORDERED_LINKS.length);
+    expect(l.jobs).toHaveLength((manifest.jobs ?? []).length);
+    expect(l.identityTargets).toEqual(Object.keys(IDENTITY_TARGETS));
+    expect(JSON.stringify(manifest)).toBe(before);
+  });
+
+  it('the report carries its own version', () => {
+    expect(diffMesh(lists(), parse(v2())).version).toBe(MESH_DIFF_REPORT_VERSION);
+  });
+});

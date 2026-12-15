@@ -31,7 +31,6 @@ import {
   meshToolsFlag,
   meshToolsFor,
   resolveMeshCheckouts,
-  slotSetFor,
 } from '../../mesh-build.js';
 import {
   makeRealMeshToolProc,
@@ -79,6 +78,11 @@ export default class MeshBuild extends BaseCommand {
     return true;
   }
 
+  /** A bare `--slot N` builds from the checkouts of the set bound to slot N (the shared BaseCommand resolution). */
+  protected resolvesSetFromSlot(): boolean {
+    return true;
+  }
+
   /** The tool process seam — production spawns the real tool. */
   protected getMeshToolProc(): MeshToolProc {
     return makeRealMeshToolProc();
@@ -87,9 +91,10 @@ export default class MeshBuild extends BaseCommand {
   async run(): Promise<void> {
     const parsed = await this.parse(MeshBuild);
     const flags = parsed.flags as typeof parsed.flags & Record<string, unknown>;
-    const slotSet = slotSetFor(flags, parsed.raw, () => this.getSetStore().load().sets, (m) => this.warn(m));
-    const setName = flags.set ?? slotSet?.name ?? null;
-    if (slotSet && !flags['output-json']) this.log(`slot ${flags.slot}: using the checkouts of set '${slotSet.name}' bound to it`);
+    const setName = flags.set ?? this.slotResolvedSet ?? null;
+    if (this.slotResolvedSet !== undefined && !flags['output-json']) {
+      this.log(`slot ${flags.slot}: using the checkouts of set '${this.slotResolvedSet}' bound to it`);
+    }
 
     const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
     const outDir = flags.out ?? meshArtifactDir(stateDir);

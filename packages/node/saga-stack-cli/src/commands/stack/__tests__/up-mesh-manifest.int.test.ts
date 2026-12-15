@@ -22,7 +22,7 @@ import { STUB_ENV_KEYS, makeStubMeshTools, pinRepos, realStateRootSnapshot } fro
 import { BaseCommand } from '../../../base-command.js';
 import { SET_REPO_KEYS } from '../../../core/set/index.js';
 import { MESH_ON_UP_ENV, MESH_TOOLS_ENV } from '../../../runtime/mesh-artifact.js';
-import type { GitRunner } from '../../../runtime/index.js';
+import type { GitRunner, RunResult, Runner } from '../../../runtime/index.js';
 import StackUp from '../up.js';
 
 const PKG_ROOT = process.cwd();
@@ -145,4 +145,34 @@ describe('stack up — mesh manifest (opt-in, fail-soft)', () => {
     expect(meshLines()).toEqual(['ⓘ mesh manifest: mesh build failed (tool exit 1: mesh: an invented build error)']);
     expect((await report(['--mesh-manifest', '--mesh-tools', tools])).meshManifest).toMatchObject({ built: false, exitCode: 1 });
   });
+
+  it('a build that THROWS (a git failure inside it) is one line, and up still exits 0 (review M13)', async () => {
+    const git: Partial<GitRunner> = {
+      headSha: async () => { throw new Error('git: an invented failure'); },
+      branchShowCurrent: async () => '',
+    };
+    vi.spyOn(BaseCommand.prototype as unknown as { getGitRunner: () => GitRunner }, 'getGitRunner').mockReturnValue(git as GitRunner);
+    expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(0);
+    expect(meshLines()).toEqual(['ⓘ mesh manifest skipped: git: an invented failure']);
+    const r = await report(['--mesh-manifest', '--mesh-tools', tools]);
+    expect(r.meshManifest).toEqual({ built: false, reason: 'git: an invented failure' });
+  });
+
+  it('is NOT built when the seed failed: up exits 1 and the tool never runs', async () => {
+    const inner = (BaseCommand.prototype as unknown as { getRunner: () => Runner }).getRunner();
+    vi.spyOn(BaseCommand.prototype as unknown as { getRunner: () => Runner }, 'getRunner').mockReturnValue({
+      // The stack comes up; every seed step fails.
+      async run(spec): Promise<RunResult> { return /seed/i.test(spec.args.join(' ')) ? ({ code: 1 } as RunResult) : inner.run(spec); },
+    });
+    expect(await up(['--mesh-manifest', '--mesh-tools', tools])).toBe(1);
+    expect(existsSync(argvFile)).toBe(false);
+    expect(meshLines()).toEqual(['ⓘ mesh manifest skipped: the bring-up did not finish (seed failed)']);
+  });
+
+  it('--dry-run says a build would run (and runs nothing)', async () => {
+    expect(await up(['--dry-run', '--mesh-manifest', '--mesh-tools', tools])).toBe(0);
+    expect(existsSync(argvFile)).toBe(false);
+    expect(out.join('\n')).toMatch(/mesh manifest: would build into .*\/state\/mesh after a healthy bring-up/);
+  });
 });
+

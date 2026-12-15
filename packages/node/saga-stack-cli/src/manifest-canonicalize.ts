@@ -12,8 +12,13 @@
  * set: a no-op build produces a no-op diff.
  *
  * Array order is preserved — it can be semantically meaningful (e.g. the order
- * of `examples`) — so only object keys are reordered.
+ * of `examples`) — so only object keys are reordered. One object is an
+ * exception: a command's `args` map, whose key order IS the positional order
+ * help prints (`oclif manifest` emits it in declaration order, which is stable).
  */
+
+/** Object keys whose own key order is meaningful and is kept as emitted. */
+const ORDERED_KEYS = new Set(['args']);
 
 export type JsonValue =
   | string
@@ -24,16 +29,20 @@ export type JsonValue =
   | { [key: string]: JsonValue };
 
 /** Recursively sort object keys; leave arrays and primitives in place. */
-export function sortKeysDeep(value: JsonValue): JsonValue {
+export function sortKeysDeep(value: JsonValue, parentKey?: string): JsonValue {
   if (Array.isArray(value)) {
-    return value.map(sortKeysDeep);
+    return value.map((v) => sortKeysDeep(v));
   }
   if (value !== null && typeof value === 'object') {
     const sorted: { [key: string]: JsonValue } = {};
+    const entries = Object.entries(value);
     // Compare by UTF-16 code unit (same order as Array.prototype.sort's default)
     // rather than localeCompare, which is locale-dependent and non-portable.
-    for (const [key, val] of Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      sorted[key] = sortKeysDeep(val);
+    if (parentKey === undefined || !ORDERED_KEYS.has(parentKey)) {
+      entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+    for (const [key, val] of entries) {
+      sorted[key] = sortKeysDeep(val, key);
     }
     return sorted;
   }

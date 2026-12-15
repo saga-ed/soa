@@ -5588,14 +5588,14 @@
     "stack:run-job": {
       "aliases": [],
       "args": {
-        "job": {
-          "description": "the job id (see `stack jobs`)",
-          "name": "job",
-          "required": true
-        },
         "service": {
           "description": "the service the job belongs to (see `stack jobs`)",
           "name": "service",
+          "required": true
+        },
+        "job": {
+          "description": "the job id (see `stack jobs`)",
+          "name": "job",
           "required": true
         }
       },

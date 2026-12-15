@@ -16,7 +16,6 @@ import { join } from 'node:path';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import { deriveInstance } from '../../core/derive-instance.js';
-import { slotSetFor } from '../../mesh-build.js';
 import { MESH_OUTPUT_FILES, meshArtifactDir, readMeshProvenance } from '../../runtime/mesh-artifact.js';
 
 export default class MeshStatus extends BaseCommand {
@@ -44,7 +43,6 @@ export default class MeshStatus extends BaseCommand {
   async run(): Promise<void> {
     const parsed = await this.parse(MeshStatus);
     const flags = parsed.flags as typeof parsed.flags & Record<string, unknown>;
-    slotSetFor(flags, parsed.raw, () => this.getSetStore().load().sets, (m) => this.warn(m));
     const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
     const outDir = flags.out ?? meshArtifactDir(stateDir);
     const p = readMeshProvenance(outDir);

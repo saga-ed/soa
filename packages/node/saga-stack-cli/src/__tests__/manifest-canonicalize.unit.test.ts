@@ -53,4 +53,11 @@ describe('canonicalizeManifestJson', () => {
   it('emits 2-space indentation and a trailing newline', () => {
     expect(canonicalizeManifestJson('{"b":1,"a":2}')).toBe('{\n  "a": 2,\n  "b": 1\n}\n');
   });
+
+  it("keeps a command's positional `args` in declaration order (help prints them in that order), sorting inside each", () => {
+    const raw = JSON.stringify({ commands: { 'stack:run-job': { args: { service: { name: 'service', description: 'd' }, job: { name: 'job', description: 'd' } } } } });
+    const out = JSON.parse(canonicalizeManifestJson(raw)) as { commands: Record<string, { args: Record<string, Record<string, string>> }> };
+    expect(Object.keys(out.commands['stack:run-job']!.args)).toEqual(['service', 'job']);
+    expect(Object.keys(out.commands['stack:run-job']!.args.service!)).toEqual(['description', 'name']);
+  });
 });

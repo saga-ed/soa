@@ -67,17 +67,18 @@ export const MESH_EXIT = {
 
 /**
  * Exit codes of `ss mesh diff` (read-only; never runs the tool). 0 = the report
- * was printed, with or without drift. oclif's own usage errors exit 2.
+ * was printed, with or without drift. oclif's own usage errors exit 2, and an
+ * uncaught error exits 1 — which is why drift has its own code, not 1.
  */
 export const MESH_DIFF_EXIT = {
-  /** `--exit-code` and the report has within-stack drift (unknown items are not drift) — `git diff --exit-code` style. */
-  drift: 1,
   /** No manifest where `ss mesh build` writes it (or at `--manifest` / `--out`). */
   noManifest: 15,
   /** The manifest file could not be read or is not a JSON object. */
   unreadable: 16,
   /** The manifest has no usable `schema_version` (an integer of 1 or more) or a list is malformed. */
   wrongSchema: 17,
+  /** `--exit-code` and the report has within-stack drift (unknown items are not drift). Not 1, so a crash never reads as drift. */
+  drift: 18,
 } as const;
 
 /** The tool flag a non-strict build passes: skip and list absent / out-of-step repositories. */

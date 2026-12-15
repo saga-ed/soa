@@ -121,7 +121,7 @@ export interface MeshLinkEntry {
   to: string;
   kind: string;
   sign_in: string;
-  via?: { event?: string; settings?: string[] };
+  via?: { event?: string };
   to_read?: boolean;
 }
 
@@ -129,7 +129,6 @@ export interface MeshJobEntry {
   member: string;
   id: string;
   kind: string;
-  source?: { repo?: string };
 }
 
 export interface MeshCoverageBlock {
@@ -190,7 +189,7 @@ export function parseMeshManifest(body: string): MeshParseResult {
     const to = str(o.to);
     const kind = str(o.kind);
     if (!from || !to || !kind) return null;
-    const via = isObj(o.via) ? { event: str(o.via.event), settings: strs(o.via.settings) } : undefined;
+    const via = isObj(o.via) ? { event: str(o.via.event) } : undefined;
     return { from, to, kind, sign_in: str(o.sign_in) ?? 'unknown', via, ...(o.to_read === false ? { to_read: false } : {}) };
   };
   const cov = raw.coverage;
@@ -225,7 +224,7 @@ export function parseMeshManifest(body: string): MeshParseResult {
         .map(link)
         .filter((l): l is MeshLinkEntry => l !== null),
       jobs: objs(raw.jobs)
-        .map((j) => ({ member: str(j.member) ?? '', id: str(j.id) ?? '', kind: str(j.kind) ?? '', source: isObj(j.source) ? { repo: str(j.source.repo) } : undefined }))
+        .map((j) => ({ member: str(j.member) ?? '', id: str(j.id) ?? '', kind: str(j.kind) ?? '' }))
         .filter((j) => j.member !== '' && j.id !== ''),
     },
   };
@@ -404,8 +403,25 @@ interface Scoped {
   scope: DiffScope;
 }
 
+/** The first of each run of entries with the same key (a duplicate in an ss list is one item, not a second ss-only). */
+function uniqueBy<T>(xs: readonly T[], key: (x: T) => string): T[] {
+  const seen = new Set<string>();
+  return xs.filter((x) => {
+    const k = key(x);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 /** PURE: the whole comparison. */
-export function diffMesh(lists: MeshDiffLists, m: MeshManifestView, opts: { path?: string | null; table?: Readonly<Record<string, string>> } = {}): MeshDiffReport {
+export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path?: string | null; table?: Readonly<Record<string, string>> } = {}): MeshDiffReport {
+  const lists: MeshDiffLists = {
+    services: uniqueBy(input.services, (s) => s.id),
+    links: uniqueBy(input.links, (l) => `${l.caller}\u0000${l.callee}\u0000${l.kind}`),
+    jobs: uniqueBy(input.jobs, (j) => `${j.service}\u0000${j.id}`),
+    identityTargets: uniqueBy(input.identityTargets, (t) => t),
+  };
   const cov = diffCoverage(m);
   const names = mapNames(
     lists.services.map((s) => s.id),
@@ -479,22 +495,31 @@ export function diffMesh(lists: MeshDiffLists, m: MeshManifestView, opts: { path
   for (const l of m.links) add(l, 'links');
   for (const l of m.browserLinks) add(l, 'browser_links');
 
-  const links: LinkItem[] = [];
-  for (const l of lists.links) {
-    const entries = pairs.get(key(l.caller, l.callee)) ?? [];
-    const free = entries.filter((e) => !e.used);
-    const ss = { kind: l.kind, origin: l.origin };
-    const fam = free.filter((e) => e.family === familyOfSs(l.kind));
-    if (free.length === 0) {
-      const repo = unreadRepo(l.caller, l.callee);
-      links.push({ bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', caller: l.caller, callee: l.callee, ss, ...(repo ? { repo } : {}) });
-      continue;
-    }
-    const pool = fam.length > 0 ? fam : free;
+  // Two passes, so the result does not depend on the order of ss's list: first every ss
+  // link takes the entries of its own family on its pair (match, or kind mismatch when none
+  // fits its kind); only then does a link left with nothing take another family's entries
+  // (kind mismatch). An ss link that finds nothing is ss-only (or unknown).
+  const linkItems: (LinkItem | undefined)[] = lists.links.map(() => undefined);
+  const consume = (l: SsLinkInput, pool: Entry[], bucket: DiffBucket): LinkItem => {
     for (const e of pool) e.used = true;
-    const match = fam.some((e) => e.kinds.includes(l.kind));
-    links.push({ bucket: match ? 'match' : 'kind-mismatch', scope: 'stack', caller: l.caller, callee: l.callee, ss, manifest: pool.map((e) => e.ref) });
-  }
+    return { bucket, scope: 'stack', caller: l.caller, callee: l.callee, ss: { kind: l.kind, origin: l.origin }, manifest: pool.map((e) => e.ref) };
+  };
+  const freeOn = (l: SsLinkInput): Entry[] => (pairs.get(key(l.caller, l.callee)) ?? []).filter((e) => !e.used);
+  lists.links.forEach((l, i) => {
+    const fam = freeOn(l).filter((e) => e.family === familyOfSs(l.kind));
+    if (fam.length > 0) linkItems[i] = consume(l, fam, fam.some((e) => e.kinds.includes(l.kind)) ? 'match' : 'kind-mismatch');
+  });
+  lists.links.forEach((l, i) => {
+    if (linkItems[i] !== undefined) return;
+    const free = freeOn(l);
+    if (free.length > 0) {
+      linkItems[i] = consume(l, free, 'kind-mismatch');
+      return;
+    }
+    const repo = unreadRepo(l.caller, l.callee);
+    linkItems[i] = { bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', caller: l.caller, callee: l.callee, ss: { kind: l.kind, origin: l.origin }, ...(repo ? { repo } : {}) };
+  });
+  const links: LinkItem[] = linkItems.filter((x): x is LinkItem => x !== undefined);
   for (const [k, entries] of pairs) {
     const left = entries.filter((e) => !e.used);
     if (left.length === 0) continue;
@@ -524,14 +549,22 @@ export function diffMesh(lists: MeshDiffLists, m: MeshManifestView, opts: { path
     jobs.push({ bucket: 'manifest-only', scope: isSsMember(x.member) ? 'stack' : 'outside', service: ssName(x.member), id: x.id, member: x.member, kind: x.kind });
   }
 
-  // identity targets: ss's IDENTITY_TARGETS keys vs the callees of service-token calls
+  // identity targets: ss's IDENTITY_TARGETS keys vs the callees of the manifest calls the
+  // kind map counts as s2s. A target matches any call that MAY be s2s (the same rule the
+  // links use); only a call that IS s2s (`service-token`) makes a manifest-only callee.
   const identityTargets: IdentityItem[] = [];
+  const possibleCallees = new Set<string>();
   const manifestCallees = new Set<string>();
-  for (const l of m.links) if (l.kind !== 'event' && l.sign_in === 'service-token') manifestCallees.add(canon(l.to));
+  for (const l of m.links) {
+    const kinds = compatibleSsKinds(l);
+    if (!kinds.includes('s2s')) continue;
+    possibleCallees.add(canon(l.to));
+    if (kinds.length === 1) manifestCallees.add(canon(l.to));
+  }
   const s2sCallers = (callee: string): string[] => lists.links.filter((l) => l.callee === callee && l.kind === 's2s').map((l) => l.caller);
   for (const t of lists.identityTargets) {
     const member = toMember.get(t);
-    if (member !== undefined && manifestCallees.has(member)) {
+    if (member !== undefined && possibleCallees.has(member)) {
       manifestCallees.delete(member);
       identityTargets.push({ bucket: 'match', scope: 'stack', callee: t, member });
       continue;

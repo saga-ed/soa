@@ -75,31 +75,24 @@ function manifestBody(over: Record<string, unknown> = {}): string {
   return `${JSON.stringify(
     {
       schema_version: 2,
-      visibility: 'private',
       generated_at: '2026-01-02T03:04:05Z',
       coverage: {
         state: 'complete',
         repos_absent: [],
         repos_out_of_step: [],
-        out_of_step_entries: 0,
-        not_applicable_entries: 0,
         repos_read: [
           { repo: 'example-org/alpha', commit: SHA },
           { repo: 'example-org/beta', commit: SHA },
         ],
       },
-      generator: { name: 'mesh', version: '0.1.0', assumptions: [] },
       inputs: [],
       members: [m('iam-api', 'alpha'), m('sessions-api', 'beta'), m('example-worker', 'beta')],
       links: [
-        { from: 'sessions-api', to: 'iam-api', kind: 'call', sign_in: 'none', via: { settings: ['X_URL'] }, envs: ['dev'], conditional: false, origin: 'template' },
-        { from: 'example-worker', to: 'iam-api', kind: 'call', sign_in: 'none', via: { settings: ['X_URL'] }, envs: ['dev'], conditional: false, origin: 'template' },
+        { from: 'sessions-api', to: 'iam-api', kind: 'call', sign_in: 'none' },
+        { from: 'example-worker', to: 'iam-api', kind: 'call', sign_in: 'none' },
       ],
       browser_links: [],
       jobs: [],
-      not_links: [],
-      datastores: [],
-      externals: [],
       ...over,
     },
     null,
@@ -250,7 +243,7 @@ describe('ss mesh diff — exit codes', () => {
   it('unknown items alone do not trip --exit-code', async () => {
     writeArtifact(
       manifestBody({
-        coverage: { state: 'partial', repos_absent: ['example-org/beta'], repos_out_of_step: [], out_of_step_entries: 0, not_applicable_entries: 0, repos_read: [{ repo: 'example-org/alpha', commit: SHA }] },
+        coverage: { state: 'partial', repos_absent: ['example-org/beta'], repos_out_of_step: [], repos_read: [{ repo: 'example-org/alpha', commit: SHA }] },
         members: [{ id: 'iam-api', also_known_as: [], kind: 'service', repo: 'example-org/alpha' }],
         links: [],
       }),
@@ -298,6 +291,47 @@ describe('ss mesh diff — exit codes', () => {
 
   it('2: a usage error (--out with --manifest) is oclif’s', async () => {
     expect(await run(['--state-dir', state, '--out', work, '--manifest', join(work, 'x.json')])).toBe(2);
+  });
+});
+
+describe('ss mesh diff — review follow-ups (PR#612)', () => {
+  it('the drift exit is its own code, never 1 (what oclif exits on an uncaught error), so --exit-code cannot mistake a crash for drift', async () => {
+    expect(MESH_DIFF_EXIT.drift).not.toBe(1);
+    expect(new Set(Object.values(MESH_DIFF_EXIT)).size).toBe(Object.values(MESH_DIFF_EXIT).length);
+    writeArtifact(manifestBody());
+    vi.spyOn(MeshDiff.prototype as unknown as { getMeshDiffLists: () => MeshDiffLists }, 'getMeshDiffLists').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    // an uncaught error is thrown out of run() (oclif then exits 1), not turned into the drift exit
+    await expect(MeshDiff.run(['--state-dir', state, '--exit-code'], config)).rejects.toThrow('boom');
+  });
+
+  it('under --output-json the error exits print one JSON object on stdout, not plain text on stderr', async () => {
+    const before = snapshot(work);
+    expect(await run(['--state-dir', state, '--output-json'])).toBe(MESH_DIFF_EXIT.noManifest);
+    expect(errs).toEqual([]);
+    expect(JSON.parse(out.join('\n'))).toEqual({
+      version: MESH_DIFF_REPORT_VERSION,
+      error: 'no-manifest',
+      exit: MESH_DIFF_EXIT.noManifest,
+      message: `no mesh manifest at ${join(state, 'mesh', 'mesh.json')} — build one with \`ss mesh build\``,
+    });
+    expect(snapshot(work)).toEqual(before);
+
+    out = [];
+    writeArtifact('{ not json');
+    expect(await run(['--state-dir', state, '--output-json'])).toBe(MESH_DIFF_EXIT.unreadable);
+    expect(JSON.parse(out.join('\n'))).toMatchObject({ error: 'unreadable', exit: MESH_DIFF_EXIT.unreadable });
+
+    out = [];
+    expect(await run(['--state-dir', state, '--output-json', '--manifest', work])).toBe(MESH_DIFF_EXIT.unreadable);
+    expect(JSON.parse(out.join('\n'))).toMatchObject({ error: 'unreadable', exit: MESH_DIFF_EXIT.unreadable });
+
+    out = [];
+    writeArtifact(manifestBody({ schema_version: '2' }));
+    expect(await run(['--state-dir', state, '--output-json'])).toBe(MESH_DIFF_EXIT.wrongSchema);
+    expect(JSON.parse(out.join('\n'))).toMatchObject({ error: 'wrong-schema', exit: MESH_DIFF_EXIT.wrongSchema });
+    expect(errs).toEqual([]);
   });
 });
 

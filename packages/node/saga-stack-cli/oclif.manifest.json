@@ -2582,7 +2582,7 @@
         },
         "exit-code": {
           "allowNo": false,
-          "description": "exit 1 when there is within-stack drift (ss-only, kind mismatch, manifest-only in the stack); unknown items do not count",
+          "description": "exit 18 when there is within-stack drift (ss-only, kind mismatch, manifest-only in the stack); unknown items do not count",
           "name": "exit-code",
           "type": "boolean"
         },

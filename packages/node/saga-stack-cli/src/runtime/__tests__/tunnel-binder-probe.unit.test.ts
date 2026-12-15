@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MALFORMED_CLIENT_ID } from '../../core/service-identity.js';
 import type { HttpOutcome } from '../../core/service-identity.js';
 import { makeRealOutcomeFetch, makeTunnelBinderProbe } from '../service-identity.js';
+import { SERVICE_TOKEN_HEADER as H } from '../../core/service-identity.js';
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -46,9 +47,9 @@ describe('makeTunnelBinderProbe', () => {
   it('asks the bare caller name on BOTH loopback addresses at the slot-0 port, and the malformed value only of a premock probe that took it', async () => {
     const asked: { url: string; token?: string }[] = [];
     const fetchFn = async (url: string, headers: Record<string, string>): Promise<HttpOutcome> => {
-      asked.push({ url, token: headers['x-service-token'] });
+      asked.push({ url, token: headers[H] });
       if (!url.includes('127.0.0.1')) return { absent: true };
-      return { status: headers['x-service-token'] === MALFORMED_CLIENT_ID ? 401 : 200 };
+      return { status: headers[H] === MALFORMED_CLIENT_ID ? 401 : 200 };
     };
     const check = await makeTunnelBinderProbe(fetchFn)('sessions-api', 3500, { pidAlive: false, recorded: null, healthPath: '/health' });
     expect(asked.map((a) => new URL(a.url).host)).toEqual(expect.arrayContaining(['127.0.0.1:3500', '[::1]:3500']));
@@ -67,7 +68,7 @@ describe('makeTunnelBinderProbe', () => {
   });
 
   it('end to end over a real socket: a server that takes the bare name is mock', async () => {
-    const port = await listen((req, res) => res.writeHead(req.headers['x-service-token'] ? 200 : 401).end('{}'));
+    const port = await listen((req, res) => res.writeHead(req.headers[H] ? 200 : 401).end('{}'));
     const fetchFn = makeRealOutcomeFetch(500);
     const check = await makeTunnelBinderProbe(fetchFn)('programs-api', port, { pidAlive: false, recorded: null, healthPath: '/health' });
     expect(check.verdict).toBe('mock');

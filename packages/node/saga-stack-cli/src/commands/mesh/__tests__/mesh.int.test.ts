@@ -24,7 +24,7 @@ import { STUB_ENV_KEYS, makeStubMeshTools, pinRepos, realStateRootSnapshot } fro
 import { BaseCommand } from '../../../base-command.js';
 import { SET_REPO_KEYS } from '../../../core/set/index.js';
 import { makeSlotWipe } from '../../../runtime/index.js';
-import { MESH_EXIT, MESH_ON_UP_ENV, MESH_PROVENANCE_FILE, MESH_TOOLS_ENV } from '../../../runtime/mesh-artifact.js';
+import { MESH_EXIT, MESH_ON_UP_ENV, MESH_PROVENANCE_FILE, MESH_TOOLS_DIR_NAME, MESH_TOOLS_ENV } from '../../../runtime/mesh-artifact.js';
 import type { GitRunner } from '../../../runtime/index.js';
 import MeshBuild from '../build.js';
 import MeshStatus from '../status.js';
@@ -179,12 +179,12 @@ describe('ss mesh build', () => {
 
     const dev = join(work, 'dev');
     mkdirSync(dev);
-    makeStubMeshTools(TOOL_KEYS, dev, 'town-square-tools');
+    makeStubMeshTools(TOOL_KEYS, dev, MESH_TOOLS_DIR_NAME);
     rmSync(argvFile, { force: true });
     expect(await run(MeshBuild, ['--state-dir', state, '--dev', dev, ...repoArgv])).toBe(0);
     expect(existsSync(argvFile)).toBe(true);
     const p = JSON.parse(readFileSync(join(state, 'mesh', MESH_PROVENANCE_FILE), 'utf8'));
-    expect(p.tools).toMatchObject({ dir: join(dev, 'town-square-tools'), source: 'sibling' });
+    expect(p.tools).toMatchObject({ dir: join(dev, MESH_TOOLS_DIR_NAME), source: 'sibling' });
   });
 
   it('--slot N uses the checkouts of the set bound to slot N (typed --<repo> pins still win)', async () => {

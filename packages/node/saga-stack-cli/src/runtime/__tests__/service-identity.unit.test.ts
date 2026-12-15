@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkLinks, makeMockExposureProbe, ownNonLoopbackHosts } from '../service-identity.js';
 import type { IdentityFetch } from '../service-identity.js';
+import { SERVICE_TOKEN_HEADER as H } from '../../core/service-identity.js';
 
 const baseUrl = (id: string): string => `http://localhost/${id}`;
 
@@ -11,7 +12,7 @@ describe('checkLinks', () => {
     const calls: { url: string; headers: Record<string, string> }[] = [];
     const fetchFn: IdentityFetch = async (url, headers) => {
       calls.push({ url, headers });
-      return headers['x-service-token'] === 'ads-adm-api' ? 200 : 401;
+      return headers[H] === 'ads-adm-api' ? 200 : 401;
     };
     const checks = await checkLinks(fetchFn, [{ caller: 'ads-adm-api', callee: 'programs-api' }], baseUrl);
 
@@ -23,7 +24,7 @@ describe('checkLinks', () => {
         detail: 'programs.listByOrganization: HTTP 200; no header refused',
       },
     ]);
-    expect(calls.map((c) => c.headers)).toEqual([{ 'x-service-token': 'ads-adm-api' }, {}]);
+    expect(calls.map((c) => c.headers)).toEqual([{ [H]: 'ads-adm-api' }, {}]);
     for (const c of calls) expect(c.url).toMatch(/^http:\/\/localhost\/programs-api\/trpc\/programs\.listByOrganization\?input=/);
   });
 
@@ -45,16 +46,16 @@ describe('checkLinks', () => {
     const mock: IdentityFetch = async (url, headers) => {
       calls.push(headers);
       expect(url).toMatch(/^http:\/\/localhost\/sessions-api\/trpc\/sessions\.service\.orgsByIds\?input=/);
-      return headers['x-service-token'] === 'ads-adm-api' ? 200 : 401;
+      return headers[H] === 'ads-adm-api' ? 200 : 401;
     };
     const link = [{ caller: 'ads-adm-api', callee: 'sessions-api' }] as const;
     expect((await checkLinks(mock, link, baseUrl))[0]).toMatchObject({ verdict: 'pass' });
-    expect(calls).toEqual([{ 'x-service-token': 'ads-adm-api' }, {}, { 'x-service-token': 'ss.not-a-client-id' }]);
+    expect(calls).toEqual([{ [H]: 'ads-adm-api' }, {}, { [H]: 'ss.not-a-client-id' }]);
     // No read-secret header is ever sent: the probe isolates the identity check.
-    for (const h of calls) expect(Object.keys(h).filter((k) => k !== 'x-service-token')).toEqual([]);
+    for (const h of calls) expect(Object.keys(h).filter((k) => k !== H)).toEqual([]);
 
     // A checkout from before the mock trusts whatever the header says.
-    const premock: IdentityFetch = async (_url, headers) => (headers['x-service-token'] ? 200 : 401);
+    const premock: IdentityFetch = async (_url, headers) => (headers[H] ? 200 : 401);
     const [skipped] = await checkLinks(premock, link, baseUrl);
     expect(skipped).toMatchObject({ verdict: 'skip' });
     expect(skipped!.detail).toContain('no mock verifier in the callee');
@@ -84,7 +85,7 @@ describe('makeMockExposureProbe — the service-only probe on this machine’s o
       'http://192.0.2.10:3006/trpc/programs.listByOrganization',
       'http://[2001:db8::1]:3006/trpc/programs.listByOrganization',
     ]);
-    for (const c of calls) expect(c.headers).toEqual({ 'x-service-token': 'ads-adm-api' });
+    for (const c of calls) expect(c.headers).toEqual({ [H]: 'ads-adm-api' });
   });
 
   it('exposed when the service answers there; no-mock when it refuses; unchecked with no address', async () => {
@@ -110,8 +111,8 @@ describe('makeMockExposureProbe — the service-only probe on this machine’s o
     const tokens: string[] = [];
     const answering = (malformed: number) =>
       makeMockExposureProbe(async (_url, headers) => {
-        tokens.push(headers['x-service-token'] as string);
-        return headers['x-service-token'] === 'ss.not-a-client-id' ? malformed : 200;
+        tokens.push(headers[H] as string);
+        return headers[H] === 'ss.not-a-client-id' ? malformed : 200;
       }, () => ['192.0.2.10']);
     // Trusts anything: the checkout has no mock. Skipped, never stopped.
     expect((await answering(200)('sessions-api', 3007)).verdict).toBe('pre-mock');
@@ -122,7 +123,7 @@ describe('makeMockExposureProbe — the service-only probe on this machine’s o
 
     // Refused or unreachable on the first question: no second request is made.
     tokens.length = 0;
-    const refusing = makeMockExposureProbe(async (_url, headers) => { tokens.push(headers['x-service-token'] as string); return 401; }, () => ['192.0.2.10']);
+    const refusing = makeMockExposureProbe(async (_url, headers) => { tokens.push(headers[H] as string); return 401; }, () => ['192.0.2.10']);
     expect((await refusing('sessions-api', 3007)).verdict).toBe('no-mock');
     expect(tokens).toEqual(['ads-adm-api']);
   });

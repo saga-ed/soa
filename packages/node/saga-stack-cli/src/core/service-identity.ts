@@ -544,8 +544,8 @@ export interface LinkSource {
  * Calls that are REAL but deliberately not manifest `dependsOn` edges, because a
  * `dependsOn` edge also pulls the callee into the caller's launch closure.
  *
- * transcripts-api resolves session → org with its own service identity
- * (`sessions.service.orgsByIds`), but `--with playback` is specified to launch
+ * transcripts-api calls sessions-api with its own service identity, but
+ * `--with playback` is specified to launch
  * the playback services and NOT the stack, so the call cannot become a launch
  * dependency. It is listed here instead and changes no closure.
  *

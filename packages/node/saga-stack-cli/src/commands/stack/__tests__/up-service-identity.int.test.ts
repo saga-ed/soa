@@ -14,6 +14,7 @@ import type { GitRunner, LaunchSpec, ViteClear } from '../../../runtime/index.js
 import type { IdentityFetch, MockExposureProbe } from '../../../runtime/service-identity.js';
 import StackUp from '../up.js';
 import StackVerify from '../verify.js';
+import { SERVICE_TOKEN_HEADER as H } from '../../../core/service-identity.js';
 
 const PKG_ROOT = process.cwd();
 const SOA_ROOT = resolve(PKG_ROOT, '..', '..', '..');
@@ -60,7 +61,7 @@ beforeEach(async () => {
   }));
   // Every callee answers as a mock-bound one: a well-formed bare name is accepted,
   // no header and a malformed value are refused.
-  fetchFn = async (_url, headers) => (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401);
+  fetchFn = async (_url, headers) => (/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers[H] ?? '') ? 200 : 401);
   vi.spyOn(proto, 'getIdentityFetch').mockImplementation((() => fetchFn) as never);
   exposureAsked = [];
   exposure = async (service) => ({ service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' });
@@ -266,7 +267,7 @@ describe('stack verify --service-identity', () => {
   it('a callee whose checkout predates the mock is SKIPPED with the reason, and does not fail the run', async () => {
     // sessions-api from a checkout without the mock: it trusts any header value.
     fetchFn = async (url, headers) => {
-      const token = headers['x-service-token'];
+      const token = headers[H];
       if (url.includes('sessions.service.orgsByIds')) return token ? 200 : 401;
       return token && !token.includes('.') ? 200 : 401;
     };
@@ -279,8 +280,8 @@ describe('stack verify --service-identity', () => {
   it('asks ads-adm-api directly — no stack service calls it, so no link row would ever show its mock', async () => {
     const asked: string[] = [];
     fetchFn = async (url, headers) => {
-      if (url.includes('service.attendance.getBySessionIds')) asked.push(headers['x-service-token'] ?? '(none)');
-      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401;
+      if (url.includes('service.attendance.getBySessionIds')) asked.push(headers[H] ?? '(none)');
+      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers[H] ?? '') ? 200 : 401;
     };
     await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', ...WS], config);
     expect(asked.sort()).toEqual(['(none)', 'ss-verify', 'ss.not-a-client-id']);
@@ -290,7 +291,7 @@ describe('stack verify --service-identity', () => {
     // From a checkout without the mock it trusts any value: skipped, the run still passes.
     printed = [];
     fetchFn = async (url, headers) => {
-      const token = headers['x-service-token'];
+      const token = headers[H];
       if (url.includes('service.attendance.getBySessionIds')) return token ? 200 : 401;
       return token && !token.includes('.') ? 200 : 401;
     };
@@ -300,8 +301,8 @@ describe('stack verify --service-identity', () => {
     // It answers a call with no header: not gating at all — fails the run.
     printed = [];
     fetchFn = async (url, headers) => {
-      if (url.includes('service.attendance.getBySessionIds')) return headers['x-service-token']?.includes('.') ? 401 : 200;
-      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers['x-service-token'] ?? '') ? 200 : 401;
+      if (url.includes('service.attendance.getBySessionIds')) return headers[H]?.includes('.') ? 401 : 200;
+      return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(headers[H] ?? '') ? 200 : 401;
     };
     await expect(StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--porcelain', ...WS], config)).rejects.toThrow();
     expect(printed).toEqual(expect.arrayContaining(['binder:ads-adm-api=fail', 'passed=false']));
@@ -311,7 +312,7 @@ describe('stack verify --service-identity', () => {
     const urls: string[] = [];
     fetchFn = async (url, headers) => {
       urls.push(url);
-      return headers['x-service-token'] ? 200 : 401;
+      return headers[H] ? 200 : 401;
     };
     await StackVerify.run(['--only', 'ads-adm-api', '--service-identity', '--slot', '2', ...WS], config);
     expect(urls.length).toBeGreaterThan(0);
@@ -449,7 +450,7 @@ describe('stack up — a mock-verifying service listens on loopback only', () =>
     };
     exposure = async (service) =>
       service === 'sessions-api' || service === 'ads-adm-api'
-        ? { service, verdict: 'pre-mock', detail: 'no mock verifier in this checkout: on 192.0.2.10 it trusts any x-service-token value' }
+        ? { service, verdict: 'pre-mock', detail: 'no mock verifier in this checkout: on 192.0.2.10 it trusts any service header value' }
         : { service, verdict: 'loopback-only', detail: 'not reachable on 192.0.2.10' };
     await StackUp.run(['--only', 'ads-adm-api', ...FAST, ...WS], config);
     expect(stopped).toEqual([]);

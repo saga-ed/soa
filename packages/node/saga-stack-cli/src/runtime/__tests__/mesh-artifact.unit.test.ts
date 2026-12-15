@@ -23,6 +23,7 @@ import {
   planMeshRepos,
   resolveMeshToolsDir,
   toolRepoKeys,
+  MESH_TOOLS_DIR_NAME,
 } from '../mesh-artifact.js';
 
 const SHA = 'a'.repeat(40);
@@ -35,7 +36,7 @@ describe('resolveMeshToolsDir — flag, then env, then the sibling checkout', ()
     expect(resolveMeshToolsDir({ env: '/e', dev: '/d' })).toEqual({ dir: '/e', source: 'env' });
   });
   it('falls back to the conventional <dev> sibling checkout', () => {
-    expect(resolveMeshToolsDir({ dev: '/d' })).toEqual({ dir: '/d/town-square-tools', source: 'sibling' });
+    expect(resolveMeshToolsDir({ dev: '/d' })).toEqual({ dir: `/d/${MESH_TOOLS_DIR_NAME}`, source: 'sibling' });
   });
 });
 
@@ -99,7 +100,8 @@ describe('tool problems — one line, a fix, a distinct exit code', () => {
     const p = meshToolAbsent({ dir: '/d/tools', source: 'env' });
     expect(p.exit).toBe(MESH_EXIT.toolAbsent);
     expect(p.message).toBe('mesh tool not found at /d/tools ($SAGA_STACK_MESH_TOOLS): pass --mesh-tools <checkout> or set $SAGA_STACK_MESH_TOOLS');
-    expect(p.message).not.toMatch(/git clone|github|town-square/);
+    expect(p.message).not.toMatch(/git clone|github/);
+    expect(p.message).not.toContain(MESH_TOOLS_DIR_NAME);
   });
   it('outdated: a usage error (exit 2) naming --allow-partial is "update the tool", exit 14; anything else is not', () => {
     expect(isAllowPartialUnknown(2, "mesh: unknown option '--allow-partial'")).toBe(true);

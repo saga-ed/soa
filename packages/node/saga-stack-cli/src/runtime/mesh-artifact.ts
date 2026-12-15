@@ -11,7 +11,8 @@
  *
  * NOT the docker infrastructure "mesh" (postgres/redis/rabbitmq — `runtime/mesh.ts`,
  * `stack down --mesh`): this is the description of which services exist and which
- * talk to each other, produced by an external tool. Nothing in ss reads it yet.
+ * talk to each other, produced by an external tool. Only `ss mesh diff` reads it (a
+ * report); nothing in bring-up does.
  *
  * The tool is located, in order: `--mesh-tools <dir>`, `$SAGA_STACK_MESH_TOOLS`,
  * then the conventional sibling checkout under `<dev>` (the same `<dev>/<repo>`
@@ -62,6 +63,21 @@ export const MESH_EXIT = {
   toolCheckFailed: 13,
   /** The tool predates `--allow-partial` (it answered the flag with a usage error). */
   toolOutdated: 14,
+} as const;
+
+/**
+ * Exit codes of `ss mesh diff` (read-only; never runs the tool). 0 = the report
+ * was printed, with or without drift. oclif's own usage errors exit 2.
+ */
+export const MESH_DIFF_EXIT = {
+  /** `--exit-code` and the report has within-stack drift (unknown items are not drift) — `git diff --exit-code` style. */
+  drift: 1,
+  /** No manifest where `ss mesh build` writes it (or at `--manifest` / `--out`). */
+  noManifest: 15,
+  /** The manifest file could not be read or is not a JSON object. */
+  unreadable: 16,
+  /** The manifest has no usable `schema_version` (an integer of 1 or more) or a list is malformed. */
+  wrongSchema: 17,
 } as const;
 
 /** The tool flag a non-strict build passes: skip and list absent / out-of-step repositories. */

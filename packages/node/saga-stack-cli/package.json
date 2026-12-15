@@ -47,6 +47,9 @@
             "env": {
                 "description": "Deployed shared environments (dev *.wootdev.com, training *.saga-training.org, prod *.saga.org): list, discover data-plane wiring, and open SSM tunnels to the underlying stores."
             },
+            "mesh": {
+                "description": "The service-mesh manifest (which services exist and which talk to each other) as a local build artifact of a stack or slot, built by the separate mesh discovery tool from the checkouts under test. Not the docker infrastructure mesh."
+            },
             "env:org": {
                 "description": "Org-scoped operations against a shared environment's data stores \u2014 fixture orgs only (catalog-slug targeting)."
             }

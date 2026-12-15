@@ -15,7 +15,8 @@ you have to reverse-engineer.
 > to per-feature docs ([sub-stacks](./docs/sub-stacks-and-bundles.md) · [slots](./docs/slots.md) ·
 > [verify](./docs/verify.md) · [snapshots](./docs/snapshots.md) · [e2e](./docs/e2e.md) ·
 > [develop](./docs/develop.md) · [tunnel](./docs/tunnel.md) · [hydrate](./docs/hydrate.md) ·
-> [integration](./docs/integration.md) · [instrumentation](./docs/instrumentation.md)).
+> [integration](./docs/integration.md) · [instrumentation](./docs/instrumentation.md) ·
+> [mesh manifest](./docs/mesh-manifest.md)).
 
 ```bash
 ss stack up --only scheduling-api,sessions-api   # boot just those + their deps
@@ -151,6 +152,17 @@ For the native (`--only`/`--with`/slot) paths, `stack up` runs a faithful port o
 provisioning** (incl. `coach_api`) → **migrate every closure DB** in canonical order, then
 launch + seed. Idempotent (a re-up is a fast no-op) and validated byte-identical to
 `up.sh`'s resulting schema. `--skip-prep` skips the build pass.
+
+## `ss mesh …` — the service-mesh manifest as a local artifact
+
+| Command | What it does |
+| --- | --- |
+| **`mesh build`** | Run the separate mesh discovery tool against the checkouts ss resolves for the slot (`--set` / the set bound to `--slot N` / your pins), writing `mesh.json`, `mesh-gaps.json`, `mesh.md` into `<state-dir>/mesh/` (`--out` overrides). Non-strict unless `--strict`; `--dry-run` prints the exact command. Never clones, installs or publishes. |
+| **`mesh status`** | Where the artifact is, when it was built, from which checkouts, and whether any has moved since (read-only). |
+
+`stack up --mesh-manifest` (or `SAGA_STACK_MESH_ON_UP=1`) builds it after a healthy bring-up,
+fail-soft. Tool location: `--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, then `<dev>/town-square-tools`.
+→ [docs/mesh-manifest.md](./docs/mesh-manifest.md)
 
 ## `ss e2e …` — flows as data
 

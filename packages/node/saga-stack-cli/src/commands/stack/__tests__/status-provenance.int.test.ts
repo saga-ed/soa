@@ -359,8 +359,10 @@ describe('stack status — json and porcelain shapes', () => {
     await run([...SLOT3, '--output-json']);
     const json = JSON.parse(out.join(''));
 
-    expect(Object.keys(json)).toEqual(['services', 'notCloned', 'provenance', 'launchRecord', 'summary', 'healthy', 'provenanceOk']);
-    expect(json.summary).toEqual({ total: 2, up: 2, down: 0, notCloned: 0, suspect: 1, stale: 1, mismatch: 0 });
+    expect(Object.keys(json)).toEqual(['services', 'notCloned', 'provenance', 'crossSlot', 'launchRecord', 'summary', 'healthy', 'provenanceOk']);
+    expect(json.summary).toEqual({ total: 2, up: 2, down: 0, notCloned: 0, suspect: 1, stale: 1, mismatch: 0, crossSlot: 0 });
+    // Slot 3: the peer-URL scan ran (hermetic default: nothing listens ⇒ nothing found).
+    expect(json.crossSlot).toEqual({ findings: [], unreadable: [] });
     expect(json.healthy).toBe(true);
     expect(json.provenanceOk).toBe(false);
     expect(json.launchRecord).toEqual({ command: 'ss stack:up --set feat-x', at: new Date(T0).toISOString(), set: 'feat-x', kind: 'launch' });
@@ -411,6 +413,7 @@ describe('stack status — json and porcelain shapes', () => {
       `source.programs-api=${CLONE_PROGRAM_HUB}`,
       'healthy=true',
       'provenanceOk=false',
+      'crossSlotOk=true',
     ]);
   });
 });

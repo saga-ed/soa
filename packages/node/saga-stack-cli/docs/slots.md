@@ -44,6 +44,46 @@ data. Validated: two concurrent stacks show **zero DB/redis cross-talk**.
 | snapshots | base dir | per-slot dir |
 | mesh manifest ([`ss mesh build`](./mesh-manifest.md)) | `/tmp/sds-synthetic/mesh` | `/tmp/sds-synthetic-s1/mesh` |
 
+## Peer URLs
+
+Every service reaches its peers on **its own slot's ports**. Many services fall back to a
+literal slot-0 port when a peer-URL setting is unset (sessions-api's
+`SCHEDULING_API_URL ?? 'http://localhost:3008'`), so at slot 1+ an unset setting is a
+quiet path into slot 0: a call that writes lands in slot 0's database. `ss` therefore sets
+every peer URL a service reads, from slot-port tokens, at every slot. The settings are
+listed in the `launch.env` of each service in `src/core/manifest/services.ts`; the
+table-driven test in `src/core/__tests__/slot-isolation.unit.test.ts` holds each one to
+its own slot.
+
+A peer that does not run at the slot (an optional service left out, or transcripts-api
+and chat-api, which never run at slot 1+) still gets **this slot's** port: the call
+fails on this slot instead of reaching slot 0.
+
+Two checks back this up:
+
+- **Before a launch at slot 1+** (`stack up`, `stack restart`), `ss` reads each service's
+  environment as the child will get it: what ss sets plus what it inherits from your
+  shell. A localhost URL on another slot's port (any service or mesh port of slots 0-9
+  that is not this slot's) stops the launch before anything runs:
+
+  ```
+  refusing to launch at slot 8: 1 setting(s) point at another slot's port, so these services would read or write another slot's data:
+    ✗ iam-api SCHEDULING_API_URL=http://localhost:3008 → port 3008 is slot 0's scheduling-api (inherited from the shell that ran ss)
+    An inherited setting comes from your shell: unset it (`unset <KEY>`) and re-run.
+  ```
+
+  There is no override flag. External hosts, other machines, and loopback ports no slot
+  owns (the shared livekit, the recorder) are never flagged.
+- **For a running slot**, `stack status` and `stack verify` read each listener's
+  `/proc/<pid>/environ` (Linux, same user) and report the same thing as
+  `⚠ cross-slot: …` (`crossSlot` in `--output-json`, `crossSlot.<service>.<KEY>=<port>` in
+  `--porcelain`). Report-only: `healthy` and verify's exit code do not change. Restart the
+  service with an `ss` that sets the URL.
+
+The checks only see values. A setting that is simply absent falls back to the service's
+code default, which only the manifest and its tests cover, so a new peer URL in a service
+needs its line in `services.ts` and in the test table.
+
 ## Tear down just one slot
 
 `down` is slot-safe — it stops exactly the pids *that* slot recorded, never a host-global kill:

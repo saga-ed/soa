@@ -37,6 +37,7 @@
 
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { launchPlan, resolveLaunchEnv } from './core/launch-plan.js';
+import { crossSlotRefusal, launchCrossSlotFindings, peerPorts } from './core/slot-isolation.js';
 import { READ_SECRET_ENV_KEYS, READ_SECRET_ID_KEY, readSecretEnv, readSecretHolders } from './core/sessions-read-secret.js';
 import type { SlotReadSecret } from './core/sessions-read-secret.js';
 import type { LaunchContext } from './core/launch-plan.js';
@@ -140,6 +141,12 @@ export interface Runtime {
    * Absent ⇒ not asked (unit tests).
    */
   tunnelAttachedNow?: () => boolean;
+  /**
+   * The environment the launched services inherit (the launcher spawns with
+   * `{ ...process.env, ...spec.env }`). Read by the slot > 0 cross-slot guard so a
+   * peer URL exported in the shell that ran ss is caught too. Absent ⇒ `{}`.
+   */
+  ambientEnv?: Readonly<Record<string, string | undefined>>;
   /** Absolute soa checkout root — `make up` runs in `<soaRoot>/infra`. */
   soaRoot: string;
   /** Resolved saga-dash root for the `sync-dash-local-defaults` prelaunch hook. */
@@ -885,8 +892,43 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
     return false; // fatal failure
   }
 
+  /**
+   * Slot isolation of peer URLs (docs/slots.md "Peer URLs"): at slot > 0, refuse
+   * BEFORE anything runs when a service about to launch would reach another slot —
+   * a localhost URL (set by ss, or inherited from the shell) on another slot's port.
+   * The env checked is the one the launcher hands the child, dash routing included.
+   */
+  /**
+   * The ports the slot's dash routing points at: the launch context's, except a
+   * slot-excluded service (transcripts-api, chat-api) gets the slot's own offset
+   * port, never the base port it keeps in `portOverrides` (slot 0's).
+   */
+  function dashStackPorts(): Partial<Record<ServiceId, number>> {
+    const slot = runtime.slot ?? 0;
+    return peerPorts(launchContext.ports, slot, deriveInstance({ slot }).excludedServices, manifest);
+  }
+
+  function assertSlotIsolated(services: ServiceId[]): void {
+    const slot = runtime.slot ?? 0;
+    if (slot === 0) return;
+    const dashJson = services.includes('saga-dash')
+      ? buildDashLocalDefaultsJson({ tunnel: runtime.tunnel, tunnelDomain: runtime.tunnelDomain, slot, stackPorts: dashStackPorts() })
+      : null;
+    const findings = launchPlan(manifest, services, lane, launchContext).flatMap((spec) =>
+      launchCrossSlotFindings(
+        slot,
+        spec.id,
+        spec.id === 'saga-dash' && dashJson !== null ? { ...spec.env, [DASH_CONFIG_ENV_VAR]: dashJson } : spec.env,
+        runtime.ambientEnv ?? {},
+        manifest,
+      ),
+    );
+    if (findings.length > 0) throw new Error(crossSlotRefusal(slot, findings));
+  }
+
   return {
     async up(services: ServiceId[], upOpts: UpOptions = {}): Promise<UpResult> {
+      assertSlotIsolated(services);
       // 0. AUTO-PULL (M9) — ff-only sibling sync BEFORE anything is built/migrated, so a
       // bare native `up` never runs a checkout silently behind origin (up.sh runs
       // `pull_repos` before mesh_up/prep). Warn-and-continue on every per-repo issue; a
@@ -1062,7 +1104,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
             // M7: slot > 0 stack lane WRITES config.local.json with the offset
             // localhost ports (launchContext.ports are already offset for the slot).
             slot: runtime.slot,
-            stackPorts: launchContext.ports,
+            stackPorts: dashStackPorts(),
           },
           dashFs,
         );
@@ -1081,7 +1123,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
             tunnel: runtime.tunnel,
             tunnelDomain: runtime.tunnelDomain,
             slot: runtime.slot,
-            stackPorts: launchContext.ports,
+            stackPorts: dashStackPorts(),
           })
         : null;
       const dashConfigEnv: UpResult['dashConfigEnv'] =
@@ -1108,7 +1150,7 @@ export function makeStackApi(m: Manifest, runtime: Runtime): StackApi {
             coachWebRoot: joinPath(coachRoot, 'apps/web/coach-web'),
             tunnel: runtime.tunnel,
             slot: runtime.slot,
-            stackPorts: launchContext.ports,
+            stackPorts: dashStackPorts(),
           },
           runtime.coachWebFs,
         );

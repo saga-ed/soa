@@ -218,6 +218,16 @@ function contractFingerprint(env: Record<string, string>, adoptEnv: readonly str
   return JSON.stringify(picked);
 }
 
+/**
+ * The environment every launched service inherits underneath its launch env
+ * (the spawn below is `{ ...process.env, ...spec.env }`). The slot > 0 cross-slot
+ * guard reads it too, so a peer URL exported in the shell that ran ss is caught
+ * before launch (core/slot-isolation.ts).
+ */
+export function inheritedEnv(): Readonly<Record<string, string | undefined>> {
+  return process.env;
+}
+
 /** Read a positive integer from an env var, or undefined if unset/invalid. */
 function envInt(name: string): number | undefined {
   const raw = process.env[name];
@@ -279,7 +289,7 @@ export function makeRealLauncher(deps: RealLauncherDeps = {}): ServiceLauncher {
         cwd: opts.cwd,
         // Parent env first so the per-service launch env wins (matches up.sh's
         // `env "$@" nohup pnpm dev` — the inline assignments override the shell).
-        env: { ...process.env, ...opts.env },
+        env: { ...inheritedEnv(), ...opts.env },
         detached: true,
         stdio: ['ignore', opts.stdout, opts.stdout],
       }) as unknown as ChildLike);

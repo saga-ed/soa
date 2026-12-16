@@ -32,6 +32,12 @@
  *    processes serve from. By default nothing listens and every checkout reads
  *    as unknown; the suites that exercise them spy `getProvenance` /
  *    `getCheckoutProbe`, or pass their own IO (any IO ⇒ the real builder).
+ *    The running-slot peer-URL scan (`makeRealRunningEnvScan`) is defaulted the
+ *    same way: nothing listens, no environment is read.
+ *  - The cross-slot launch guard reads the environment every launched child would
+ *    inherit (`inheritedEnv`, i.e. the shell that runs the suite). A developer
+ *    with a peer URL exported would see every slot > 0 launch refused, so it
+ *    reads as empty; the suites that exercise it inject `ambientEnv` directly.
  *
  * `real-state-guard.ts` (globalSetup) FAILS the run if anything under the real
  * state root is created, modified or removed anyway.
@@ -88,6 +94,8 @@ vi.mock('../../runtime/provenance.js', async (importOriginal) => {
     ...real,
     makeRealProvenance: (...args: Parameters<typeof real.makeRealProvenance>) =>
       args.length === 0 ? real.makeRealProvenance(noProcIo, nothingListens) : real.makeRealProvenance(...args),
+    makeRealRunningEnvScan: (...args: Parameters<typeof real.makeRealRunningEnvScan>) =>
+      args.length === 0 ? real.makeRealRunningEnvScan(() => null, nothingListens) : real.makeRealRunningEnvScan(...args),
     makeRealCheckoutProbe: (...args: Parameters<typeof real.makeRealCheckoutProbe>) =>
       args.length === 0
         ? {
@@ -114,3 +122,8 @@ vi.mock('../../runtime/tunnel-prep.js', async (importOriginal) => {
       live(opts.outPath) ? null : real.generateTunnelFleetConfig(opts),
   };
 });
+
+vi.mock('../../runtime/launcher.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../runtime/launcher.js')>()),
+  inheritedEnv: (): Record<string, string | undefined> => ({}),
+}));

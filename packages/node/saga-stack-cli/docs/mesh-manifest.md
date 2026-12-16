@@ -10,8 +10,8 @@ and keeps the result as a **local build artifact** beside the slot's other state
 
 Nothing is fetched, shared or committed: the artifact is rebuilt on demand and removed with
 the slot's state. Only `ss mesh diff` ([below](#compare-with-sss-own-lists-ss-mesh-diff)) and
-`ss mesh closure` ([below](#what-a-target-needs-ss-mesh-closure)) read it, to report; nothing in
-bring-up reads it.
+`ss mesh closure` ([below](#what-a-target-needs-ss-mesh-closure)) read it, to report; in
+bring-up only `stack up --for` ([below](#starting-what-a-target-needs-ss-stack-up---for)) reads it.
 
 > Not the docker *infrastructure* mesh (postgres / redis / rabbitmq / mongo) that
 > `stack up` starts and `stack down --mesh` stops — this is a description of the services.
@@ -363,8 +363,72 @@ keys keep their meaning within version 1 (`envs` on an edge, `includeAllEnvs`, t
 and the two porcelain keys were added without a version bump).
 
 It deliberately does **not** start anything, change `stack up`, or read a member's `trusts` / `verifies_tokens_of`
-(the `verifies-keyset` and `token-mint` links already carry those). A later step will let
-`ss stack up --for <targets>` use this closure.
+(the `verifies-keyset` and `token-mint` links already carry those). `ss stack up --for` ([below](#starting-what-a-target-needs-ss-stack-up---for))
+starts this closure.
+
+## Starting what a target needs (`ss stack up --for`)
+
+`stack up --for <target…>` names target systems and starts what the manifest says they need. The
+closure is the one `ss mesh closure` computes, by the same code, with the same targets, cuts and
+manifest lookup (`--manifest`, `--gaps`, `--via`, `--without`, `--isolate`,
+`--include-conditional`, `--include-all-envs`, `--no-browser`; the slot's `<state-dir>/mesh/mesh.json`
+by default). There is no flag per system.
+
+```bash
+ss stack up --for example-web --dry-run                    # the closure, as `ss mesh closure` prints it, then the launch plan
+ss stack up --for example-web --via example-api --slot 3   # start only what passes through example-api
+ss stack up --for example-api --allow-missing              # start what ss can, list what it cannot
+```
+
+**Mapping.** Each closure member maps, in order, to:
+
+1. an **ss service**: the member ss runs under its own name, the `SS_TO_MESH_NAMES` table or a
+   member alias (what `ss mesh closure` shows as `(ss: …)`), unless this slot does not run that
+   service (the literal-port services run only at slot 0);
+2. a **stand-in** ss already runs in its place (`MESH_STAND_INS`, `core/mesh-launch.ts`): the
+   local mock signer for the janus gate (the gaps file lists it as that stand-in); livekit and
+   coturn from `up`'s Connect AV step for the media members (slot 0 only, and only when
+   connect-api or connect-web launches); the fleek recording sidecars `--record crdt` starts for
+   the recorder (`--for` turns it on when the recorder is in the closure). Each entry is something
+   `up` starts today;
+3. **nothing**: listed by name and kind, with why.
+
+The launch set is exactly the services of 1 and 2, started through the same native path as
+`--only`, but **never re-expanded** by ss's hand-written closure: what the dry-run printed is
+what starts. Databases, mesh units and the seed come from ss's lists for those services (the seed
+adds the add-ons of the bundles they belong to, as `--with` would). Optional services in the set
+get the settings their bundle would give them (for example the mock signer's verifier settings).
+
+**Infrastructure.** Each datastore or broker the closure lists maps to the ss container for it
+(postgres, redis, rabbitmq, mongo → connect-mongo, openfga) when a launched service lists that
+unit; a container no launched service lists is reported as not started, and a kind ss has no
+container for (for example an object store or a managed queue) is reported by name. Neither
+refuses the run.
+
+**Refusing.** While any member maps to nothing, `--for` refuses: it prints the closure and the
+plan and exits 20, before anything starts (the dry-run exits 20 too, saying it would refuse).
+`--allow-missing` starts the rest and lists the missing members again at the end. A member is
+never skipped silently. Peers the manifest does not describe are not members: they are listed
+by the closure report, not refused.
+
+`--for` cannot be combined with `--only`, `--with`, `--workspace` or `--sandbox`: those choose
+services from ss's hand-written closure, and mixing the two would either re-expand the `--for` set
+(so it no longer starts what was printed) or need a merge rule nobody has decided. `--only` is
+unchanged. There is no fallback: with no manifest, `--for` fails (exit 15) and says to run
+`ss mesh build`.
+
+A real run adds a `for` block to the slot's launch record (`claim.json` `launch`): the targets
+(member ids), the cuts, the manifest path and its `generated_at`, the services launched,
+`allowMissing` and the missing members. `--output-json` carries the closure report and the plan
+under `for`.
+
+| Exit | Meaning |
+|---|---|
+| 2 / 15 / 16 / 17 / 19 | as `ss mesh closure` (usage, no manifest, unreadable, wrong schema, unknown target) |
+| 20 | a member maps to nothing ss can start and `--allow-missing` was not given (nothing started) |
+
+It deliberately does **not**: start scheduled jobs, start peers the manifest does not describe,
+invent a stand-in, or change the hand-written closure `--only` uses.
 
 ## During `stack up` (opt-in)
 

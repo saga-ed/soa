@@ -167,6 +167,7 @@ ss mesh diff --slot 3         # ss's own lists vs the manifest: drift report, wr
 ss mesh diff --exit-code      # …exit 18 when there is drift within the stack (known-local items are not drift)
 ss mesh closure my-web --slot 3              # what my-web needs, from the manifest, in start order (starts nothing)
 ss mesh closure my-web --via my-api --explain   # only what passes through my-api; every edge followed
+ss stack up --for my-web --dry-run           # start what my-web needs, from the manifest (refuses on a member ss cannot start)
 ss stack up --set feat-sched --mesh-manifest   # opt-in build after a healthy up (fail-soft)
 ```
 

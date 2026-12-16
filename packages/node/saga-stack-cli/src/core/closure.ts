@@ -177,3 +177,34 @@ export function computeClosure(
 
   return { services, databases, mesh, reasons };
 }
+
+/**
+ * The same `Closure` shape over EXACTLY `services` — no `dependsOn` expansion and no
+ * optional-service gate. For a caller that already decided the launch set (`stack up
+ * --for`, from the service-mesh manifest): it gets launch order, databases and mesh
+ * units from ss's per-service lists, and nothing the hand-written `dependsOn` would add.
+ * `reasons` defaults to `requested` for each. Throws on an unknown id. PURE.
+ */
+export function exactClosure(
+  m: Manifest,
+  services: readonly ServiceId[],
+  reasons: ReadonlyMap<ServiceId, string[]> = new Map(),
+): Closure {
+  const set = new Set<ServiceId>();
+  for (const id of services) {
+    if (!m.services[id]) throw new Error(`unknown service id: ${id}`);
+    set.add(id);
+  }
+  const dbSet = new Set<DbId>();
+  const meshSet = new Set<MeshId>();
+  for (const id of set) {
+    for (const d of m.services[id]!.databases) dbSet.add(d);
+    for (const u of m.services[id]!.mesh) meshSet.add(u);
+  }
+  return {
+    services: launchOrder([...set], m).flat(),
+    databases: (Object.keys(m.databases) as DbId[]).filter((d) => dbSet.has(d)),
+    mesh: (Object.keys(m.mesh) as MeshId[]).filter((u) => meshSet.has(u)),
+    reasons: new Map([...set].map((id) => [id, [...(reasons.get(id) ?? ['requested'])]])),
+  };
+}

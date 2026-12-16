@@ -329,6 +329,66 @@ describe('makeClaimWriter', () => {
   });
 });
 
+describe('makeClaimWriter.recordLaunchFor (stack up --for)', () => {
+  const FOR = {
+    targets: ['example-web'],
+    cuts: { via: [], without: ['example-api'], isolate: false, includeConditional: false, includeAllEnvs: false, browser: true },
+    manifest: { path: '/state/s1/mesh/mesh.json', generatedAt: '2026-01-02T03:04:05Z' },
+    services: ['example-web'],
+    allowMissing: false,
+    missing: [],
+  };
+
+  function store(): { files: Map<string, string>; deps: Parameters<typeof makeClaimWriter>[0] } {
+    const files = new Map<string, string>();
+    return {
+      files,
+      deps: {
+        env: { SS_ACTOR: 'tester' },
+        now: () => '2026-07-16T12:00:00.000Z',
+        pid: 4242,
+        cwd: () => '/work',
+        git: fakeGit(),
+        headShaOf: () => 'abc1234',
+        dirExists: () => false,
+        readFile: (p) => files.get(p) ?? null,
+        writeFile: (p, d) => void files.set(p, d),
+      },
+    };
+  }
+
+  it('adds `for` to the launch block this process wrote, keeping every other field', async () => {
+    const { files, deps } = store();
+    const writer = makeClaimWriter(deps);
+    await writer.write({ slot: 1, stateDir: '/state/s1', command: 'ss stack:up --for example-web', repoRoots: {}, launches: true });
+    const before = JSON.parse(files.get(`/state/s1/${CLAIM_FILE}`)!) as SlotClaim;
+    await writer.recordLaunchFor({ stateDir: '/state/s1', launchFor: FOR });
+    const after = JSON.parse(files.get(`/state/s1/${CLAIM_FILE}`)!) as SlotClaim;
+    expect(after).toEqual({ ...before, launch: { ...before.launch, for: FOR } });
+    // The reader still accepts it (the block is additive).
+    expect(makeClaimReader({ readFile: deps!.readFile, pidAlive: () => true }).read('/state/s1')?.claim.launch?.for).toEqual(FOR);
+  });
+
+  it("is a no-op on another process's claim, a carried-forward launch block, no claim, or garbage", async () => {
+    const { files, deps } = store();
+    await makeClaimWriter({ ...deps, pid: 7 }).write({ slot: 1, stateDir: '/a', command: 'ss stack:up', repoRoots: {}, launches: true });
+    const otherPid = files.get(`/a/${CLAIM_FILE}`);
+    await makeClaimWriter(deps).recordLaunchFor({ stateDir: '/a', launchFor: FOR });
+    expect(files.get(`/a/${CLAIM_FILE}`)).toBe(otherPid);
+
+    const carried = { version: 1, actor: 't', actorSource: 'env', pid: 4242, command: 'ss stack:seed', at: '2026-07-16T12:00:00.000Z', cwd: '/w', slot: 1, sourceAtLaunch: {}, launch: { command: 'ss stack:up', at: '2026-07-16T11:00:00.000Z', sources: {} } };
+    files.set(`/b/${CLAIM_FILE}`, JSON.stringify(carried));
+    await makeClaimWriter(deps).recordLaunchFor({ stateDir: '/b', launchFor: FOR });
+    expect(JSON.parse(files.get(`/b/${CLAIM_FILE}`)!)).toEqual(carried);
+
+    await makeClaimWriter(deps).recordLaunchFor({ stateDir: '/c', launchFor: FOR });
+    expect(files.has(`/c/${CLAIM_FILE}`)).toBe(false);
+    files.set(`/d/${CLAIM_FILE}`, '{not json');
+    await expect(makeClaimWriter(deps).recordLaunchFor({ stateDir: '/d', launchFor: FOR })).resolves.toBeUndefined();
+    expect(files.get(`/d/${CLAIM_FILE}`)).toBe('{not json');
+  });
+});
+
 describe('makeClaimReader', () => {
   const validClaim: SlotClaim = {
     version: 1,

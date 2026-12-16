@@ -47,14 +47,20 @@ import { BaseCommand } from '../../base-command.js';
 import type { NativeOverlays, WorkspaceFlags } from '../../base-command.js';
 import {
   BUNDLE_NAMES,
+  bundleForService,
   closureOptsFor,
   closureOptsForIds,
   combineRequested,
   expandBundles,
   seedAddOnsFor,
 } from '../../core/bundles.js';
-import type { ResolvedClosureOpts } from '../../core/bundles.js';
-import { computeClosure } from '../../core/closure.js';
+import type { BundleName, ResolvedClosureOpts } from '../../core/bundles.js';
+import { computeClosure, exactClosure } from '../../core/closure.js';
+import { launchOrder } from '../../core/launch-order.js';
+import { MESH_CLOSURE_REPORT_VERSION, renderMeshClosure } from '../../core/mesh-closure.js';
+import type { MeshClosureReport, SsClosureSide } from '../../core/mesh-closure.js';
+import { MESH_STAND_INS, meshLaunchJson, planMeshLaunch, renderMeshLaunch } from '../../core/mesh-launch.js';
+import type { MeshLaunchPlan, StandInDef } from '../../core/mesh-launch.js';
 import { deriveInstance, slotExcludedServices } from '../../core/derive-instance.js';
 import type { InstanceProfile } from '../../core/derive-instance.js';
 import * as flagMap from '../../core/flag-map.js';
@@ -83,7 +89,9 @@ import {
 import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
 import { makeStackApi, seedNoteLines } from '../../stack-api.js';
 import { buildMeshArtifact, meshBuiltLine, meshToolsFlag, meshToolsFor } from '../../mesh-build.js';
-import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv, meshPartialLine } from '../../runtime/mesh-artifact.js';
+import { MESH_ON_UP_ENV, STACK_UP_FOR_EXIT, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv, meshPartialLine } from '../../runtime/mesh-artifact.js';
+import { defaultSsClosureSide, meshClosurePath, readMeshClosure, systemNames } from '../../runtime/mesh-closure-read.js';
+import type { LaunchForRecord } from '../../runtime/claim.js';
 import type { MeshToolProc } from '../../runtime/mesh-artifact.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
@@ -101,6 +109,8 @@ export default class StackUp extends BaseCommand {
     '<%= config.bin %> <%= command.id %> --only scheduling-api,sessions-api --dry-run',
     '<%= config.bin %> <%= command.id %> --only scheduling-api,sessions-api',
     '<%= config.bin %> <%= command.id %> --seed roster --login',
+    '<%= config.bin %> <%= command.id %> --for example-web --dry-run',
+    '<%= config.bin %> <%= command.id %> --for example-web --via example-api --allow-missing',
   ];
 
   static flags = {
@@ -198,6 +208,25 @@ export default class StackUp extends BaseCommand {
       description: `after a healthy bring-up, build the service-mesh manifest artifact into <state-dir>/mesh (as \`ss mesh build\`). OFF by default; on with this flag or ${MESH_ON_UP_ENV}=1, and --no-mesh-manifest wins over the env. Fail-soft: a missing tool or failed build is one line and never changes up's exit status.`,
     }),
     'mesh-tools': meshToolsFlag,
+    // ── --for: name target systems; the service-mesh manifest decides what starts. ──
+    for: Flags.string({
+      multiple: true,
+      // --only/--with/--workspace pick services from ss's hand-written closure; mixing the
+      // two would either re-expand the --for set (so it no longer starts what was printed)
+      // or need a merge rule nobody has decided. --sandbox needs --only/--with.
+      exclusive: ['only', 'with', 'workspace', 'sandbox'],
+      description:
+        "start what these systems need according to the service-mesh manifest (`ss mesh build`): the closure `ss mesh closure` prints, mapped to ss services and the stand-ins ss runs, and EXACTLY that (ss's own closure adds nothing). A member ss cannot start refuses the run (exit 20) unless --allow-missing. Repeatable or comma-separated; ss names or manifest member ids. Not with --only/--with/--workspace/--sandbox.",
+    }),
+    manifest: Flags.string({ dependsOn: ['for'], description: '--for: the mesh.json to read instead of <state-dir>/mesh/mesh.json' }),
+    gaps: Flags.string({ dependsOn: ['for'], description: "--for: the mesh tool's gaps file (default: mesh-gaps.json beside the manifest)" }),
+    via: Flags.string({ multiple: true, multipleNonGreedy: true, dependsOn: ['for'], description: '--for: keep only what passes through these systems (as `ss mesh closure --via`)' }),
+    without: Flags.string({ multiple: true, multipleNonGreedy: true, dependsOn: ['for'], description: '--for: drop these systems and what only they pull in (as `ss mesh closure --without`)' }),
+    isolate: Flags.boolean({ dependsOn: ['for'], exclusive: ['via', 'without'], description: '--for: the targets alone (as `ss mesh closure --isolate`)' }),
+    'include-conditional': Flags.boolean({ dependsOn: ['for'], description: '--for: follow links the manifest marks conditional' }),
+    'include-all-envs': Flags.boolean({ dependsOn: ['for'], description: "--for: also follow links whose manifest envs lack dev" }),
+    browser: Flags.boolean({ allowNo: true, dependsOn: ['for'], description: '--for: browser links out of a front-end target (default on; --no-browser never follows them)' }),
+    'allow-missing': Flags.boolean({ dependsOn: ['for'], description: '--for: start the rest when a closure member has nothing ss can start, and list those members at the end (default: refuse, exit 20)' }),
   };
 
   /** M7 Phase 2: `stack up` brings up an isolated `soa-s<N>` stack at slot > 0. */
@@ -220,6 +249,16 @@ export default class StackUp extends BaseCommand {
     return true;
   }
 
+  /** ss's own closure side for `--for`'s comparison footer (spied in tests), as `ss mesh closure`. */
+  protected getSsClosureSide(): SsClosureSide {
+    return defaultSsClosureSide();
+  }
+
+  /** The stand-ins `--for` maps closure members to (spied in tests). */
+  protected getMeshStandIns(): readonly StandInDef[] {
+    return MESH_STAND_INS;
+  }
+
   /** The mesh tool process seam (`--mesh-manifest`) — production spawns the real tool. */
   protected getMeshToolProc(): MeshToolProc {
     return makeRealMeshToolProc();
@@ -227,6 +266,12 @@ export default class StackUp extends BaseCommand {
 
   async run(): Promise<void> {
     const { flags } = await this.parse(StackUp);
+
+    // ── --for: the mesh closure decides the launch set (never the hand-written one). ──
+    if (flags.for !== undefined) {
+      await this.runFor(flags);
+      return;
+    }
 
     // ── --workspace (Phase 2): a switchboard manifest is the GENERAL case of
     // --only/--sandbox — parse it (pure) into the run-set + iam-sandbox + playback,
@@ -277,12 +322,7 @@ export default class StackUp extends BaseCommand {
         this.error(`--sandbox: '${flags.sandbox}' must match [a-zA-Z0-9][a-zA-Z0-9-]{0,39}`);
       }
     }
-    if (flags.tunnel && flags.slot > 0) {
-      this.error(
-        `slot ${flags.slot}: --tunnel fronts the FIXED slot-0 browser ports (dash :8900 / connect :6210 / iam :3010) ` +
-          'via the vms rendezvous box, so it cannot run against a peer slot. Bring the slot up without --tunnel.',
-      );
-    }
+    this.guardTunnelSlot(flags);
 
     // ── FLIP 1: a BARE full-stack `up` (no --only/--with/--workspace) is NATIVE — expand
     // to the FULL non-optional service set and route it through the native path (native
@@ -314,6 +354,104 @@ export default class StackUp extends BaseCommand {
       sandboxServices: ws ? new Set(ws.sandboxServices) : undefined,
       sandboxName,
     });
+  }
+
+  /** `--tunnel` is slot-0 only (fixed browser ports). */
+  private guardTunnelSlot(flags: { tunnel: boolean; slot: number }): void {
+    if (flags.tunnel && flags.slot > 0) {
+      this.error(
+        `slot ${flags.slot}: --tunnel fronts the FIXED slot-0 browser ports (dash :8900 / connect :6210 / iam :3010) ` +
+          'via the vms rendezvous box, so it cannot run against a peer slot. Bring the slot up without --tunnel.',
+      );
+    }
+  }
+
+  /**
+   * `stack up --for <target…>`: read the mesh manifest and compute the closure with
+   * the SAME code `ss mesh closure` runs (`readMeshClosure` → `meshClosure`), map each
+   * member to an ss service, a stand-in ss already runs, or nothing (`planMeshLaunch`),
+   * then either print it (`--dry-run`: the closure exactly as `ss mesh closure` prints
+   * it, then the launch plan) or launch EXACTLY those services through the same native
+   * path `--only` uses (`runNative` with `exact`, so `computeClosure` adds nothing).
+   * A member with nothing to start refuses (exit 20) unless `--allow-missing`.
+   */
+  private async runFor(flags: ForFlags): Promise<void> {
+    const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
+    const read = readMeshClosure({
+      path: meshClosurePath({ manifest: flags.manifest, stateDir }),
+      gapsPath: flags.gaps,
+      slot: flags.slot,
+      targets: systemNames(flags.for),
+      ss: this.getSsClosureSide(),
+      warn: (m) => this.warn(m),
+      closure: {
+        includeConditional: flags['include-conditional'] === true,
+        includeAllEnvs: flags['include-all-envs'] === true,
+        browser: flags.browser,
+        via: systemNames(flags.via),
+        without: systemNames(flags.without),
+        isolate: flags.isolate === true,
+      },
+    });
+    if (!read.ok) {
+      // Exactly as `ss mesh closure` fails; no fallback to the hand-written closure.
+      if (flags['output-json']) this.log(JSON.stringify({ version: MESH_CLOSURE_REPORT_VERSION, error: read.error, exit: read.exit, message: read.message }, null, 2));
+      else this.logToStderr(read.message);
+      this.exit(read.exit);
+      return;
+    }
+    const report = read.report;
+    const plan = planMeshLaunch(report, { manifest, slot: flags.slot, order: (ids) => launchOrder(ids, manifest).flat(), standIns: this.getMeshStandIns() });
+    const allowMissing = flags['allow-missing'] === true;
+    const refuse = plan.missing.length > 0 && !allowMissing;
+    const closureOpts = closureOptsForIds(plan.services);
+    const forJson: Record<string, unknown> = {
+      closure: report,
+      plan: meshLaunchJson(plan),
+      allowMissing,
+      refused: refuse,
+      ...(refuse ? { exit: STACK_UP_FOR_EXIT.missing } : {}),
+    };
+    const exact: ExactLaunch = {
+      services: plan.services,
+      reasons: plan.reasons,
+      seed: (f) => ({ profile: (f.seed as SeedProfile | undefined) ?? 'roster', addOns: forSeedAddOns(plan.services) }),
+      json: { for: forJson },
+    };
+    const planLines = renderMeshLaunch(plan, { allowMissing, dryRun: flags['dry-run'] });
+
+    if (flags['dry-run']) {
+      const view = this.dryRunView(flags, plan.services, true, closureOpts, {}, exact);
+      this.emit(flags, { ...view.json, for: forJson }, [...renderMeshClosure(report), ...view.lines, ...planLines]);
+      if (refuse) this.exit(STACK_UP_FOR_EXIT.missing);
+      return;
+    }
+
+    if (refuse) {
+      if (flags['output-json']) this.log(JSON.stringify({ for: forJson, error: 'missing', exit: STACK_UP_FOR_EXIT.missing }, null, 2));
+      else for (const line of [...renderMeshClosure(report), ...planLines]) this.logToStderr(line);
+      this.exit(STACK_UP_FOR_EXIT.missing);
+      return;
+    }
+    this.guardTunnelSlot(flags);
+
+    // The slot's launch record (claim.json `launch`, written on entry): add what --for used.
+    await this.getClaimWriter().recordLaunchFor({ stateDir, launchFor: launchForRecord(report, plan, read.path, allowMissing) });
+
+    const overlays = await this.resolveOverlays(flags, undefined, closureOpts.withAuthz, closureOpts.withJanusMock);
+    // The recorder member's stand-in is the `--record` side stack (crdt unless --record says otherwise).
+    if (plan.record && overlays.record === undefined) {
+      overlays.record = 'crdt';
+      overlays.recordUp = this.getRecordUp();
+    }
+    try {
+      await this.runNative(flags, plan.services, closureOpts, overlays, {}, exact);
+    } finally {
+      if (plan.missing.length > 0 && !flags['output-json']) {
+        this.log(`⚠ --allow-missing: ${plan.missing.length} member(s) of the mesh closure were NOT started (nothing in ss starts them):`);
+        for (const m of plan.missing) this.log(`⚠   ${m.member} [${m.kind || 'unknown kind'}]: ${m.why}`);
+      }
+    }
   }
 
   /** Explicit bundles require their local checkouts before overlays, pull, prep or mesh startup. */
@@ -465,6 +603,22 @@ export default class StackUp extends BaseCommand {
     closureOpts: ResolvedClosureOpts,
     prune: LaunchPrune = {},
   ): void {
+    const view = this.dryRunView(flags, requested, isOnly, closureOpts, prune);
+    this.emit(flags, view.json, view.lines);
+  }
+
+  /**
+   * The dry-run planner's JSON and text. `exact` (`--for`) plans EXACTLY its services:
+   * `exactClosure` instead of `computeClosure`, so nothing is added by ss's own lists.
+   */
+  private dryRunView(
+    flags: DryRunFlags,
+    requested: ServiceId[],
+    isOnly: boolean,
+    closureOpts: ResolvedClosureOpts,
+    prune: LaunchPrune = {},
+    exact?: ExactLaunch,
+  ): { json: Record<string, unknown>; lines: string[] } {
     const resolvedRequest: ServiceId[] = isOnly
       ? requested
       : Object.values(manifest.services)
@@ -477,7 +631,9 @@ export default class StackUp extends BaseCommand {
       this.error(`unknown service id(s): ${unknown.join(', ')}\nknown: ${[...known].join(', ')}`);
     }
 
-    const closure = computeClosure(manifest, resolvedRequest, closureOpts);
+    const closure = exact
+      ? exactClosure(manifest, exact.services, exact.reasons)
+      : computeClosure(manifest, resolvedRequest, closureOpts);
 
     // M7: at slot > 0 the bring-up would EXCLUDE the literal-port services; surface
     // that in the preview so the dry-run matches what a real `--slot N` up launches.
@@ -501,7 +657,7 @@ export default class StackUp extends BaseCommand {
     // `--no-seed` runs no seed phase at all, so none is planned or shown.
     const noSeed = flags['no-seed'] === true;
     const seedPlan = isOnly && !noSeed
-      ? composeSeedPlan(this.seedSelection(flags), new Set(closure.services), new Set<ServiceId>())
+      ? composeSeedPlan(exact ? exact.seed(flags) : this.seedSelection(flags), new Set(closure.services), new Set<ServiceId>())
       : undefined;
 
     // qboard#967: the read secret a real up hands sessions-api and its readers —
@@ -545,7 +701,7 @@ export default class StackUp extends BaseCommand {
     };
 
     const textLines: string[] = [
-      `dry-run closure for: ${resolvedRequest.join(', ')}`,
+      exact ? `dry-run launch for --for (exactly these; no ss closure): ${resolvedRequest.join(', ') || '(none)'}` : `dry-run closure for: ${resolvedRequest.join(', ')}`,
       `services (launch order): ${closure.services.join(' -> ') || '(none)'}`,
       `databases: ${closure.databases.join(', ') || '(none)'}`,
       `mesh: ${closure.mesh.join(', ') || '(none)'}`,
@@ -577,7 +733,7 @@ export default class StackUp extends BaseCommand {
       );
     }
 
-    this.emit(flags, json, textLines);
+    return { json, lines: textLines };
   }
 
   /**
@@ -627,6 +783,7 @@ export default class StackUp extends BaseCommand {
     closureOpts: ResolvedClosureOpts,
     overlays: NativeOverlays = {},
     prune: LaunchPrune = {},
+    exact?: ExactLaunch,
   ): Promise<void> {
     const { withPlayback, withAuthz } = closureOpts;
     const known = new Set(Object.keys(manifest.services));
@@ -649,7 +806,11 @@ export default class StackUp extends BaseCommand {
     // THIS slot's rtsm, not slot 0's) is generated in `buildRuntime`, the seam BOTH
     // `stack up` and `e2e run` share; it need not be repeated here.
 
-    const fullClosure = computeClosure(manifest, requested, closureOpts);
+    // `--for` (exact): launch EXACTLY the services it resolved from the mesh — the
+    // hand-written `dependsOn` closure must not add to what the dry-run printed.
+    const fullClosure = exact
+      ? exactClosure(manifest, exact.services, exact.reasons)
+      : computeClosure(manifest, requested, closureOpts);
 
     // Exclude the still-un-slottable services from a slot > 0 bring-up: only the
     // literal-port playback trio (transcripts/insights/chat) carries literal cross-slot
@@ -763,7 +924,7 @@ export default class StackUp extends BaseCommand {
       seeded = { ok: true, ran: { offline: [], online: [] }, skipped: [] };
     } else {
       const plan: SeedPlan = composeSeedPlan(
-        this.seedSelection(flags),
+        exact ? exact.seed(flags) : this.seedSelection(flags),
         active,
         new Set<ServiceId>(),
       );
@@ -860,6 +1021,7 @@ export default class StackUp extends BaseCommand {
       {
         native: true,
         services,
+        ...(exact ? exact.json : {}),
         ...(up.autoPull
           ? {
               autoPull: {
@@ -1115,6 +1277,64 @@ type NativeFlags = DryRunFlags & {
   /** soa#329 bootstrap phase 2: hard-error on a foreign (pidfile-less) adoption. */
   'forbid-foreign'?: boolean;
 };
+/** `--for` flags (with everything the native path reads). */
+type ForFlags = OverlayFlags & {
+  for?: string[];
+  manifest?: string;
+  gaps?: string;
+  via?: string[];
+  without?: string[];
+  isolate?: boolean;
+  'include-conditional'?: boolean;
+  'include-all-envs'?: boolean;
+  browser?: boolean;
+  'allow-missing'?: boolean;
+  'dry-run': boolean;
+};
+
+/**
+ * `--for`'s launch set, decided before the native path runs: the planner and the
+ * launch use EXACTLY these services (`exactClosure`; no `computeClosure` expansion).
+ */
+interface ExactLaunch {
+  services: ServiceId[];
+  reasons: Map<ServiceId, string[]>;
+  /** The seed selection (the profile, plus the add-ons of the bundles its services belong to). */
+  seed: (flags: { seed?: string }) => SeedSelection;
+  /** Merged into the `--output-json` result. */
+  json: Record<string, unknown>;
+}
+
+/** The seed add-ons `--with` would bring for the bundles these services belong to (PURE). */
+export function forSeedAddOns(services: readonly ServiceId[]): SeedAddOn[] {
+  const bundles = [...new Set(services.map(bundleForService).filter((b): b is BundleName => b !== undefined))];
+  return seedAddOnsFor(bundles);
+}
+
+/** PURE: the launch record's `for` block. */
+export function launchForRecord(
+  report: MeshClosureReport,
+  plan: MeshLaunchPlan,
+  path: string,
+  allowMissing: boolean,
+): LaunchForRecord {
+  return {
+    targets: report.targets.map((t) => t.member),
+    cuts: {
+      via: [...report.options.via],
+      without: [...report.options.without],
+      isolate: report.options.isolate,
+      includeConditional: report.options.includeConditional,
+      includeAllEnvs: report.options.includeAllEnvs,
+      browser: report.options.browser,
+    },
+    manifest: { path, generatedAt: report.manifest.generatedAt },
+    services: [...plan.services],
+    allowMissing,
+    missing: plan.missing.map((m) => m.member),
+  };
+}
+
 /**
  * BLOCKER-1 launch-set narrowing for the sandbox/workspace cases (Phase 2). Absent
  * for a plain `--only`/bare `up`, so those closures are byte-identical.

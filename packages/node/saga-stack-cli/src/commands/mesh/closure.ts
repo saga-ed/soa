@@ -15,23 +15,12 @@
  *   ss mesh closure example-api --isolate --output-json
  */
 
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { Args, Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
-import { closureOptsFor } from '../../core/bundles.js';
-import { computeClosure } from '../../core/closure.js';
 import { deriveInstance } from '../../core/derive-instance.js';
-import { manifest } from '../../core/manifest/index.js';
-import type { ServiceId } from '../../core/manifest/index.js';
-import { MESH_CLOSURE_REPORT_VERSION, meshClosure, porcelainMeshClosure, renderMeshClosure } from '../../core/mesh-closure.js';
+import { MESH_CLOSURE_REPORT_VERSION, porcelainMeshClosure, renderMeshClosure } from '../../core/mesh-closure.js';
 import type { SsClosureSide } from '../../core/mesh-closure.js';
-import { parseMeshGaps, parseMeshManifest } from '../../core/mesh-diff.js';
-import type { MeshGapsInfo } from '../../core/mesh-diff.js';
-import { MESH_CLOSURE_EXIT, meshArtifactDir } from '../../runtime/mesh-artifact.js';
-
-/** `--via a,b --via c` → [a, b, c]. */
-const names = (xs: string[] | undefined): string[] => (xs ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean);
+import { defaultSsClosureSide, meshClosurePath, readMeshClosure, systemNames as names } from '../../runtime/mesh-closure-read.js';
 
 export default class MeshClosure extends BaseCommand {
   static description =
@@ -75,10 +64,7 @@ export default class MeshClosure extends BaseCommand {
 
   /** ss's own side (spied in tests): its service ids and the closure `stack up --only … --dry-run` prints. */
   protected getSsClosureSide(): SsClosureSide {
-    return {
-      services: Object.keys(manifest.services),
-      closure: (ids: string[]) => computeClosure(manifest, ids as ServiceId[], closureOptsFor(undefined, ids.join(','))).services,
-    };
+    return defaultSsClosureSide();
   }
 
   async run(): Promise<void> {
@@ -86,60 +72,29 @@ export default class MeshClosure extends BaseCommand {
     const flags = parsed.flags as typeof parsed.flags & Record<string, unknown>;
     const targets = names(parsed.argv as string[]);
     const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
-    const path = flags.manifest ?? join(flags.out ?? meshArtifactDir(stateDir), 'mesh.json');
-
-    const fail = (error: 'no-manifest' | 'unreadable' | 'wrong-schema' | 'unknown-target' | 'usage', exit: number, message: string): never => {
-      if (flags['output-json']) this.log(JSON.stringify({ version: MESH_CLOSURE_REPORT_VERSION, error, exit, message }, null, 2));
-      else this.logToStderr(message);
-      return this.exit(exit);
-    };
-
-    let body = '';
-    try {
-      body = readFileSync(path, 'utf8');
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        fail('no-manifest', MESH_CLOSURE_EXIT.noManifest, `no mesh manifest at ${path} — build one with \`ss mesh build\`${flags.slot ? ` --slot ${flags.slot}` : ''}`);
-      }
-      fail('unreadable', MESH_CLOSURE_EXIT.unreadable, `cannot read mesh manifest ${path}: ${(e as Error).message}`);
-    }
-    const result = parseMeshManifest(body);
-    if (!result.ok) {
-      const schema = result.problem === 'schema';
-      return fail(schema ? 'wrong-schema' : 'unreadable', schema ? MESH_CLOSURE_EXIT.wrongSchema : MESH_CLOSURE_EXIT.unreadable, `mesh manifest ${path} ${schema ? 'has the wrong schema' : 'is unreadable'}: ${result.message}`);
-    }
-
-    const closure = meshClosure(result.manifest, targets, {
-      path,
-      gaps: this.readGaps(flags.gaps ?? join(dirname(path), 'mesh-gaps.json')),
+    const closure = readMeshClosure({
+      path: meshClosurePath({ manifest: flags.manifest, out: flags.out, stateDir }),
+      gapsPath: flags.gaps,
+      slot: flags.slot,
+      targets,
       ss: this.getSsClosureSide(),
-      includeConditional: flags['include-conditional'],
-      includeAllEnvs: flags['include-all-envs'],
-      browser: flags.browser,
-      via: names(flags.via),
-      without: names(flags.without),
-      isolate: flags.isolate,
+      warn: (m) => this.warn(m),
+      closure: {
+        includeConditional: flags['include-conditional'],
+        includeAllEnvs: flags['include-all-envs'],
+        browser: flags.browser,
+        via: names(flags.via),
+        without: names(flags.without),
+        isolate: flags.isolate,
+      },
     });
     if (!closure.ok) {
-      return closure.problem === 'unknown-target'
-        ? fail('unknown-target', MESH_CLOSURE_EXIT.unknownTarget, closure.message)
-        : fail('usage', MESH_CLOSURE_EXIT.usage, closure.message);
+      if (flags['output-json']) this.log(JSON.stringify({ version: MESH_CLOSURE_REPORT_VERSION, error: closure.error, exit: closure.exit, message: closure.message }, null, 2));
+      else this.logToStderr(closure.message);
+      return this.exit(closure.exit);
     }
     const report = closure.report;
     const json: Record<string, unknown> = flags.porcelain && !flags['output-json'] ? porcelainMeshClosure(report) : (report as unknown as Record<string, unknown>);
     this.emit(flags, json, renderMeshClosure(report, { explain: flags.explain }));
-  }
-
-  /** The gaps file, never fatal (as `ss mesh diff` reads it). */
-  private readGaps(gapsPath: string): MeshGapsInfo {
-    let info: MeshGapsInfo;
-    try {
-      info = parseMeshGaps(readFileSync(gapsPath, 'utf8'), gapsPath);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'absent', path: gapsPath, known: [] };
-      info = { state: 'unreadable', path: gapsPath, known: [], message: (e as Error).message };
-    }
-    if (info.state !== 'read') this.warn(`gaps file ${gapsPath} is ${info.state} (${info.message ?? 'no detail'}); read as absent`);
-    return info;
   }
 }

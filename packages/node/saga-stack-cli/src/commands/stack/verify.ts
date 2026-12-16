@@ -50,7 +50,7 @@ import type { ProjectionCheck } from '../../core/authz-projection.js';
 import type { PostureLine } from '../../core/verify-posture.js';
 import { assessPosture, meshContainer, resolveOverlayRepo, resolveRepoRoot } from '../../runtime/index.js';
 import type { ScriptContext } from '../../runtime/index.js';
-import { partitionByRepoPresence, repoContextFromFlags, resolveServiceSet } from './status.js';
+import { crossSlotLines, partitionByRepoPresence, repoContextFromFlags, resolveServiceSet } from './status.js';
 
 export default class StackVerify extends BaseCommand {
   static description =
@@ -217,6 +217,13 @@ export default class StackVerify extends BaseCommand {
     // it; NEVER let it flip the exit code — `stack cold-start` is what reaps them.
     const foreign = await this.findForeign(probe, profile);
 
+    // WARN-ONLY, like the foreign scan: at slot > 0, a running service whose
+    // environment points at another slot's port (docs/slots.md "Peer URLs").
+    const crossSlot =
+      profile.slot > 0 && probe.length > 0
+        ? await this.getRunningEnvScan().scan({ manifest, slot: profile.slot, services: probe, portOverrides: profile.portOverrides })
+        : null;
+
     // authz-api's PROGRAMS projection: warm, or still answering denies? Asked only
     // when both ends are in the set and authz-api is up. REPORT-ONLY — a cold
     // projection is a seeding state, not a service that is down.
@@ -240,12 +247,28 @@ export default class StackVerify extends BaseCommand {
             notCloned: notCloned.map((n) => ({ id: n.id, repo: n.repo, repoDir: n.repoDir })),
             foreign: foreign.map((f) => ({ id: f.id, port: f.port, pid: f.pid, command: f.command })),
             ...(projection ? { authzProgramsProjection: projection } : {}),
+            ...(crossSlot
+              ? {
+                  crossSlot: {
+                    findings: crossSlot.findings.map((f) => ({
+                      service: f.service,
+                      key: f.key,
+                      value: f.value,
+                      port: f.port,
+                      ownerSlot: f.owner.slot,
+                      owner: f.owner.id,
+                    })),
+                    unreadable: crossSlot.unreadable,
+                  },
+                }
+              : {}),
             summary: {
               total: rows.length,
               up,
               failed: failures.length,
               notCloned: notCloned.length,
               foreign: foreign.length,
+              ...(crossSlot ? { crossSlot: crossSlot.findings.length } : {}),
             },
             passed,
           },
@@ -260,6 +283,7 @@ export default class StackVerify extends BaseCommand {
       for (const n of notCloned) this.log(`${n.id}=not-cloned`);
       for (const f of foreign) this.log(`${f.id}=foreign`);
       if (projection) this.log(`authz-programs-projection=${projection.state}`);
+      if (crossSlot) for (const f of crossSlot.findings) this.log(`crossSlot.${f.service}.${f.key}=${f.port}`);
       this.log(`passed=${passed}`);
     } else {
       for (const r of rows) this.log(formatRow(r));
@@ -268,17 +292,19 @@ export default class StackVerify extends BaseCommand {
       }
       for (const f of foreign) this.log(formatForeign(f));
       if (projection) this.log(formatProjection(projection));
+      for (const line of crossSlotLines(crossSlot)) this.log(line);
       this.log(
         passed
           ? `verify: PASS — ${up}/${rows.length} required services up` +
               (notCloned.length ? ` (${notCloned.length} not cloned)` : '') +
-              (foreign.length ? yellow(` — ⚠ ${foreign.length} FOREIGN (not ss-managed)`) : '')
+              (foreign.length ? yellow(` — ⚠ ${foreign.length} FOREIGN (not ss-managed)`) : '') +
+              (crossSlot?.findings.length ? yellow(` — ⚠ ${crossSlot.findings.length} setting(s) point at another slot`) : '')
           : `verify: FAIL — ${failures.length} required service(s) down: ${failures.map((f) => f.id).join(', ')}`,
       );
     }
 
     // Native health gate is the exit code: non-zero iff a non-tolerated required
-    // service is down. FOREIGN findings are warn-only and never flip this.
+    // service is down. FOREIGN and cross-slot findings are warn-only and never flip this.
     if (!passed) this.exit(1);
   }
 

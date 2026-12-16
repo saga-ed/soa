@@ -105,6 +105,8 @@ import {
   makeRealForeignProcs,
   makeRealProvenance,
   makeRealCheckoutProbe,
+  makeRealRunningEnvScan,
+  inheritedEnv,
   generateTunnelFleetConfig,
   generateSlotFleetConfig,
   resolveRepoRoot,
@@ -153,6 +155,7 @@ import type {
   EnvFs,
   ForeignProcs,
   Provenance,
+  RunningEnvScan,
   CheckoutProbe,
 } from './runtime/index.js';
 
@@ -610,6 +613,15 @@ export abstract class BaseCommand extends Command {
    */
   protected getProvenance(): Provenance {
     return makeRealProvenance();
+  }
+
+  /**
+   * The running-slot peer-URL seam (`stack status` / `verify`, slot > 0): reads each
+   * listener's `/proc/<pid>/environ` and reports any localhost URL on another slot's
+   * port. Report-only. See `core/slot-isolation` and docs/slots.md "Peer URLs".
+   */
+  protected getRunningEnvScan(): RunningEnvScan {
+    return makeRealRunningEnvScan();
   }
 
   /**
@@ -1273,6 +1285,8 @@ export abstract class BaseCommand extends Command {
       mockExposure: this.getMockExposureProbe(),
       // soa#605: the tunnel attaching WHILE a mock launch runs undoes it (stack-api).
       tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
+      // Slot isolation of peer URLs: what every launched child inherits (stack-api's guard).
+      ambientEnv: inheritedEnv(),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

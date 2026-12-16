@@ -9,7 +9,8 @@ checkout of the tools repository) against the checkouts ss already resolves for 
 and keeps the result as a **local build artifact** beside the slot's other state.
 
 Nothing is fetched, shared or committed: the artifact is rebuilt on demand and removed with
-the slot's state. Nothing in ss reads it yet.
+the slot's state. Only `ss mesh diff` reads it, to report how ss's own lists differ from it
+([below](#compare-with-sss-own-lists-ss-mesh-diff)); nothing in bring-up reads it.
 
 > Not the docker *infrastructure* mesh (postgres / redis / rabbitmq / mongo) that
 > `stack up` starts and `stack down --mesh` stops — this is a description of the services.
@@ -94,6 +95,141 @@ Only repository keys ss itself knows are named; any other is counted. The covera
 in `ss-mesh-build.json` and shown by `ss mesh status` (`coverage:` line, `coverage` in JSON).
 A consumer that needs the whole mesh must build with `--strict` (ss then passes the tool's
 `--strict` and not `--allow-partial`), or check `coverage.state == "complete"`.
+
+## Compare with ss's own lists (`ss mesh diff`)
+
+ss still runs the stack from its own hand-written topology: the services and their
+`dependsOn` / `depKinds` edges, `UNORDERED_LINKS`, the jobs and the identity targets.
+`ss mesh diff` reports how those lists differ from the manifest, so they can later move onto
+it one at a time, with evidence. It **changes nothing**: no list, no bring-up, no file. It
+never runs the mesh tool and writes no state, record or cache.
+
+```bash
+ss mesh diff --slot 3                        # the manifest `ss mesh build --slot 3` wrote
+ss mesh diff --out /tmp/my-mesh              # <dir>/mesh.json
+ss mesh diff --manifest ./mesh.json          # any mesh.json
+ss mesh diff --all                           # also list matches and items outside the stack
+ss mesh diff --output-json                   # the whole report (versioned shape, below)
+ss mesh diff --exit-code                     # exit 18 when there is drift within the stack
+ss mesh diff --gaps ./mesh-gaps.json         # name the gaps file (default: beside the manifest)
+```
+
+**Names.** ss and the manifest mostly use the same names. The few that differ are one table in
+`core/mesh-diff.ts` (`SS_TO_MESH_NAMES`: `connect-api` → `connectv3-api`, `connect-web` →
+`connectv3-web`, `rtsm-api` → `rtsm`, `vishnu` → `vishnu-api`); a member's `also_known_as`
+is used too. An ss service that resolves to no member is listed as unmapped, never guessed.
+
+**Buckets.** Every service, link, job and identity target lands in exactly one:
+
+| Bucket | Meaning | Drift? |
+|---|---|---|
+| `match` | both have it, and agree on the kind | no |
+| `ss-only` | ss has it; the manifest, which read that repository, does not | yes |
+| `manifest-only` | the manifest has it, ss does not — *within the stack* (both ends are ss services) | yes |
+| | …*outside the stack* (an end ss does not run): counted, listed only with `--all` | no |
+| `kind-mismatch` | same two ends, a different kind (links), or frontend vs backend (services) | yes |
+| `unknown` | ss has it, but the manifest did not read the repository it would come from | no |
+| `known-local` | ss has it, the manifest does not, and the manifest's gaps file names it as known and deliberately not described (it only runs locally) | no |
+
+**The gaps file (`known-local`).** Beside `mesh.json` the mesh tool writes `mesh-gaps.json`,
+what it could not see or chose not to describe. Its `known_not_described` list is a list of
+objects, each with a member-style `id` (plus a reason and who references it, which ss
+ignores): things the manifest knows exist but leaves out because they only run locally. ss
+reads that file from the manifest's directory (or `--gaps <file>`), and an ss item the manifest
+lacks lands in `known-local` instead of `ss-only` when its name *after the name map* below (the
+member it resolved to, else the table's name, else its own) is in that list — for a link, when
+either end is; for a job, its service; for an identity target, the callee. Coverage still comes
+first: an item from a repository the manifest did not read stays `unknown`. `known-local` is
+never drift, so `--exit-code` ignores it. The default view shows it as one count line; `--all`
+lists it. The file is never required:
+
+- **missing** — not an error; the report runs as before and says in one line
+  `gaps file not found at <path> — local-only items the manifest knows of may show as ss-only drift`;
+- **unreadable** (any read error) or **malformed** (not JSON, not an object, or
+  `known_not_described` not a list) — a warning on stderr, then read as absent (the same line,
+  naming the state); never a crash, and the exit codes keep their meaning.
+
+A file without a `known_not_described` key is read as having no known items.
+
+**Kinds.** ss links are `url` / `s2s` / `event` / `browser`, the manifest's are its link kind plus
+how the caller signs in. The map: an `event` link ↔ `event` (the manifest points publisher →
+consumer, ss consumer → publisher, so ends are swapped); `browser_links` ↔ `browser`; a call
+signed in with `service-token` ↔ `s2s`; `none` / `user-cookie` ↔ `url`; `unknown`,
+`service-identity-possible`, `token-mint` and `verifies-keyset` fit either `s2s` or `url`. A
+service is a frontend in ss when the member's kind is `web`. Jobs pair on (service, id) ↔
+(member, id); ss jobs carry no kind, so a job is never a kind mismatch. Identity targets (the
+`IDENTITY_TARGETS` keys) follow the same map: a target matches when some call to it may be
+`s2s` (any call that fits `s2s` above), and a callee the manifest lists without an ss target is
+manifest-only only when a call to it is certainly `s2s` (`service-token`). Each ss link first
+takes the manifest entries of its own family on its pair (service call, event or browser); only
+a link left with none takes another family's as a kind mismatch, so the result does not depend
+on the order of ss's lists. A link, job or target listed twice in ss counts once.
+
+**Coverage first.** The report's first line is the manifest's coverage. A repository counts as
+read when it is in `coverage.repos_read` and in neither `repos_absent` nor `repos_out_of_step`;
+any item ss has that the manifest lacks, and whose service (or either end, for a link) lives in
+a repository not read, is `unknown`, not drift. ss maps a service's repository key to the
+repository name by its default checkout dir (`sds` → `student-data-system`) and compares names
+only, not owners. A schema_version 1 manifest has no coverage block: the coverage is
+**unknown**, never complete, and a repository counts as read only if the manifest's inputs or
+members name it.
+
+Against a small synthetic manifest (`example-org/*`, one repository read, `coach` absent):
+
+```
+mesh manifest is PARTIAL: 1 repository absent, 0 out of step; absent: coach — ss-only items from those repositories are reported as unknown, not drift
+mesh diff: 5 match, 11 ss-only, 1 manifest-only in the stack, 0 kind mismatch, 62 unknown (repository not read); 2 manifest-only outside the stack
+unmapped ss names (no member, not guessed): …
+ss-only (in ss, not in the manifest):
+  service   transcripts-api (maps to no member)
+  …
+manifest-only, within the stack:
+  job       programs-api/example-backfill (scheduled)
+unknown (repository not read — not drift):
+  service   coach-api [coach not read]
+  …
+outside the stack: 2 manifest-only item(s) not listed (--all to list)
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | the report was printed (drift or not) |
+| 1 | an uncaught error (oclif's own; never drift) |
+| 2 | usage error (e.g. `--out` with `--manifest`) |
+| 15 | no manifest — one line: build one with `ss mesh build` |
+| 16 | the manifest cannot be read, or is not a JSON object |
+| 17 | wrong schema: no integer `schema_version` of 1 or more, or a list that is not a list |
+| 18 | `--exit-code` and there is drift within the stack (`unknown` and `known-local` do not count) |
+
+On 15, 16 and 17 the message goes to stderr; with `--output-json` it is one JSON object on
+stdout instead: `{ "version": 1, "error": "no-manifest|unreadable|wrong-schema", "exit": 15, "message": "…" }`.
+
+Later schema versions only add fields, so any `schema_version` ≥ 1 is read (1, 2 and 3 are
+tested) and unknown keys are ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.ts`):
+
+```jsonc
+{
+  "version": 1,                                   // this shape's version
+  "manifest": { "path": "…/mesh.json", "schemaVersion": 2, "generatedAt": "…" },
+  "coverage": { "state": "complete|partial|unknown", "absent": [], "outOfStep": [], "read": ["…"] },
+  "names": [{ "ss": "connect-api", "member": "connectv3-api", "via": "same|table|alias|null" }],
+  "summary": { "match": 0, "ss-only": 0, "manifest-only": 0, "kind-mismatch": 0, "unknown": 0, "outside": 0, "known-local": 0 },
+  "drift": false,                                 // what --exit-code tests
+  "gaps": { "state": "read|absent|unreadable|malformed", "path": "…/mesh-gaps.json", "known": ["…"], "message": "(unreadable / malformed only)" },
+  "services": [{ "bucket": "…", "scope": "stack|outside", "ss": "…", "member": "…", "ssKind": "frontend|backend", "memberKind": "…", "repo": "(unknown only)" }],
+  "links": [{ "bucket": "…", "scope": "…", "caller": "…", "callee": "…",
+              "ss": { "kind": "url|s2s|event|browser", "origin": "dependsOn|unordered" },
+              "manifest": [{ "from": "…", "to": "…", "kind": "…", "signIn": "…", "list": "links|browser_links", "event": "…", "toRead": false }],
+              "repo": "(unknown only)" }],
+  "jobs": [{ "bucket": "…", "scope": "…", "service": "…", "id": "…", "member": "…", "kind": "…", "repo": "…" }],
+  "identityTargets": [{ "bucket": "…", "scope": "…", "callee": "…", "member": "…", "repo": "…" }]
+}
+```
+
+`summary["manifest-only"]` counts the stack scope only; `summary.outside` counts the rest.
+`--porcelain` prints the counts and `drift` as `key=value` lines, then `gaps=<state>`.
+`summary["known-local"]`, the `known-local` bucket value, `gaps` and the porcelain
+`known-local=` / `gaps=` lines are additive: the report `version` stays 1.
 
 ## During `stack up` (opt-in)
 

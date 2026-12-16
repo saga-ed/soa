@@ -62,6 +62,21 @@ export interface SlotLaunch {
   set?: string;
   /** Per repo that existed on disk: branch, HEAD, dirty flag and checkout path. */
   sources: Partial<Record<SetRepoKey, ClaimRepoSource>>;
+  /** `stack up --for`: what the mesh closure was asked and what it started (additive; absent otherwise). */
+  for?: LaunchForRecord;
+}
+
+/** What `stack up --for` records in the launch block: the targets, cuts and manifest it used. */
+export interface LaunchForRecord {
+  /** The targets as manifest member ids. */
+  targets: string[];
+  cuts: { via: string[]; without: string[]; isolate: boolean; includeConditional: boolean; includeAllEnvs: boolean; browser: boolean };
+  manifest: { path: string; generatedAt: string | null };
+  /** The ss services launched (exactly, no re-expansion). */
+  services: string[];
+  allowMissing: boolean;
+  /** Members nothing started (only non-empty with `allowMissing`). */
+  missing: string[];
 }
 
 /** The advisory claim body — `<stateDir>/claim.json`. */
@@ -141,6 +156,11 @@ export interface ResolvedActor {
 /** The advisory writer — NEVER throws; all errors fold to a silent no-op. */
 export interface ClaimWriter {
   write(input: ClaimWriteInput): Promise<void>;
+  /**
+   * Add `for` to the launch block THIS process wrote (the claim's pid is ours and its
+   * `launch` is the claim's own entry). Anything else, or any error, is a silent no-op.
+   */
+  recordLaunchFor(input: { stateDir: string; launchFor: LaunchForRecord }): Promise<void>;
 }
 
 /** What a read yields: the claim + whether its writer pid is still alive. */
@@ -338,6 +358,20 @@ export function makeClaimWriter(deps: ClaimDeps = {}): ClaimWriter {
         writeFile(claimPath, `${JSON.stringify(claim, null, 2)}\n`);
       } catch {
         // Advisory: a claim must never break the command that writes it.
+      }
+    },
+
+    async recordLaunchFor(input: { stateDir: string; launchFor: LaunchForRecord }): Promise<void> {
+      try {
+        const claimPath = join(input.stateDir, CLAIM_FILE);
+        const raw = readFile(claimPath);
+        if (raw === null) return;
+        const claim = JSON.parse(raw) as SlotClaim;
+        if (!isSlotClaim(claim) || claim.pid !== pid || !isSlotLaunch(claim.launch) || claim.launch.at !== claim.at) return;
+        claim.launch.for = input.launchFor;
+        writeFile(claimPath, `${JSON.stringify(claim, null, 2)}\n`);
+      } catch {
+        // Advisory, as `write`.
       }
     },
   };

@@ -111,6 +111,7 @@ ss mesh diff --manifest ./mesh.json          # any mesh.json
 ss mesh diff --all                           # also list matches and items outside the stack
 ss mesh diff --output-json                   # the whole report (versioned shape, below)
 ss mesh diff --exit-code                     # exit 18 when there is drift within the stack
+ss mesh diff --gaps ./mesh-gaps.json         # name the gaps file (default: beside the manifest)
 ```
 
 **Names.** ss and the manifest mostly use the same names. The few that differ are one table in
@@ -128,6 +129,27 @@ is used too. An ss service that resolves to no member is listed as unmapped, nev
 | | …*outside the stack* (an end ss does not run): counted, listed only with `--all` | no |
 | `kind-mismatch` | same two ends, a different kind (links), or frontend vs backend (services) | yes |
 | `unknown` | ss has it, but the manifest did not read the repository it would come from | no |
+| `known-local` | ss has it, the manifest does not, and the manifest's gaps file names it as known and deliberately not described (it only runs locally) | no |
+
+**The gaps file (`known-local`).** Beside `mesh.json` the mesh tool writes `mesh-gaps.json`,
+what it could not see or chose not to describe. Its `known_not_described` list is a list of
+objects, each with a member-style `id` (plus a reason and who references it, which ss
+ignores): things the manifest knows exist but leaves out because they only run locally. ss
+reads that file from the manifest's directory (or `--gaps <file>`), and an ss item the manifest
+lacks lands in `known-local` instead of `ss-only` when its name *after the name map* below (the
+member it resolved to, else the table's name, else its own) is in that list — for a link, when
+either end is; for a job, its service; for an identity target, the callee. Coverage still comes
+first: an item from a repository the manifest did not read stays `unknown`. `known-local` is
+never drift, so `--exit-code` ignores it. The default view shows it as one count line; `--all`
+lists it. The file is never required:
+
+- **missing** — not an error; the report runs as before and says in one line
+  `gaps file not found at <path> — local-only items the manifest knows of may show as ss-only drift`;
+- **unreadable** (any read error) or **malformed** (not JSON, not an object, or
+  `known_not_described` not a list) — a warning on stderr, then read as absent (the same line,
+  naming the state); never a crash, and the exit codes keep their meaning.
+
+A file without a `known_not_described` key is read as having no known items.
 
 **Kinds.** ss links are `url` / `s2s` / `event` / `browser`, the manifest's are its link kind plus
 how the caller signs in. The map: an `event` link ↔ `event` (the manifest points publisher →
@@ -177,13 +199,13 @@ outside the stack: 2 manifest-only item(s) not listed (--all to list)
 | 15 | no manifest — one line: build one with `ss mesh build` |
 | 16 | the manifest cannot be read, or is not a JSON object |
 | 17 | wrong schema: no integer `schema_version` of 1 or more, or a list that is not a list |
-| 18 | `--exit-code` and there is drift within the stack (`unknown` does not count) |
+| 18 | `--exit-code` and there is drift within the stack (`unknown` and `known-local` do not count) |
 
 On 15, 16 and 17 the message goes to stderr; with `--output-json` it is one JSON object on
 stdout instead: `{ "version": 1, "error": "no-manifest|unreadable|wrong-schema", "exit": 15, "message": "…" }`.
 
-Later schema versions only add fields, so any `schema_version` ≥ 1 is read and unknown keys are
-ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.ts`):
+Later schema versions only add fields, so any `schema_version` ≥ 1 is read (1, 2 and 3 are
+tested) and unknown keys are ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.ts`):
 
 ```jsonc
 {
@@ -191,8 +213,9 @@ ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.
   "manifest": { "path": "…/mesh.json", "schemaVersion": 2, "generatedAt": "…" },
   "coverage": { "state": "complete|partial|unknown", "absent": [], "outOfStep": [], "read": ["…"] },
   "names": [{ "ss": "connect-api", "member": "connectv3-api", "via": "same|table|alias|null" }],
-  "summary": { "match": 0, "ss-only": 0, "manifest-only": 0, "kind-mismatch": 0, "unknown": 0, "outside": 0 },
+  "summary": { "match": 0, "ss-only": 0, "manifest-only": 0, "kind-mismatch": 0, "unknown": 0, "outside": 0, "known-local": 0 },
   "drift": false,                                 // what --exit-code tests
+  "gaps": { "state": "read|absent|unreadable|malformed", "path": "…/mesh-gaps.json", "known": ["…"], "message": "(unreadable / malformed only)" },
   "services": [{ "bucket": "…", "scope": "stack|outside", "ss": "…", "member": "…", "ssKind": "frontend|backend", "memberKind": "…", "repo": "(unknown only)" }],
   "links": [{ "bucket": "…", "scope": "…", "caller": "…", "callee": "…",
               "ss": { "kind": "url|s2s|event|browser", "origin": "dependsOn|unordered" },
@@ -204,7 +227,9 @@ ignored. `--output-json` prints the report (`MeshDiffReport` in `core/mesh-diff.
 ```
 
 `summary["manifest-only"]` counts the stack scope only; `summary.outside` counts the rest.
-`--porcelain` prints the counts and `drift` as `key=value` lines.
+`--porcelain` prints the counts and `drift` as `key=value` lines, then `gaps=<state>`.
+`summary["known-local"]`, the `known-local` bucket value, `gaps` and the porcelain
+`known-local=` / `gaps=` lines are additive: the report `version` stays 1.
 
 ## During `stack up` (opt-in)
 

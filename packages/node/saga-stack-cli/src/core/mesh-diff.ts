@@ -22,7 +22,11 @@
  *                      frontend/backend kind (services);
  *   - `unknown`        ss has it, the manifest does not, and the manifest's side
  *                      would live in a repository the manifest did NOT read —
- *                      never counted as drift.
+ *                      never counted as drift;
+ *   - `known-local`    ss has it, the manifest does not, and the manifest's gaps
+ *                      file (`mesh-gaps.json`, `known_not_described`) names it
+ *                      (or, for a link, either end) as known and deliberately
+ *                      not described — never counted as drift.
  */
 
 import type { JobSource } from './jobs.js';
@@ -230,6 +234,49 @@ export function parseMeshManifest(body: string): MeshParseResult {
   };
 }
 
+// ── the gaps file ────────────────────────────────────────────────────────────
+
+/**
+ * What the diff knows of the gaps file the mesh tool writes beside `mesh.json`
+ * (`mesh-gaps.json`). Only its `known_not_described` list is read: entries with
+ * a string `id` (other fields, such as a reason or who references it, are ignored).
+ *  - `read`       the file was read; `known` holds those ids (possibly none);
+ *  - `absent`     no file at `path` (or none was given) — read as no known items;
+ *  - `unreadable` the file exists but could not be read — read as absent;
+ *  - `malformed`  not JSON, not an object, or `known_not_described` is not a list — read as absent.
+ */
+export interface MeshGapsInfo {
+  state: 'read' | 'absent' | 'unreadable' | 'malformed';
+  path: string | null;
+  known: string[];
+  /** Why the file could not be used (`unreadable` / `malformed` only). */
+  message?: string;
+}
+
+/** The gaps when none was looked for. */
+export const NO_GAPS: MeshGapsInfo = Object.freeze({ state: 'absent', path: null, known: [] }) as MeshGapsInfo;
+
+/**
+ * PURE: parse a gaps file body. A missing `known_not_described` key is an empty
+ * list (the file may carry only other findings); entries without a string `id`
+ * are dropped. Never throws.
+ */
+export function parseMeshGaps(body: string, path: string | null = null): MeshGapsInfo {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch (e) {
+    return { state: 'malformed', path, known: [], message: `not JSON (${(e as Error).message})` };
+  }
+  if (!isObj(raw)) return { state: 'malformed', path, known: [], message: 'not a JSON object' };
+  const list = raw.known_not_described;
+  if (list !== undefined && !Array.isArray(list)) return { state: 'malformed', path, known: [], message: 'known_not_described is not an array' };
+  const known = objs(list)
+    .map((o) => str(o.id))
+    .filter((id): id is string => id !== undefined && id !== '');
+  return { state: 'read', path, known: [...new Set(known)].sort() };
+}
+
 // ── names ────────────────────────────────────────────────────────────────────
 
 export interface NameMapping {
@@ -321,8 +368,8 @@ function wasRead(cov: DiffCoverage, repo: string): boolean {
 
 // ── the report ───────────────────────────────────────────────────────────────
 
-export type DiffBucket = 'match' | 'ss-only' | 'manifest-only' | 'kind-mismatch' | 'unknown';
-export const DIFF_BUCKETS: readonly DiffBucket[] = ['match', 'ss-only', 'manifest-only', 'kind-mismatch', 'unknown'];
+export type DiffBucket = 'match' | 'ss-only' | 'manifest-only' | 'kind-mismatch' | 'unknown' | 'known-local';
+export const DIFF_BUCKETS: readonly DiffBucket[] = ['match', 'ss-only', 'manifest-only', 'kind-mismatch', 'unknown', 'known-local'];
 
 /** `stack` = every end is a service ss runs; `outside` = at least one is not (only manifest-only items can be). */
 export type DiffScope = 'stack' | 'outside';
@@ -381,7 +428,7 @@ export interface IdentityItem {
   repo?: string;
 }
 
-export type BucketCounts = Record<'match' | 'ss-only' | 'manifest-only' | 'kind-mismatch' | 'unknown' | 'outside', number>;
+export type BucketCounts = Record<'match' | 'ss-only' | 'manifest-only' | 'kind-mismatch' | 'unknown' | 'outside' | 'known-local', number>;
 
 export interface MeshDiffReport {
   version: typeof MESH_DIFF_REPORT_VERSION;
@@ -390,8 +437,10 @@ export interface MeshDiffReport {
   names: NameMapping[];
   /** Counts across services, links, jobs and identity targets. `manifest-only` counts the stack scope; `outside` the rest. */
   summary: BucketCounts;
-  /** True iff any `ss-only`, `kind-mismatch` or stack-scope `manifest-only` item exists (`unknown` is not drift). */
+  /** True iff any `ss-only`, `kind-mismatch` or stack-scope `manifest-only` item exists (`unknown` and `known-local` are not drift). */
   drift: boolean;
+  /** The gaps file the `known-local` bucket came from (additive; report version unchanged). */
+  gaps: MeshGapsInfo;
   services: ServiceItem[];
   links: LinkItem[];
   jobs: JobItem[];
@@ -415,7 +464,11 @@ function uniqueBy<T>(xs: readonly T[], key: (x: T) => string): T[] {
 }
 
 /** PURE: the whole comparison. */
-export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path?: string | null; table?: Readonly<Record<string, string>> } = {}): MeshDiffReport {
+export function diffMesh(
+  input: MeshDiffLists,
+  m: MeshManifestView,
+  opts: { path?: string | null; table?: Readonly<Record<string, string>>; gaps?: MeshGapsInfo } = {},
+): MeshDiffReport {
   const lists: MeshDiffLists = {
     services: uniqueBy(input.services, (s) => s.id),
     links: uniqueBy(input.links, (l) => `${l.caller}\u0000${l.callee}\u0000${l.kind}`),
@@ -450,6 +503,14 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
     }
     return undefined;
   };
+  // The gaps file's known-not-described ids, matched by the ss name AFTER the name map
+  // (the member it resolved to, else the table's name, else its own name).
+  const gaps = opts.gaps ?? NO_GAPS;
+  const knownIds = new Set(gaps.known);
+  const table = opts.table ?? SS_TO_MESH_NAMES;
+  const isKnownLocal = (...ssIds: string[]): boolean => ssIds.some((id) => knownIds.has(toMember.get(id) ?? table[id] ?? id));
+  /** An ss item the manifest lacks: unknown (repository not read), known-local (the gaps file names it), else ss-only. */
+  const missing = (repo: string | undefined, ...ssIds: string[]): DiffBucket => (repo ? 'unknown' : isKnownLocal(...ssIds) ? 'known-local' : 'ss-only');
 
   // services ↔ members
   const services: ServiceItem[] = [];
@@ -459,7 +520,7 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
     const id = toMember.get(s.id);
     if (id === undefined) {
       const repo = unreadRepo(s.id);
-      services.push({ bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', ss: s.id, ssKind, ...(repo ? { repo } : {}) });
+      services.push({ bucket: missing(repo, s.id), scope: 'stack', ss: s.id, ssKind, ...(repo ? { repo } : {}) });
       continue;
     }
     const mem = memberById.get(id)!;
@@ -517,7 +578,7 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
       return;
     }
     const repo = unreadRepo(l.caller, l.callee);
-    linkItems[i] = { bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', caller: l.caller, callee: l.callee, ss: { kind: l.kind, origin: l.origin }, ...(repo ? { repo } : {}) };
+    linkItems[i] = { bucket: missing(repo, l.caller, l.callee), scope: 'stack', caller: l.caller, callee: l.callee, ss: { kind: l.kind, origin: l.origin }, ...(repo ? { repo } : {}) };
   });
   const links: LinkItem[] = linkItems.filter((x): x is LinkItem => x !== undefined);
   for (const [k, entries] of pairs) {
@@ -542,7 +603,7 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
       continue;
     }
     const repo = unreadRepo(j.service);
-    jobs.push({ bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', service: j.service, id: j.id, ...(member ? { member } : {}), ...(repo ? { repo } : {}) });
+    jobs.push({ bucket: missing(repo, j.service), scope: 'stack', service: j.service, id: j.id, ...(member ? { member } : {}), ...(repo ? { repo } : {}) });
   }
   for (const x of m.jobs) {
     if (usedJobs.has(x)) continue;
@@ -570,14 +631,14 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
       continue;
     }
     const repo = unreadRepo(t, ...s2sCallers(t));
-    identityTargets.push({ bucket: repo ? 'unknown' : 'ss-only', scope: 'stack', callee: t, ...(member ? { member } : {}), ...(repo ? { repo } : {}) });
+    identityTargets.push({ bucket: missing(repo, t), scope: 'stack', callee: t, ...(member ? { member } : {}), ...(repo ? { repo } : {}) });
   }
   for (const c of [...manifestCallees].sort()) {
     identityTargets.push({ bucket: 'manifest-only', scope: isSsMember(c) ? 'stack' : 'outside', callee: ssName(c), member: c });
   }
 
   const all: Scoped[] = [...services, ...links, ...jobs, ...identityTargets];
-  const summary: BucketCounts = { match: 0, 'ss-only': 0, 'manifest-only': 0, 'kind-mismatch': 0, unknown: 0, outside: 0 };
+  const summary: BucketCounts = { match: 0, 'ss-only': 0, 'manifest-only': 0, 'kind-mismatch': 0, unknown: 0, outside: 0, 'known-local': 0 };
   for (const i of all) summary[i.scope === 'outside' ? 'outside' : i.bucket] += 1;
 
   return {
@@ -587,6 +648,7 @@ export function diffMesh(input: MeshDiffLists, m: MeshManifestView, opts: { path
     names,
     summary,
     drift: summary['ss-only'] + summary['kind-mismatch'] + summary['manifest-only'] > 0,
+    gaps: { ...gaps, known: [...gaps.known] },
     services,
     links,
     jobs,
@@ -624,6 +686,7 @@ const BUCKET_TITLE: Record<DiffBucket, string> = {
   'manifest-only': 'manifest-only, within the stack',
   'kind-mismatch': 'kind mismatch (same ends, different kind)',
   unknown: 'unknown (repository not read — not drift)',
+  'known-local': 'known-local (the gaps file names it as known, not described — not drift)',
 };
 
 function refText(e: ManifestLinkRef): string {
@@ -638,7 +701,8 @@ function itemLine(kindLabel: 'service' | 'link' | 'job' | 'identity', i: Service
       const s = i as ServiceItem;
       const name = s.ss ?? s.member!;
       const mapped = s.ss && s.member && s.member !== s.ss ? ` = ${s.member}` : '';
-      const kinds = s.bucket === 'kind-mismatch' ? `: ss ${s.ssKind}, manifest ${s.memberKind}` : s.bucket === 'ss-only' ? ' (maps to no member)' : s.memberKind ? ` (${s.memberKind})` : '';
+      const kinds =
+        s.bucket === 'kind-mismatch' ? `: ss ${s.ssKind}, manifest ${s.memberKind}` : s.bucket === 'ss-only' || s.bucket === 'known-local' ? ' (maps to no member)' : s.memberKind ? ` (${s.memberKind})` : '';
       return `  service   ${name}${mapped}${kinds}${repo}`;
     }
     case 'link': {
@@ -659,9 +723,22 @@ function itemLine(kindLabel: 'service' | 'link' | 'job' | 'identity', i: Service
 }
 
 /**
- * PURE: the human report. Coverage line, summary line, unmapped names, then the
- * within-stack differences grouped by bucket. `all` also lists matches and the
- * outside-the-stack items (otherwise collapsed to a count).
+ * PURE: one line about the gaps file when it was not used (absent, unreadable,
+ * malformed), else `null`: without it, local-only items may show as ss-only drift.
+ */
+export function gapsLine(r: MeshDiffReport): string | null {
+  const g = r.gaps;
+  const why = 'local-only items the manifest knows of may show as ss-only drift';
+  if (g.state === 'read') return null;
+  if (g.state === 'absent') return `gaps file not found${g.path ? ` at ${g.path}` : ''} — ${why}`;
+  return `gaps file ${g.path ?? ''} is ${g.state} (${g.message ?? 'no detail'}), read as absent — ${why}`;
+}
+
+/**
+ * PURE: the human report. Coverage line, summary line, unmapped names, the gaps
+ * file line (only when it was not used), the known-local count, then the
+ * within-stack differences grouped by bucket. `all` also lists matches, the
+ * known-local items and the outside-the-stack items (otherwise collapsed to counts).
  */
 export function renderMeshDiff(r: MeshDiffReport, opts: { all?: boolean } = {}): string[] {
   const lines = [coverageLine(r), summaryLine(r)];
@@ -673,7 +750,11 @@ export function renderMeshDiff(r: MeshDiffReport, opts: { all?: boolean } = {}):
     ...r.jobs.map((i) => ['job', i] as const),
     ...r.identityTargets.map((i) => ['identity', i] as const),
   ];
-  const order: DiffBucket[] = opts.all ? ['ss-only', 'kind-mismatch', 'manifest-only', 'unknown', 'match'] : ['ss-only', 'kind-mismatch', 'manifest-only', 'unknown'];
+  const g = gapsLine(r);
+  if (g !== null) lines.push(g);
+  const known = tagged.filter(([, i]) => i.bucket === 'known-local').length;
+  if (known > 0 && !opts.all) lines.push(`known-local: ${known} item(s) the gaps file names as known, not described — not drift (--all to list)`);
+  const order: DiffBucket[] = opts.all ? ['ss-only', 'kind-mismatch', 'manifest-only', 'unknown', 'known-local', 'match'] : ['ss-only', 'kind-mismatch', 'manifest-only', 'unknown'];
   for (const b of order) {
     const hits = tagged.filter(([, i]) => i.bucket === b && i.scope === 'stack');
     if (hits.length === 0) continue;

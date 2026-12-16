@@ -5,8 +5,9 @@
  * made-up members (`example-*`) and service names already public in this
  * package. Covers: every bucket, the name table, aliases, the stack / outside
  * scope split, partial coverage (and the unknown bucket), jobs, identity
- * targets, the kind map, a wrong schema version, and a schema_version 1
- * manifest (no coverage block → coverage unknown).
+ * targets, the kind map, a wrong schema version, a schema_version 1
+ * manifest (no coverage block → coverage unknown), and the gaps file's
+ * known-not-described list (the known-local bucket, synthetic `example-*` ids).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -18,13 +19,15 @@ import {
   compatibleSsKinds,
   coverageLine,
   diffMesh,
+  gapsLine,
   mapNames,
+  parseMeshGaps,
   parseMeshManifest,
   renderMeshDiff,
   ssMeshDiffLists,
   summaryLine,
 } from '../mesh-diff.js';
-import type { MeshDiffLists, MeshManifestView } from '../mesh-diff.js';
+import type { MeshDiffLists, MeshGapsInfo, MeshManifestView } from '../mesh-diff.js';
 import { IDENTITY_TARGETS, UNORDERED_LINKS, manifestLinkSource } from '../service-identity.js';
 
 const SHA = 'a'.repeat(40);
@@ -254,7 +257,7 @@ describe('diffMesh — buckets', () => {
     const m = parse(v2({ members: MEMBERS, links: [link('sessions-api', 'iam-api', 'call', 'none')] }));
     const r = diffMesh(lists({ links: [{ caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' }] }), m);
     expect(r.drift).toBe(false);
-    expect(r.summary).toEqual({ match: 4, 'ss-only': 0, 'manifest-only': 0, 'kind-mismatch': 0, unknown: 0, outside: 0 });
+    expect(r.summary).toEqual({ match: 4, 'ss-only': 0, 'manifest-only': 0, 'kind-mismatch': 0, unknown: 0, outside: 0, 'known-local': 0 });
     expect(renderMeshDiff(r).at(-1)).toBe('no within-stack drift');
   });
 });
@@ -551,5 +554,142 @@ describe('surviving mutations from the PR#612 review', () => {
     });
     const r = diffMesh(lists({ links: [{ caller: 'iam-api', callee: 'sessions-api', kind: 'url', origin: 'dependsOn' }] }), parse(raw));
     expect(r.links[0]).toMatchObject({ bucket: 'unknown', repo: 'beta' });
+  });
+});
+
+// ── the gaps file (known-local) ─────────────────────────────────────────────
+
+/** A synthetic gaps file: a `known_not_described` list of `{ id, why, referenced_by }` entries. */
+function gapsBody(ids: string[], extra: Raw = {}): string {
+  return JSON.stringify({ schema_version: 1, known_not_described: ids.map((id) => ({ id, why: 'runs only locally', referenced_by: [] })), ...extra });
+}
+
+function gapsOf(ids: string[]): MeshGapsInfo {
+  return parseMeshGaps(gapsBody(ids), '/x/mesh-gaps.json');
+}
+
+/** ss lists with local-only extras the manifest does not describe: two services, a link between them, a job, an identity target. */
+function localLists(): MeshDiffLists {
+  return lists({
+    services: [...lists().services, { id: 'example-mock-signer', repo: 'alpha', isFrontend: false }, { id: 'example-practice-api', repo: 'beta', isFrontend: false }],
+    links: [
+      { caller: 'sessions-api', callee: 'iam-api', kind: 'url', origin: 'dependsOn' },
+      { caller: 'example-practice-api', callee: 'example-mock-signer', kind: 's2s', origin: 'dependsOn' },
+      { caller: 'sessions-api', callee: 'example-practice-api', kind: 'url', origin: 'unordered' },
+    ],
+    jobs: [{ service: 'example-practice-api', id: 'nightly' }],
+    identityTargets: ['example-mock-signer'],
+  });
+}
+
+const LOCAL_MANIFEST = v2({ members: MEMBERS, links: [link('sessions-api', 'iam-api', 'call', 'none')] });
+
+describe('parseMeshGaps', () => {
+  it('reads the known_not_described ids (deduplicated, sorted); entries without a string id are dropped', () => {
+    const body = JSON.stringify({ known_not_described: [{ id: 'b-x' }, { id: 'a-y', why: 'w', referenced_by: ['c'] }, { id: 'b-x' }, { why: 'no id' }, 'bare', { id: 7 }], other: [] });
+    expect(parseMeshGaps(body, '/p')).toEqual({ state: 'read', path: '/p', known: ['a-y', 'b-x'] });
+  });
+
+  it('a file without known_not_described is read with no known items', () => {
+    expect(parseMeshGaps(JSON.stringify({ schema_version: 1, skipped: [] }))).toEqual({ state: 'read', path: null, known: [] });
+  });
+
+  it('malformed: not JSON, not an object, or known_not_described not a list — never throws', () => {
+    expect(parseMeshGaps('{nope')).toMatchObject({ state: 'malformed', known: [], message: expect.stringMatching(/^not JSON/) });
+    expect(parseMeshGaps('[1]')).toMatchObject({ state: 'malformed', known: [], message: 'not a JSON object' });
+    expect(parseMeshGaps(JSON.stringify({ known_not_described: { id: 'x' } }))).toMatchObject({ state: 'malformed', known: [], message: 'known_not_described is not an array' });
+  });
+});
+
+describe('diffMesh — known-local (the gaps file)', () => {
+  it('without a gaps file the local-only items are ss-only drift, and the report says the file was not found', () => {
+    const r = diffMesh(localLists(), parse(LOCAL_MANIFEST));
+    expect(r.summary).toMatchObject({ 'ss-only': 6, 'known-local': 0 });
+    expect(r.drift).toBe(true);
+    expect(r.gaps).toEqual({ state: 'absent', path: null, known: [] });
+    expect(renderMeshDiff(r)).toContain('gaps file not found — local-only items the manifest knows of may show as ss-only drift');
+  });
+
+  it('every ss-only item the gaps file names (a link by either end) is known-local, and that is not drift', () => {
+    const r = diffMesh(localLists(), parse(LOCAL_MANIFEST), { gaps: gapsOf(['example-mock-signer', 'example-practice-api']) });
+    expect(r.services.filter((x) => x.bucket === 'known-local').map((x) => x.ss)).toEqual(['example-mock-signer', 'example-practice-api']);
+    expect(r.links.map((x) => [x.caller, x.callee, x.bucket])).toEqual([
+      ['sessions-api', 'iam-api', 'match'],
+      ['example-practice-api', 'example-mock-signer', 'known-local'],
+      ['sessions-api', 'example-practice-api', 'known-local'],
+    ]);
+    expect(r.jobs[0]).toMatchObject({ service: 'example-practice-api', bucket: 'known-local' });
+    expect(r.identityTargets[0]).toMatchObject({ callee: 'example-mock-signer', bucket: 'known-local' });
+    expect(r.summary).toMatchObject({ 'ss-only': 0, 'known-local': 6 });
+    expect(r.drift).toBe(false);
+    expect(r.gaps).toEqual({ state: 'read', path: '/x/mesh-gaps.json', known: ['example-mock-signer', 'example-practice-api'] });
+  });
+
+  it('mixed: items the gaps file does not name stay ss-only drift', () => {
+    const r = diffMesh(localLists(), parse(LOCAL_MANIFEST), { gaps: gapsOf(['example-mock-signer']) });
+    expect(r.services.filter((x) => x.bucket === 'ss-only').map((x) => x.ss)).toEqual(['example-practice-api']);
+    // the link between the two is known-local (one end is named); the one to the practice service alone is not
+    expect(r.links.map((x) => x.bucket)).toEqual(['match', 'known-local', 'ss-only']);
+    expect(r.jobs[0]!.bucket).toBe('ss-only');
+    expect(r.identityTargets[0]!.bucket).toBe('known-local');
+    expect(r.summary).toMatchObject({ 'ss-only': 3, 'known-local': 3 });
+    expect(r.drift).toBe(true);
+  });
+
+  it('matches by the name AFTER the ss-to-manifest name map, not the ss name', () => {
+    const l = lists({ services: [...lists().services, { id: 'rtsm-api', repo: 'beta', isFrontend: false }] });
+    const m = parse(v2({ members: MEMBERS }));
+    expect(diffMesh(l, m, { gaps: gapsOf([SS_TO_MESH_NAMES['rtsm-api']!]) }).services.at(-1)).toMatchObject({ ss: 'rtsm-api', bucket: 'known-local' });
+    expect(diffMesh(l, m, { gaps: gapsOf(['rtsm-api']) }).services.at(-1)).toMatchObject({ ss: 'rtsm-api', bucket: 'ss-only' });
+    // a custom table is honoured the same way
+    expect(diffMesh(l, m, { table: { 'rtsm-api': 'example-rt' }, gaps: gapsOf(['example-rt']) }).services.at(-1)).toMatchObject({ bucket: 'known-local' });
+  });
+
+  it('an item from a repository the manifest did not read stays unknown (coverage comes first)', () => {
+    const raw = v2({
+      coverage: { state: 'partial', repos_absent: ['example-org/beta'], repos_out_of_step: [], repos_read: [{ repo: 'example-org/alpha', commit: SHA }] },
+      members: [member('iam-api', 'alpha')],
+    });
+    const r = diffMesh(localLists(), parse(raw), { gaps: gapsOf(['example-mock-signer', 'example-practice-api']) });
+    expect(r.services.find((x) => x.ss === 'example-practice-api')).toMatchObject({ bucket: 'unknown', repo: 'beta' });
+    expect(r.services.find((x) => x.ss === 'example-mock-signer')).toMatchObject({ bucket: 'known-local' });
+  });
+
+  it('a manifest-side item is never known-local (the bucket only relabels ss-only)', () => {
+    const r = diffMesh(lists(), parse(v2({ members: [...MEMBERS, member('example-mock-signer', 'alpha')] })), { gaps: gapsOf(['example-mock-signer']) });
+    expect(r.services.at(-1)).toMatchObject({ member: 'example-mock-signer', bucket: 'manifest-only', scope: 'outside' });
+    expect(r.summary['known-local']).toBe(0);
+  });
+
+  it('schema_version 1, 2 and 3 manifests all take the gaps file', () => {
+    for (const version of [1, 2, 3]) {
+      const raw: Raw = { ...LOCAL_MANIFEST, schema_version: version, ...(version === 3 ? { something_new: { a: 1 } } : {}) };
+      if (version === 1) {
+        delete raw.coverage;
+        raw.inputs = [{ repo: 'example-org/alpha' }, { repo: 'example-org/beta' }];
+      }
+      const r = diffMesh(localLists(), parse(raw), { gaps: gapsOf(['example-mock-signer', 'example-practice-api']) });
+      expect(r.manifest.schemaVersion).toBe(version);
+      expect(r.summary).toMatchObject({ 'ss-only': 0, 'known-local': 6 });
+      expect(r.drift).toBe(false);
+    }
+  });
+
+  it('the human report: a count line by default, the list under --all; the gaps line only when the file was not used', () => {
+    const r = diffMesh(localLists(), parse(LOCAL_MANIFEST), { gaps: gapsOf(['example-mock-signer', 'example-practice-api']) });
+    const lines = renderMeshDiff(r);
+    expect(gapsLine(r)).toBeNull();
+    expect(lines).toContain('known-local: 6 item(s) the gaps file names as known, not described — not drift (--all to list)');
+    expect(lines.join('\n')).not.toContain('known-local (the gaps file');
+    expect(lines.at(-1)).toBe('no within-stack drift');
+    const all = renderMeshDiff(r, { all: true }).join('\n');
+    expect(all).toContain('known-local (the gaps file names it as known, not described — not drift):\n  service   example-mock-signer (maps to no member)');
+    expect(all).toContain('  link      example-practice-api -> example-mock-signer: ss s2s');
+    expect(all).toContain('  job       example-practice-api/nightly');
+    expect(all).toContain('  identity  example-mock-signer');
+    expect(all).not.toContain('known-local: 6 item(s)');
+
+    const bad: MeshGapsInfo = { state: 'malformed', path: '/x/mesh-gaps.json', known: [], message: 'not a JSON object' };
+    expect(gapsLine({ ...r, gaps: bad })).toBe('gaps file /x/mesh-gaps.json is malformed (not a JSON object), read as absent — local-only items the manifest knows of may show as ss-only drift');
   });
 });

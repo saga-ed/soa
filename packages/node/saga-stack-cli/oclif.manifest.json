@@ -2556,12 +2556,13 @@
       "examples": [
         "<%= config.bin %> <%= command.id %> --slot 3",
         "<%= config.bin %> <%= command.id %> --manifest /tmp/my-mesh/mesh.json --all",
-        "<%= config.bin %> <%= command.id %> --output-json --exit-code"
+        "<%= config.bin %> <%= command.id %> --output-json --exit-code",
+        "<%= config.bin %> <%= command.id %> --manifest ./mesh.json --gaps ./mesh-gaps.json"
       ],
       "flags": {
         "all": {
           "allowNo": false,
-          "description": "list every item, including matches and manifest-only items outside the stack",
+          "description": "list every item, including matches, known-local items and manifest-only items outside the stack",
           "name": "all",
           "type": "boolean"
         },
@@ -2582,7 +2583,7 @@
         },
         "exit-code": {
           "allowNo": false,
-          "description": "exit 18 when there is within-stack drift (ss-only, kind mismatch, manifest-only in the stack); unknown items do not count",
+          "description": "exit 18 when there is within-stack drift (ss-only, kind mismatch, manifest-only in the stack); unknown and known-local items do not count",
           "name": "exit-code",
           "type": "boolean"
         },
@@ -2591,6 +2592,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "gaps": {
+          "description": "the mesh tool's gaps file (default: mesh-gaps.json beside the manifest); items its known_not_described list names are known-local, not drift. Missing, unreadable or malformed: read as absent, never an error",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "gaps",
           "type": "option"
         },
         "janus": {

@@ -77,7 +77,7 @@ export const MESH_DIFF_EXIT = {
   unreadable: 16,
   /** The manifest has no usable `schema_version` (an integer of 1 or more) or a list is malformed. */
   wrongSchema: 17,
-  /** `--exit-code` and the report has within-stack drift (unknown items are not drift). Not 1, so a crash never reads as drift. */
+  /** `--exit-code` and the report has within-stack drift (unknown and known-local items are not drift). Not 1, so a crash never reads as drift. */
   drift: 18,
 } as const;
 

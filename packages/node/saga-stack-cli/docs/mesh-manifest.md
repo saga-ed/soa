@@ -247,6 +247,7 @@ ss mesh closure example-web --via example-api            # only what passes thro
 ss mesh closure example-web --without example-worker     # drop it and what only it pulls in
 ss mesh closure example-api --isolate                    # the target alone; what it would need mocked
 ss mesh closure example-api --include-conditional        # also follow links that need a setting on
+ss mesh closure example-api --include-all-envs           # also follow links whose envs lack dev
 ss mesh closure example-web --explain                    # every edge followed (and every edge a cut removed)
 ss mesh closure example-web --output-json | --porcelain
 ```
@@ -264,9 +265,14 @@ ss runs it or the gaps file knows it but no member describes it.
 | `links[]` `token-mint` | caller → issuer | it gets a service token from it |
 | `links[]` `verifies-keyset` | caller → issuer | it fetches the issuer's signing keys to check tokens |
 | `links[]` `invoke` | caller → function | it invokes it |
-| `links[]` `unknown` (or a kind this ss does not know) | forward | a setting naming the peer reaches the deployed unit; dropping it would under-start |
+| `links[]` `unknown`, or any kind not in this table | **not followed** | listed under `skipped: unknown link kind` with the kind string, so a new kind is visible rather than silently dropped |
 | `links[]` `event` (from = publisher, to = consumer) | **backwards**: consumer → publisher | a consumer needs its publisher |
 | `browser_links[]` | front end → what its browser calls | only out of a front-end (`web`) **target**, or a page a browser link reached; never out of a front end a service pulled in. `--no-browser` turns them off |
+
+**Environments.** The local stack stands for dev. A link whose manifest `envs` does not include
+`dev` (a prod-only link) is not followed: it is listed under `skipped: not in dev` with its envs
+(grouped per pair; `--explain` lists each), and `--include-all-envs` follows it. A link with **no**
+`envs` field is present in every environment, so it is followed.
 
 A link marked `conditional` (it exists only when a setting is on) is skipped unless
 `--include-conditional`, and is always listed as skipped (grouped per pair; `--explain` lists each),
@@ -332,12 +338,12 @@ Schema versions 1 and later are read (1, 2 and 3 are tested).
   "version": 1,
   "manifest": { "path": "…", "schemaVersion": 2, "generatedAt": "…", "coverage": "complete|partial|unknown", "absent": [], "outOfStep": [], "memberCount": 0 },
   "targets": [{ "input": "connect-api", "member": "connectv3-api", "via": "same|table|alias" }],
-  "options": { "includeConditional": false, "browser": true, "via": [], "without": [], "isolate": false },
+  "options": { "includeConditional": false, "browser": true, "via": [], "without": [], "isolate": false, "includeAllEnvs": false },
   "members": [{ "id": "…", "ss": "…|null", "kind": "…", "order": 1, "wave": 0, "role": "target|via|needed",
                 "why": { "dependent": "…", "peer": "…", "linkKind": "call|event|browser|…", "event": "…", "signIn": "…",
-                         "conditional": false, "list": "links|browser_links", "text": "…" } | null, "cycle": 0 }],
+                         "conditional": false, "envs": ["dev", "prod"], "list": "links|browser_links", "text": "…" } | null, "cycle": 0 }],
   "edges": [/* every edge followed, same shape as why */],
-  "skipped": [/* edges not followed: + "reason": "conditional|browser-rule|not-described|isolate|without|via", "knownLocal", "peerInClosure" */],
+  "skipped": [/* edges not followed: + "reason": "unknown-kind|not-in-dev|conditional|browser-rule|not-described|isolate|without|via", "knownLocal", "peerInClosure" */],
   "cycles": [["…", "…"]],
   "cuts": { "via": { "systems": [], "dropped": [] } | null, "without": [{ "system": "…", "dropped": [] }], "withoutTogether": [], "isolate": false },
   "jobs": [{ "member": "…", "id": "…", "kind": "scheduled" }],
@@ -352,10 +358,11 @@ Schema versions 1 and later are read (1, 2 and 3 are tested).
 `--porcelain` prints one `key=value` per line, lists comma-joined: `version`, `coverage`, `targets`,
 `members`, `order` (start order), `edges`, `conditional_skipped`, `not_described`, `browser_skipped`,
 `via_dropped`, `without_dropped`, `isolate_needs`, `cycles`, `jobs`, `infrastructure` (ids), `both`,
-`mesh_only`, `ss_only`. New keys may be added; existing keys keep their meaning within version 1.
+`mesh_only`, `ss_only`, `not_in_dev_skipped`, `unknown_kind_skipped`. New keys may be added; existing
+keys keep their meaning within version 1 (`envs` on an edge, `includeAllEnvs`, the two skip reasons
+and the two porcelain keys were added without a version bump).
 
-It deliberately does **not** start anything, change `stack up`, follow `envs` (a link present in
-only one environment is still followed), or read a member's `trusts` / `verifies_tokens_of`
+It deliberately does **not** start anything, change `stack up`, or read a member's `trusts` / `verifies_tokens_of`
 (the `verifies-keyset` and `token-mint` links already carry those). A later step will let
 `ss stack up --for <targets>` use this closure.
 

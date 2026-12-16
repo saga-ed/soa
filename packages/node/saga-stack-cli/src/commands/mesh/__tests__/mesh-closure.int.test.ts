@@ -71,6 +71,8 @@ function manifestBody(over: Record<string, unknown> = {}): string {
         { from: 'example-events', to: 'example-api', kind: 'event', sign_in: 'none', via: { event: 'example.ping.v1' }, conditional: false },
         { from: 'example-api', to: 'example-reports', kind: 'call', sign_in: 'none', conditional: true },
         { from: 'example-api', to: 'example-local-only', kind: 'call', sign_in: 'none', conditional: false },
+        { from: 'example-api', to: 'example-reports', kind: 'call', sign_in: 'none', conditional: false, envs: ['prod'] },
+        { from: 'example-api', to: 'example-reports', kind: 'unknown', sign_in: 'unknown', conditional: false, envs: ['dev', 'prod'] },
       ],
       browser_links: [{ from: 'example-web', to: 'example-api', kind: 'browser', sign_in: 'user-cookie', conditional: false }],
       jobs: [{ member: 'example-api', id: 'example-sweep', kind: 'scheduled' }],
@@ -133,6 +135,10 @@ describe('ss mesh closure — lookup and the report', () => {
       '    4  example-web     target (web)',
       'skipped conditional links (exist only when a setting is on; --include-conditional to follow):',
       '  example-api -> example-reports: calls it [conditional]',
+      "skipped: not in dev (the link's envs lack dev; --include-all-envs to follow):",
+      '  example-api -> example-reports: calls it [envs: prod]',
+      'skipped: unknown link kind (not followed; only call, token-mint, verifies-keyset, invoke, event, browser are):',
+      '  example-api -> example-reports: names it in a setting (kind unknown) [kind: unknown]',
       'needed but not described by the manifest (not added; not started by this closure):',
       '  example-api -> example-local-only: calls it (gaps: known, not described)',
       'jobs (listed, not started): example-api/example-sweep (scheduled)',
@@ -163,6 +169,10 @@ describe('ss mesh closure — lookup and the report', () => {
     useSs();
     expect(await run(['example-api', '--state-dir', state, '--include-conditional'])).toBe(0);
     expect(out[0]).toBe('mesh closure for example-api: 4 of 5 members (conditional links included)');
+    out = [];
+    expect(await run(['example-api', '--state-dir', state, '--include-all-envs'])).toBe(0);
+    expect(out[0]).toBe('mesh closure for example-api: 4 of 5 members (links of every environment included)');
+    expect(out).toContain('links not in dev followed: 1 (--include-all-envs)');
     out = [];
     expect(await run(['example-web', '--state-dir', state, '--via', 'example-api', '--without', 'example-events'])).toBe(0);
     expect(out).toContain('cut --without example-events: dropped 1: example-events');
@@ -199,8 +209,8 @@ describe('ss mesh closure — output shapes', () => {
       role: 'needed',
       why: { dependent: 'example-api', peer: 'example-auth', linkKind: 'call', signIn: 'none', conditional: false, list: 'links', text: 'calls it' },
     });
-    expect(r.options).toEqual({ includeConditional: false, browser: true, via: [], without: [], isolate: false });
-    expect(r.skipped.map((s: { reason: string }) => s.reason)).toEqual(['conditional', 'not-described']);
+    expect(r.options).toEqual({ includeConditional: false, browser: true, via: [], without: [], isolate: false, includeAllEnvs: false });
+    expect(r.skipped.map((s: { reason: string }) => s.reason)).toEqual(['conditional', 'not-described', 'not-in-dev', 'unknown-kind']);
     expect(r.comparison.counts).toEqual({ both: 3, meshOnly: 1, ssOnly: 0 });
   });
 
@@ -227,6 +237,8 @@ describe('ss mesh closure — output shapes', () => {
       'both=3',
       'mesh_only=1',
       'ss_only=0',
+      'not_in_dev_skipped=1',
+      'unknown_kind_skipped=1',
     ]);
   });
 });

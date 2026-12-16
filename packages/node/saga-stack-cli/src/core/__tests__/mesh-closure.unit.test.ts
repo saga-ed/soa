@@ -70,7 +70,7 @@ describe('edge rules', () => {
     expect(ids(ok(m, ['example-auth']))).toEqual(['example-auth']); // never backwards
   });
 
-  it('reads every service-link kind forward, each with its own reason', () => {
+  it('reads every known service-link kind forward, each with its own reason', () => {
     expect(['call', 'token-mint', 'verifies-keyset', 'invoke', 'unknown', 'something-new'].map((k) => edgeText(k))).toEqual([
       'calls it',
       'gets a service token from it',
@@ -80,14 +80,72 @@ describe('edge rules', () => {
       'links to it (something-new)',
     ]);
     const m = view({
-      members: [member('example-api'), member('example-auth'), member('example-fn', 'lambda'), member('example-odd')],
+      members: [member('example-api'), member('example-auth'), member('example-fn', 'lambda'), member('example-keys')],
       links: [
         { ...call('example-api', 'example-auth'), kind: 'token-mint', sign_in: 'unknown' },
         { ...call('example-api', 'example-fn'), kind: 'invoke' },
-        { ...call('example-api', 'example-odd'), kind: 'unknown' },
+        { ...call('example-api', 'example-keys'), kind: 'verifies-keyset' },
       ],
     });
-    expect(ids(ok(m, ['example-api']))).toEqual(['example-api', 'example-auth', 'example-fn', 'example-odd']);
+    expect(ids(ok(m, ['example-api']))).toEqual(['example-api', 'example-auth', 'example-fn', 'example-keys']);
+  });
+
+  it('does NOT follow kind `unknown` or a kind ss does not know: lists each, with its kind', () => {
+    const m = view({
+      members: [member('example-api'), member('example-odd'), member('example-new'), member('example-auth')],
+      links: [call('example-api', 'example-auth'), { ...call('example-api', 'example-odd'), kind: 'unknown' }, { ...call('example-api', 'example-new'), kind: 'something-new' }, { ...call('example-api', 'example-auth'), kind: 'unknown' }],
+    });
+    const r = ok(m, ['example-api']);
+    expect(ids(r)).toEqual(['example-api', 'example-auth']);
+    expect(r.skipped.map((s) => [s.peer, s.linkKind, s.reason, s.peerInClosure ?? false])).toEqual([
+      ['example-odd', 'unknown', 'unknown-kind', false],
+      ['example-new', 'something-new', 'unknown-kind', false],
+      ['example-auth', 'unknown', 'unknown-kind', true],
+    ]);
+    const text = renderMeshClosure(r);
+    expect(text).toContain('skipped: unknown link kind (not followed; only call, token-mint, verifies-keyset, invoke, event, browser are):');
+    expect(text).toContain('  example-api -> example-odd: names it in a setting (kind unknown) [kind: unknown]');
+    expect(text).toContain('  example-api -> example-new: links to it (something-new) [kind: something-new]');
+    expect(text).toContain('  example-api -> example-auth: names it in a setting (kind unknown) [kind: unknown] (in the closure anyway)');
+    expect(porcelainMeshClosure(r).unknown_kind_skipped).toBe(3);
+  });
+
+  it('skips a link whose envs lack dev and lists it; follows one with no envs field; --include-all-envs follows it', () => {
+    const m = view({
+      members: [member('example-api'), member('example-prod-only'), member('example-everywhere'), member('example-both'), member('example-dev-only')],
+      links: [
+        call('example-api', 'example-prod-only', { envs: ['prod'] }),
+        call('example-api', 'example-everywhere'), // no envs field: present in every environment
+        call('example-api', 'example-both', { envs: ['dev', 'prod'] }),
+        call('example-api', 'example-dev-only', { envs: ['dev'] }),
+      ],
+    });
+    const r = ok(m, ['example-api']);
+    expect(ids(r)).toEqual(['example-api', 'example-both', 'example-dev-only', 'example-everywhere']);
+    expect(r.skipped.map((s) => [s.peer, s.reason, s.envs])).toEqual([['example-prod-only', 'not-in-dev', ['prod']]]);
+    expect(r.edges.find((e) => e.peer === 'example-everywhere')?.envs).toBeUndefined();
+    const text = renderMeshClosure(r);
+    expect(text).toContain("skipped: not in dev (the link's envs lack dev; --include-all-envs to follow):");
+    expect(text).toContain('  example-api -> example-prod-only: calls it [envs: prod]');
+    expect(porcelainMeshClosure(r).not_in_dev_skipped).toBe(1);
+    const all = ok(m, ['example-api'], { includeAllEnvs: true });
+    expect(ids(all)).toContain('example-prod-only');
+    expect(all.skipped).toEqual([]);
+    expect(all.options.includeAllEnvs).toBe(true);
+    expect(renderMeshClosure(all)).toContain('links not in dev followed: 1 (--include-all-envs)');
+    expect(renderMeshClosure(all)[0]).toContain('(links of every environment included)');
+  });
+
+  it('groups prod-only events per pair; --explain lists each', () => {
+    const m = view({
+      members: [member('example-api'), member('example-events')],
+      links: [event('example-events', 'example-api', 'example.a.v1', { envs: ['prod'] }), event('example-events', 'example-api', 'example.b.v1', { envs: ['prod'] })],
+    });
+    const r = ok(m, ['example-api']);
+    expect(renderMeshClosure(r)).toContain('  example-api -> example-events: consumes 2 events from it [envs: prod]');
+    const ex = renderMeshClosure(r, { explain: true });
+    expect(ex).toContain('  example-api -> example-events: consumes event example.a.v1 from it [envs: prod]');
+    expect(ex).toContain('  example-api -> example-events: consumes event example.b.v1 from it [envs: prod]');
   });
 
   it('follows event links BACKWARDS: the consumer needs its publisher, not the other way round', () => {
@@ -407,6 +465,8 @@ describe('the comparison with ss own closure', () => {
       'both',
       'mesh_only',
       'ss_only',
+      'not_in_dev_skipped',
+      'unknown_kind_skipped',
     ]);
     expect(p).toMatchObject({ version: 1, targets: 'example-web', members: 5, order: 'example-auth,example-events,example-fn,example-api,example-web' });
     for (const v of Object.values(p)) expect(['string', 'number', 'boolean']).toContain(typeof v);

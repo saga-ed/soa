@@ -2608,6 +2608,12 @@
           "name": "gaps",
           "type": "option"
         },
+        "include-all-envs": {
+          "allowNo": false,
+          "description": "also follow links whose manifest `envs` lacks dev (skipped by default and always listed); a link with no `envs` is in every environment and always followed",
+          "name": "include-all-envs",
+          "type": "boolean"
+        },
         "include-conditional": {
           "allowNo": false,
           "description": "follow links the manifest marks conditional (they exist only when a setting is on); skipped by default and always listed",

@@ -129,6 +129,8 @@ export interface MeshLinkEntry {
   to_read?: boolean;
   /** The link exists only when a setting is on (read by `ss mesh closure`; the diff ignores it). */
   conditional?: true;
+  /** The environments the link exists in, when the manifest says (read by `ss mesh closure`; the diff ignores it). */
+  envs?: string[];
 }
 
 export interface MeshJobEntry {
@@ -205,7 +207,7 @@ export function parseMeshManifest(body: string): MeshParseResult {
     const kind = str(o.kind);
     if (!from || !to || !kind) return null;
     const via = isObj(o.via) ? { event: str(o.via.event) } : undefined;
-    return { from, to, kind, sign_in: str(o.sign_in) ?? 'unknown', via, ...(o.to_read === false ? { to_read: false } : {}), ...(o.conditional === true ? { conditional: true as const } : {}) };
+    return { from, to, kind, sign_in: str(o.sign_in) ?? 'unknown', via, ...(o.to_read === false ? { to_read: false } : {}), ...(o.conditional === true ? { conditional: true as const } : {}), ...(Array.isArray(o.envs) ? { envs: strs(o.envs) } : {}) };
   };
   const cov = raw.coverage;
   const coverage: MeshCoverageBlock | null =

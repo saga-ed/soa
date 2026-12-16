@@ -12,16 +12,17 @@
  *   - `links[]` kind `token-mint`       A gets a service token     → A needs B (the issuer)
  *   - `links[]` kind `verifies-keyset`  A fetches B's signing keys → A needs B (the issuer)
  *   - `links[]` kind `invoke`           A invokes B (a function)   → A needs B
- *   - `links[]` kind `unknown`          a setting of A names B     → A needs B (kept: a setting
- *                                       naming the peer reaches the deployed unit, so dropping
- *                                       it would under-start; the reason line says "kind unknown")
  *   - `links[]` kind `event`            from = publisher, to = consumer — followed BACKWARDS:
  *                                       the consumer needs its publisher
  *   - `browser_links[]`                 A's browser calls B → A needs B, followed only out of a
  *                                       front end (member kind `web`) that is a target or was
  *                                       itself reached by a browser link (a page the browser
  *                                       navigates to); `--no-browser` turns them off entirely
- *   - any other link kind               followed forward, like `unknown` (later schemas only add)
+ *   - kind `unknown`, or any kind not   NOT followed: listed as skipped with the kind string, so a
+ *     listed above                      new kind is visible rather than silently dropped
+ *   - a link whose `envs` lacks `dev`   NOT followed (the local stack is a dev stack): listed as
+ *                                       skipped; `includeAllEnvs` follows it. A link with no `envs`
+ *                                       field is present in every environment, so it is followed
  *   - a link marked `conditional`       (exists only when a setting is on) is skipped unless
  *                                       `includeConditional`, and is always listed as skipped
  *   - a peer that is not a member       (not described) is never added: it is listed, with
@@ -56,6 +57,8 @@ export interface NeedEdge {
   event?: string;
   signIn: string;
   conditional: boolean;
+  /** The manifest's `envs` for the link, when it has the field (absent = every environment). */
+  envs?: string[];
   /** Which list it came from. */
   list: 'links' | 'browser_links';
   /** One line, from the dependent's side: `consumes event X from it`, `calls it`, … */
@@ -91,7 +94,7 @@ export function needEdges(m: MeshManifestView, canon: (id: string) => string = (
     const kind = browser ? 'browser' : l.kind;
     const [dependent, peer] = kind === 'event' ? [canon(l.to), canon(l.from)] : [canon(l.from), canon(l.to)];
     const event = l.via?.event;
-    return { dependent, peer, linkKind: kind, ...(event ? { event } : {}), signIn: l.sign_in, conditional: l.conditional === true, list, text: edgeText(kind, event) };
+    return { dependent, peer, linkKind: kind, ...(event ? { event } : {}), signIn: l.sign_in, conditional: l.conditional === true, ...(l.envs ? { envs: [...l.envs] } : {}), list, text: edgeText(kind, event) };
   };
   return [...m.links.map((l) => edge(l, 'links')), ...m.browserLinks.map((l) => edge(l, 'browser_links'))];
 }
@@ -154,6 +157,8 @@ export function resolveTarget(
 
 export interface ClosureOptions {
   includeConditional?: boolean;
+  /** Also follow links whose `envs` lacks `dev` (`--include-all-envs`). */
+  includeAllEnvs?: boolean;
   /** `false` (`--no-browser`) never follows browser links. Default: the front-end rule. */
   browser?: boolean;
   via?: readonly string[];
@@ -162,7 +167,13 @@ export interface ClosureOptions {
 }
 
 /** Why an edge out of a member was not followed. */
-export type SkipReason = 'conditional' | 'browser-rule' | 'not-described' | 'isolate' | 'without' | 'via';
+/** The link kinds the walk follows; any other kind (`unknown` included) is skipped and listed. */
+export const FOLLOWED_LINK_KINDS: readonly string[] = ['call', 'token-mint', 'verifies-keyset', 'invoke', 'event', 'browser'];
+
+/** The environment the local stack stands for: a link whose `envs` lacks it is skipped. */
+export const LOCAL_ENV = 'dev';
+
+export type SkipReason = 'unknown-kind' | 'not-in-dev' | 'conditional' | 'browser-rule' | 'not-described' | 'isolate' | 'without' | 'via';
 
 export interface SkippedEdge extends NeedEdge {
   reason: SkipReason;
@@ -212,6 +223,14 @@ function walk(targets: readonly string[], byDependent: Map<string, NeedEdge[]>, 
       }
       seenEdge.add(e);
       const skip = (reason: SkipReason): void => void skipped.push({ ...e, reason });
+      if (!FOLLOWED_LINK_KINDS.includes(e.linkKind)) {
+        skip('unknown-kind');
+        continue;
+      }
+      if (e.envs && !e.envs.includes(LOCAL_ENV) && !opts.includeAllEnvs) {
+        skip('not-in-dev');
+        continue;
+      }
       if (e.conditional && !opts.includeConditional) {
         skip('conditional');
         continue;
@@ -348,7 +367,7 @@ export interface MeshClosureReport {
   version: typeof MESH_CLOSURE_REPORT_VERSION;
   manifest: { path: string | null; schemaVersion: number; generatedAt: string | null; coverage: 'complete' | 'partial' | 'unknown'; absent: string[]; outOfStep: string[]; memberCount: number };
   targets: { input: string; member: string; via: 'same' | 'table' | 'alias' }[];
-  options: { includeConditional: boolean; browser: boolean; via: string[]; without: string[]; isolate: boolean };
+  options: { includeConditional: boolean; browser: boolean; via: string[]; without: string[]; isolate: boolean; includeAllEnvs: boolean };
   /** In start order. */
   members: ClosureMember[];
   /** Every edge followed between members. */
@@ -418,7 +437,7 @@ export function meshClosure(
     arr.push(e);
     byDependent.set(e.dependent, arr);
   }
-  const wopts: ClosureOptions = { includeConditional: opts.includeConditional, browser: opts.browser, isolate: opts.isolate };
+  const wopts: ClosureOptions = { includeConditional: opts.includeConditional, includeAllEnvs: opts.includeAllEnvs, browser: opts.browser, isolate: opts.isolate };
 
   // without
   const none = new Set<string>();
@@ -499,7 +518,7 @@ export function meshClosure(
     version: MESH_CLOSURE_REPORT_VERSION,
     manifest: { path: opts.path ?? null, schemaVersion: m.schemaVersion, generatedAt: m.generatedAt, coverage: cov.state, absent: cov.absent, outOfStep: cov.outOfStep, memberCount: m.members.length },
     targets: targetsRes.map((r) => ({ input: r.input, member: r.member, via: r.via })),
-    options: { includeConditional: opts.includeConditional === true, browser: opts.browser !== false, via, without, isolate: opts.isolate === true },
+    options: { includeConditional: opts.includeConditional === true, browser: opts.browser !== false, via, without, isolate: opts.isolate === true, includeAllEnvs: opts.includeAllEnvs === true },
     members,
     edges: current.followed,
     skipped,
@@ -599,7 +618,7 @@ export function renderMeshClosure(r: MeshClosureReport, opts: { explain?: boolea
   }
   const t = r.targets.map((x) => (x.input === x.member ? x.member : `${x.input} = ${x.member}`)).join(', ');
   const mode = r.cuts.isolate ? ' --isolate' : `${r.cuts.via ? ` --via ${r.cuts.via.systems.join(' ')}` : ''}${r.options.without.length ? ` --without ${r.options.without.join(' ')}` : ''}`;
-  lines.push(`mesh closure for ${t}${mode}: ${r.members.length} of ${mf.memberCount} members${r.options.includeConditional ? ' (conditional links included)' : ''}${r.options.browser ? '' : ' (browser links off)'}`);
+  lines.push(`mesh closure for ${t}${mode}: ${r.members.length} of ${mf.memberCount} members${r.options.includeConditional ? ' (conditional links included)' : ''}${r.options.includeAllEnvs ? ' (links of every environment included)' : ''}${r.options.browser ? '' : ' (browser links off)'}`);
   lines.push('start order (dependencies first):');
   const width = Math.max(...r.members.map((x) => name(x).length), 8);
   for (const mem of r.members) {
@@ -617,6 +636,19 @@ export function renderMeshClosure(r: MeshClosureReport, opts: { explain?: boolea
   } else if (r.options.includeConditional) {
     const n = r.edges.filter((e) => e.conditional).length;
     if (n > 0) lines.push(`conditional links followed: ${n} (marked [conditional] under --explain)`);
+  }
+  const env = by('not-in-dev');
+  if (env.length > 0) {
+    lines.push('skipped: not in dev (the link\'s envs lack dev; --include-all-envs to follow):');
+    lines.push(...groupedLines(env, opts.explain === true, (s) => ` [envs: ${(s.envs ?? []).join(',') || 'none'}]${s.peerInClosure ? ' (in the closure anyway)' : ''}`));
+  } else if (r.options.includeAllEnvs) {
+    const n = r.edges.filter((e) => e.envs && !e.envs.includes(LOCAL_ENV)).length;
+    if (n > 0) lines.push(`links not in dev followed: ${n} (--include-all-envs)`);
+  }
+  const unk = by('unknown-kind');
+  if (unk.length > 0) {
+    lines.push(`skipped: unknown link kind (not followed; only ${FOLLOWED_LINK_KINDS.join(', ')} are):`);
+    lines.push(...groupedLines(unk, opts.explain === true, (s) => ` [kind: ${s.linkKind}]${s.peerInClosure ? ' (in the closure anyway)' : ''}`));
   }
   const nd = by('not-described');
   if (nd.length > 0) {
@@ -683,5 +715,7 @@ export function porcelainMeshClosure(r: MeshClosureReport): Record<string, strin
     both: c?.counts.both ?? '',
     mesh_only: c?.counts.meshOnly ?? '',
     ss_only: c?.counts.ssOnly ?? '',
+    not_in_dev_skipped: n('not-in-dev'),
+    unknown_kind_skipped: n('unknown-kind'),
   };
 }

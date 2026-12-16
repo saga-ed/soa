@@ -2548,6 +2548,243 @@
       "slotClaimWritten": false,
       "strict": true
     },
+    "mesh:closure": {
+      "aliases": [],
+      "args": {
+        "target": {
+          "description": "a system to close over: an ss service name or a manifest member id (or alias); several may be given",
+          "name": "target",
+          "required": true
+        }
+      },
+      "description": "Print what the named systems need to run, according to the service-mesh manifest `ss mesh build` wrote: the members in start order with one line of why each, skipped conditional links, cuts, jobs and infrastructure, and how it compares with ss's own closure. Read-only: starts nothing, touches no stack, writes nothing.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> example-web --slot 3",
+        "<%= config.bin %> <%= command.id %> example-web --via example-api --explain",
+        "<%= config.bin %> <%= command.id %> example-web --without example-worker",
+        "<%= config.bin %> <%= command.id %> example-api --isolate --output-json",
+        "<%= config.bin %> <%= command.id %> example-api --manifest /tmp/my-mesh/mesh.json --include-conditional"
+      ],
+      "flags": {
+        "browser": {
+          "allowNo": true,
+          "description": "follow browser links out of a front-end target (and pages its browser reaches); --no-browser never follows them",
+          "name": "browser",
+          "type": "boolean"
+        },
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "explain": {
+          "allowNo": false,
+          "description": "also print every edge followed (and every edge a cut removed)",
+          "name": "explain",
+          "type": "boolean"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "gaps": {
+          "description": "the mesh tool's gaps file (default: mesh-gaps.json beside the manifest). Missing, unreadable or malformed: read as absent, never an error",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "gaps",
+          "type": "option"
+        },
+        "include-all-envs": {
+          "allowNo": false,
+          "description": "also follow links whose manifest `envs` lacks dev (skipped by default and always listed); a link with no `envs` is in every environment and always followed",
+          "name": "include-all-envs",
+          "type": "boolean"
+        },
+        "include-conditional": {
+          "allowNo": false,
+          "description": "follow links the manifest marks conditional (they exist only when a setting is on); skipped by default and always listed",
+          "name": "include-conditional",
+          "type": "boolean"
+        },
+        "isolate": {
+          "allowNo": false,
+          "description": "the targets alone: list every edge out of them as needing a mock or a running peer",
+          "exclusive": [
+            "via",
+            "without"
+          ],
+          "name": "isolate",
+          "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "manifest": {
+          "description": "a mesh.json file to read instead of the slot artifact",
+          "exclusive": [
+            "out"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "manifest",
+          "type": "option"
+        },
+        "out": {
+          "description": "the artifact dir to read mesh.json from instead of <state-dir>/mesh",
+          "exclusive": [
+            "manifest"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "via": {
+          "description": "keep only what passes through these systems: a target, a via system, a member on a path from a target to one, or a member reachable from one (repeatable, or comma-separated)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "via",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "without": {
+          "description": "drop these systems and everything reachable only through them; each dropped member is listed against the system that drops it (repeatable, or comma-separated)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "without",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "mesh:closure",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "mesh",
+        "closure.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": false
+    },
     "mesh:diff": {
       "aliases": [],
       "args": {},

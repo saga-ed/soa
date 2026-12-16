@@ -127,12 +127,23 @@ export interface MeshLinkEntry {
   sign_in: string;
   via?: { event?: string };
   to_read?: boolean;
+  /** The link exists only when a setting is on (read by `ss mesh closure`; the diff ignores it). */
+  conditional?: true;
+  /** The environments the link exists in, when the manifest says (read by `ss mesh closure`; the diff ignores it). */
+  envs?: string[];
 }
 
 export interface MeshJobEntry {
   member: string;
   id: string;
   kind: string;
+}
+
+/** A datastore or broker and the members attached to it (read by `ss mesh closure`; the diff ignores it). */
+export interface MeshDatastoreEntry {
+  id: string;
+  kind: string;
+  attached_by: string[];
 }
 
 export interface MeshCoverageBlock {
@@ -152,6 +163,8 @@ export interface MeshManifestView {
   links: MeshLinkEntry[];
   browserLinks: MeshLinkEntry[];
   jobs: MeshJobEntry[];
+  /** The manifest's `datastores` (additive; absent from hand-built views). */
+  datastores?: MeshDatastoreEntry[];
 }
 
 export type MeshParseResult =
@@ -181,7 +194,7 @@ export function parseMeshManifest(body: string): MeshParseResult {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < MESH_SCHEMA_MIN) {
     return { ok: false, problem: 'schema', message: `schema_version is ${JSON.stringify(v ?? null)}; this ss reads ${MESH_SCHEMA_MIN} or later` };
   }
-  for (const key of ['members', 'links', 'browser_links', 'jobs'] as const) {
+  for (const key of ['members', 'links', 'browser_links', 'jobs', 'datastores'] as const) {
     if (raw[key] !== undefined && !Array.isArray(raw[key])) {
       return { ok: false, problem: 'schema', message: `${key} is not an array` };
     }
@@ -194,7 +207,7 @@ export function parseMeshManifest(body: string): MeshParseResult {
     const kind = str(o.kind);
     if (!from || !to || !kind) return null;
     const via = isObj(o.via) ? { event: str(o.via.event) } : undefined;
-    return { from, to, kind, sign_in: str(o.sign_in) ?? 'unknown', via, ...(o.to_read === false ? { to_read: false } : {}) };
+    return { from, to, kind, sign_in: str(o.sign_in) ?? 'unknown', via, ...(o.to_read === false ? { to_read: false } : {}), ...(o.conditional === true ? { conditional: true as const } : {}), ...(Array.isArray(o.envs) ? { envs: strs(o.envs) } : {}) };
   };
   const cov = raw.coverage;
   const coverage: MeshCoverageBlock | null =
@@ -230,6 +243,9 @@ export function parseMeshManifest(body: string): MeshParseResult {
       jobs: objs(raw.jobs)
         .map((j) => ({ member: str(j.member) ?? '', id: str(j.id) ?? '', kind: str(j.kind) ?? '' }))
         .filter((j) => j.member !== '' && j.id !== ''),
+      datastores: objs(raw.datastores)
+        .map((d) => ({ id: str(d.id) ?? '', kind: str(d.kind) ?? '', attached_by: strs(d.attached_by) }))
+        .filter((d) => d.id !== ''),
     },
   };
 }

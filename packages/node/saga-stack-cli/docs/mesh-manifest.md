@@ -9,8 +9,9 @@ checkout of the tools repository) against the checkouts ss already resolves for 
 and keeps the result as a **local build artifact** beside the slot's other state.
 
 Nothing is fetched, shared or committed: the artifact is rebuilt on demand and removed with
-the slot's state. Only `ss mesh diff` reads it, to report how ss's own lists differ from it
-([below](#compare-with-sss-own-lists-ss-mesh-diff)); nothing in bring-up reads it.
+the slot's state. Only `ss mesh diff` ([below](#compare-with-sss-own-lists-ss-mesh-diff)) and
+`ss mesh closure` ([below](#what-a-target-needs-ss-mesh-closure)) read it, to report; nothing in
+bring-up reads it.
 
 > Not the docker *infrastructure* mesh (postgres / redis / rabbitmq / mongo) that
 > `stack up` starts and `stack down --mesh` stops — this is a description of the services.
@@ -230,6 +231,133 @@ tested) and unknown keys are ignored. `--output-json` prints the report (`MeshDi
 `--porcelain` prints the counts and `drift` as `key=value` lines, then `gaps=<state>`.
 `summary["known-local"]`, the `known-local` bucket value, `gaps` and the porcelain
 `known-local=` / `gaps=` lines are additive: the report `version` stays 1.
+
+## What a target needs (`ss mesh closure`)
+
+`stack up --only` starts a dependency closure computed from ss's own hand-written lists, and
+`ss mesh diff` shows those lists miss links the manifest has (event consumption especially).
+`ss mesh closure` names target systems and lets the **manifest** decide what else must run. It
+only **prints** the closure and why: it never runs the mesh tool, never starts, stops, reads or
+writes any stack, and writes no file. The manifest is found exactly as `ss mesh diff` finds it
+(`--slot` / `--state-dir`, `--out <dir>`, `--manifest <file>`; the gaps file beside it or `--gaps`).
+
+```bash
+ss mesh closure example-web --slot 3                     # the closure, in start order, with one line of why each
+ss mesh closure example-web --via example-api            # only what passes through example-api
+ss mesh closure example-web --without example-worker     # drop it and what only it pulls in
+ss mesh closure example-api --isolate                    # the target alone; what it would need mocked
+ss mesh closure example-api --include-conditional        # also follow links that need a setting on
+ss mesh closure example-web --explain                    # every edge followed (and every edge a cut removed)
+ss mesh closure example-web --output-json | --porcelain
+```
+
+Targets are ss service names or manifest member ids (or a member's `also_known_as`); the
+`SS_TO_MESH_NAMES` table applies both ways, and members ss runs under another name show it
+(`connectv3-api (ss: connect-api)`). An unknown name exits 19 with close matches, and says when
+ss runs it or the gaps file knows it but no member describes it.
+
+**Edge rules.** "A needs B" means B must run for A.
+
+| Manifest link | Followed | Why |
+|---|---|---|
+| `links[]` `call` | caller → callee | it calls it |
+| `links[]` `token-mint` | caller → issuer | it gets a service token from it |
+| `links[]` `verifies-keyset` | caller → issuer | it fetches the issuer's signing keys to check tokens |
+| `links[]` `invoke` | caller → function | it invokes it |
+| `links[]` `unknown` (or a kind this ss does not know) | forward | a setting naming the peer reaches the deployed unit; dropping it would under-start |
+| `links[]` `event` (from = publisher, to = consumer) | **backwards**: consumer → publisher | a consumer needs its publisher |
+| `browser_links[]` | front end → what its browser calls | only out of a front-end (`web`) **target**, or a page a browser link reached; never out of a front end a service pulled in. `--no-browser` turns them off |
+
+A link marked `conditional` (it exists only when a setting is on) is skipped unless
+`--include-conditional`, and is always listed as skipped (grouped per pair; `--explain` lists each),
+with `(in the closure anyway)` when another edge already pulls the peer in. A peer no member
+describes is never added: it is listed, marked `(gaps: known, not described)` when the gaps file
+names it. A member's scheduled jobs are listed, not started. The datastores and brokers the
+members attach to (the manifest's `datastores`) are listed as infrastructure.
+
+**Cuts.**
+
+- `--via <system…>` (repeatable or comma-separated): a member is kept only if it is a target, a
+  via system, on a followed path from a target to a via system, or reachable from a via system.
+  The rest are dropped and listed. A via system outside the closure is a usage error (exit 2).
+- `--without <system…>`: those systems are never entered, so everything reachable only through
+  them falls out; a member also reachable another way stays. Each dropped member is listed against
+  the system whose removal alone drops it, or as dropped only by the cuts together.
+- `--isolate`: the targets alone; every edge out of them is listed as needing a mock or a running
+  peer. It cannot be combined with `--via` or `--without`.
+
+**Start order** is topological over the followed edges, dependencies first, in waves
+(alphabetical within a wave). Members that need each other form a cycle: reported, started in the
+same wave, never fatal.
+
+**The footer** compares with ss's own closure for the same targets (the set
+`stack up --only <targets> --dry-run` resolves): in both, mesh only (marked when ss does not run
+the member at all), ss only (marked when the gaps file names it as known and not described). It
+is the evidence for when the hand-written closure can be retired.
+
+Against a small synthetic manifest:
+
+```
+mesh closure for example-web: 4 of 5 members
+start order (dependencies first):
+    1  example-auth    example-api: calls it
+    2  example-events  example-api: consumes event example.ping.v1 from it
+    3  example-api     example-web: its browser calls it
+    4  example-web     target (web)
+skipped conditional links (exist only when a setting is on; --include-conditional to follow):
+  example-api -> example-reports: calls it [conditional]
+needed but not described by the manifest (not added; not started by this closure):
+  example-api -> example-local-only: calls it (gaps: known, not described)
+jobs (listed, not started): example-api/example-sweep (scheduled)
+infrastructure: example-db (datastore; 1 member)
+compared with ss's own closure (stack up --only example-web --dry-run): 3 in both, 1 mesh only, 0 ss only
+  mesh only: example-events (ss does not run it)
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | the closure was printed |
+| 2 | usage error (oclif's, `--isolate` with a cut, `--without` naming a target, `--via` outside the closure) |
+| 15 / 16 / 17 | no manifest / unreadable / wrong schema — as `ss mesh diff` |
+| 19 | a target, `--via` or `--without` name resolves to no member (close matches listed) |
+
+Errors go to stderr; with `--output-json` they are one JSON object on stdout:
+`{ "version": 1, "error": "no-manifest|unreadable|wrong-schema|unknown-target|usage", "exit": N, "message": "…" }`.
+Schema versions 1 and later are read (1, 2 and 3 are tested).
+
+`--output-json` prints `MeshClosureReport` (`core/mesh-closure.ts`), version 1:
+
+```jsonc
+{
+  "version": 1,
+  "manifest": { "path": "…", "schemaVersion": 2, "generatedAt": "…", "coverage": "complete|partial|unknown", "absent": [], "outOfStep": [], "memberCount": 0 },
+  "targets": [{ "input": "connect-api", "member": "connectv3-api", "via": "same|table|alias" }],
+  "options": { "includeConditional": false, "browser": true, "via": [], "without": [], "isolate": false },
+  "members": [{ "id": "…", "ss": "…|null", "kind": "…", "order": 1, "wave": 0, "role": "target|via|needed",
+                "why": { "dependent": "…", "peer": "…", "linkKind": "call|event|browser|…", "event": "…", "signIn": "…",
+                         "conditional": false, "list": "links|browser_links", "text": "…" } | null, "cycle": 0 }],
+  "edges": [/* every edge followed, same shape as why */],
+  "skipped": [/* edges not followed: + "reason": "conditional|browser-rule|not-described|isolate|without|via", "knownLocal", "peerInClosure" */],
+  "cycles": [["…", "…"]],
+  "cuts": { "via": { "systems": [], "dropped": [] } | null, "without": [{ "system": "…", "dropped": [] }], "withoutTogether": [], "isolate": false },
+  "jobs": [{ "member": "…", "id": "…", "kind": "scheduled" }],
+  "infrastructure": [{ "id": "…", "kind": "datastore|broker", "for": ["…"] }],
+  "gaps": { "state": "read|absent|unreadable|malformed", "path": "…" },
+  "comparison": { "ssTargets": [], "notInSs": [], "ssClosure": [], "both": [{ "member": "…", "ss": "…" }],
+                  "meshOnly": [{ "member": "…", "ssRuns": true }], "ssOnly": [{ "ss": "…", "member": "…|null", "knownLocal": false }],
+                  "counts": { "both": 0, "meshOnly": 0, "ssOnly": 0 }, "cut": false, "error": "(only when ss's closure failed)" }
+}
+```
+
+`--porcelain` prints one `key=value` per line, lists comma-joined: `version`, `coverage`, `targets`,
+`members`, `order` (start order), `edges`, `conditional_skipped`, `not_described`, `browser_skipped`,
+`via_dropped`, `without_dropped`, `isolate_needs`, `cycles`, `jobs`, `infrastructure` (ids), `both`,
+`mesh_only`, `ss_only`. New keys may be added; existing keys keep their meaning within version 1.
+
+It deliberately does **not** start anything, change `stack up`, follow `envs` (a link present in
+only one environment is still followed), or read a member's `trusts` / `verifies_tokens_of`
+(the `verifies-keyset` and `token-mint` links already carry those). A later step will let
+`ss stack up --for <targets>` use this closure.
 
 ## During `stack up` (opt-in)
 

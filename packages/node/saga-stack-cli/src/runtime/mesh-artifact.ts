@@ -11,7 +11,7 @@
  *
  * NOT the docker infrastructure "mesh" (postgres/redis/rabbitmq — `runtime/mesh.ts`,
  * `stack down --mesh`): this is the description of which services exist and which
- * talk to each other, produced by an external tool. Only `ss mesh diff` reads it (a
+ * talk to each other, produced by an external tool. Only `ss mesh diff` and `ss mesh closure` read it (a
  * report); nothing in bring-up does.
  *
  * The tool is located, in order: `--mesh-tools <dir>`, `$SAGA_STACK_MESH_TOOLS`,
@@ -79,6 +79,21 @@ export const MESH_DIFF_EXIT = {
   wrongSchema: 17,
   /** `--exit-code` and the report has within-stack drift (unknown and known-local items are not drift). Not 1, so a crash never reads as drift. */
   drift: 18,
+} as const;
+
+/**
+ * Exit codes of `ss mesh closure` (read-only; never runs the tool, never touches a
+ * stack). The manifest codes are `ss mesh diff`'s; 2 is a usage error (oclif's, or a
+ * cut that cannot apply).
+ */
+export const MESH_CLOSURE_EXIT = {
+  noManifest: MESH_DIFF_EXIT.noManifest,
+  unreadable: MESH_DIFF_EXIT.unreadable,
+  wrongSchema: MESH_DIFF_EXIT.wrongSchema,
+  /** A target, `--via` or `--without` name resolves to no member (the message lists close matches). */
+  unknownTarget: 19,
+  /** A cut that cannot apply (`--isolate` with a cut, `--without` naming a target, `--via` outside the closure). */
+  usage: 2,
 } as const;
 
 /** The tool flag a non-strict build passes: skip and list absent / out-of-step repositories. */

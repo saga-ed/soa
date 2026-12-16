@@ -7069,7 +7069,7 @@
         },
         "provenance": {
           "allowNo": true,
-          "description": "also check that each listener is serving the checkout ss resolves for it, and started after that checkout last moved (--no-provenance to skip). Reports problems only; --output-json carries every verdict.",
+          "description": "also report where each running service was started from (checkout, branch, short sha) and warn when its code changed since it started — judged against the slot's own launch record. A checkout difference is a warning only when you name checkouts on this invocation (--set, --dev, --<repo>). Typed explicitly, always lists every checkout; --no-provenance skips it. --output-json carries every verdict.",
           "name": "provenance",
           "type": "boolean"
         },

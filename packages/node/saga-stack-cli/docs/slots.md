@@ -170,10 +170,26 @@ recording **who last drove this slot**:
   "slot": 1,
   "set": "journey-fix",              // only when the run was --set-driven
   "sourceAtLaunch": {                // per repo that existed on disk at launch:
-    "saga-dash": { "branch": "feat/journey-weekends", "headSha": "6b1e0c9…", "dirty": false }
+    "saga-dash": { "branch": "feat/journey-weekends", "headSha": "6b1e0c9…", "dirty": false,
+                   "root": "/work/sets/journey-fix/saga-dash" }   // checkout path (newer claims)
+  },
+  "launch": {                        // the last command that LAUNCHED services on this slot
+    "command": "ss stack:up --slot 1 --only iam-api",
+    "at": "2026-07-16T10:02:07.331Z",
+    "set": "journey-fix",
+    "sources": { "saga-dash": { "branch": "…", "headSha": "…", "dirty": false, "root": "…" } }
   }
 }
 ```
+
+**The launch record.** `launch` is written only by the commands that launch services —
+`up`, `restart`, `cold-start`, `bootstrap`, `e2e run`, `develop coach|connect|session-adm` —
+and is **carried forward unchanged** by every other claiming command (`seed`, `login`,
+`snapshot …`), so it keeps describing what the running services were started from.
+[`stack status`](./verify.md#where-each-service-was-started-from-ss-stack-status) judges
+staleness against it. Both `root` and `launch` are additive: a claim written before them
+still reads, and `status` reports its services as `launch path not recorded`, never as a
+mismatch.
 
 **Actor resolution order** — first match wins:
 

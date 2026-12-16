@@ -182,6 +182,11 @@ beforeEach(async () => {
     BaseCommand.prototype as unknown as { getRepoDirCheck: () => (dir: string) => boolean },
     'getRepoDirCheck',
   ).mockReturnValue(() => true);
+  // `status` reads the slot's launch record: never the real slot state dir here.
+  vi.spyOn(
+    BaseCommand.prototype as unknown as { getClaimReader: () => { read: () => null } },
+    'getClaimReader',
+  ).mockReturnValue({ read: () => null });
   out = [];
   // Capture (and suppress) the commands' emitted lines. oclif's `this.log` does
   // not route through process.stdout.write, so we spy the inherited `log` on the

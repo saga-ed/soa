@@ -24,7 +24,7 @@ you have to reverse-engineer.
 
 ```bash
 ss stack up --only scheduling-api,sessions-api   # boot just those + their deps
-ss stack status                                  # per-service health
+ss stack status                                  # per-service health + where each service was started from
 ss e2e run saga-dash/journey --through attendance
 ```
 

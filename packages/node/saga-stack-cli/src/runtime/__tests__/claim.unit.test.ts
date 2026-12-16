@@ -136,6 +136,7 @@ describe('makeClaimWriter', () => {
     now: () => '2026-07-16T12:00:00.000Z',
     pid: 4242,
     cwd: () => '/work',
+    readFile: (): string | null => null, // no prior claim on disk (carry-forward reads it)
   };
 
   it('writes a full claim to <stateDir>/claim.json', async () => {
@@ -170,8 +171,96 @@ describe('makeClaimWriter', () => {
       cwd: '/work',
       slot: 2,
       set: 'aug3',
-      sourceAtLaunch: { soa: { branch: 'main', headSha: 'abc1234', dirty: true } },
+      sourceAtLaunch: { soa: { branch: 'main', headSha: 'abc1234', dirty: true, root: '/repos/soa' } },
     });
+  });
+
+  it('a launching command records the launch block: command, time, set and per-repo path', async () => {
+    const written: Record<string, string> = {};
+    const writer = makeClaimWriter({
+      ...baseDeps,
+      git: fakeGit({ branchShowCurrent: async () => 'feat-x' }),
+      headShaOf: () => 'abc1234',
+      dirExists: () => true,
+      readFile: () => null,
+      writeFile: (path, data) => {
+        written[path] = data;
+      },
+    });
+    await writer.write({
+      slot: 4,
+      stateDir: '/state/s4',
+      command: 'ss stack:up --set feat-x',
+      set: 'feat-x',
+      repoRoots: { soa: '/work/sets/feat-x/soa', rostering: '/work/clones/rostering-b' },
+      launches: true,
+    });
+
+    const claim = JSON.parse(written[`/state/s4/${CLAIM_FILE}`]!) as SlotClaim;
+    expect(claim.launch).toEqual({
+      command: 'ss stack:up --set feat-x',
+      at: '2026-07-16T12:00:00.000Z',
+      set: 'feat-x',
+      sources: {
+        soa: { branch: 'feat-x', headSha: 'abc1234', dirty: false, root: '/work/sets/feat-x/soa' },
+        rostering: { branch: 'feat-x', headSha: 'abc1234', dirty: false, root: '/work/clones/rostering-b' },
+      },
+    });
+  });
+
+  it('a command that launches nothing keeps the previous launch block', async () => {
+    const prior = {
+      version: 1,
+      actor: 'someone',
+      actorSource: 'env',
+      pid: 7,
+      command: 'ss stack:up --slot 4',
+      at: '2026-07-16T11:00:00.000Z',
+      cwd: '/work',
+      slot: 4,
+      sourceAtLaunch: {},
+      launch: {
+        command: 'ss stack:up --slot 4',
+        at: '2026-07-16T11:00:00.000Z',
+        sources: { soa: { branch: 'main', headSha: 'old0000', dirty: false, root: '/work/repo-a' } },
+      },
+    };
+    const written: Record<string, string> = {};
+    const writer = makeClaimWriter({
+      ...baseDeps,
+      git: fakeGit(),
+      headShaOf: () => 'new1111',
+      dirExists: () => true,
+      readFile: (path) => (path === `/state/s4/${CLAIM_FILE}` ? JSON.stringify(prior) : null),
+      writeFile: (path, data) => {
+        written[path] = data;
+      },
+    });
+    await writer.write({ slot: 4, stateDir: '/state/s4', command: 'ss stack:seed --slot 4', repoRoots: { soa: '/work/repo-a' } });
+
+    const claim = JSON.parse(written[`/state/s4/${CLAIM_FILE}`]!) as SlotClaim;
+    expect(claim.command).toBe('ss stack:seed --slot 4');
+    expect(claim.sourceAtLaunch.soa?.headSha).toBe('new1111');
+    expect(claim.launch).toEqual(prior.launch);
+  });
+
+  it('a non-launching claim over an older claim (no launch block) or garbage records no launch block', async () => {
+    for (const prior of ['{not json', JSON.stringify({ version: 1, launch: { command: 42 } }), null]) {
+      const written: Record<string, string> = {};
+      const writer = makeClaimWriter({
+        ...baseDeps,
+        git: fakeGit(),
+        headShaOf: () => 'abc1234',
+        dirExists: () => true,
+        readFile: () => prior,
+        writeFile: (path, data) => {
+          written[path] = data;
+        },
+      });
+      await writer.write({ slot: 1, stateDir: '/state/s1', command: 'ss stack:login', repoRoots: {} });
+      const claim = JSON.parse(written[`/state/s1/${CLAIM_FILE}`]!) as SlotClaim;
+      expect(claim).not.toHaveProperty('launch');
+    }
   });
 
   it('sourceAtLaunch skips roots that do not exist on disk', async () => {
@@ -285,6 +374,16 @@ describe('makeClaimReader', () => {
       pidAlive: () => true,
     });
     expect(reader.read('/state/s2')).toBeNull();
+  });
+
+  it('keeps a valid launch block and drops a malformed one without rejecting the claim', () => {
+    const launch = { command: 'ss stack:up', at: '2026-07-16T12:00:00.000Z', sources: {} };
+    const good = makeClaimReader({ readFile: () => JSON.stringify({ ...validClaim, launch }), pidAlive: () => false });
+    expect(good.read('/state/s2')?.claim.launch).toEqual(launch);
+    const bad = makeClaimReader({ readFile: () => JSON.stringify({ ...validClaim, launch: { at: 5 } }), pidAlive: () => false });
+    const read = bad.read('/state/s2');
+    expect(read).not.toBeNull();
+    expect(read?.claim).not.toHaveProperty('launch');
   });
 
   it('null on a shape-invalid body', () => {

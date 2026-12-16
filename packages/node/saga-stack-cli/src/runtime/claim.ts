@@ -10,6 +10,12 @@
  * the stack outlives its driver by design). Nothing ever deletes claim.json —
  * a stale claim on an inactive slot is normal "last driven by" history.
  *
+ * The `launch` block is the slot's LAUNCH RECORD: written only by commands that
+ * launch services (`BaseCommand.launchesServices()`), carried forward unchanged by
+ * every other claimant, and read by `stack status` to judge whether a running
+ * service's checkout moved since it started. Per-repo `root` (the checkout path)
+ * is additive — older claims without it still read.
+ *
  * Everything folds: the writer NEVER throws (a claim must never break a
  * bring-up), the reader answers `null` on missing/garbage/wrong-shape files.
  *
@@ -34,6 +40,28 @@ export interface ClaimRepoSource {
   branch: string;
   headSha: string;
   dirty: boolean;
+  /**
+   * The checkout path the command resolved for this repo. Additive: claims
+   * written before it existed have no `root`, and readers must treat that as
+   * "launch path not recorded" — never as a mismatch.
+   */
+  root?: string;
+}
+
+/**
+ * The last command that LAUNCHED services on this slot (`up`, `restart`, and
+ * the commands that bring a stack up in-process). Unlike the claim's top-level
+ * fields, which every driving command overwrites, this block is carried forward
+ * by commands that launch nothing (`seed`, `login`, `snapshot …`), so it keeps
+ * answering "what were the running services started from?" after them.
+ */
+export interface SlotLaunch {
+  command: string;
+  /** ISO-8601, written on entry — every process it launched started after it. */
+  at: string;
+  set?: string;
+  /** Per repo that existed on disk: branch, HEAD, dirty flag and checkout path. */
+  sources: Partial<Record<SetRepoKey, ClaimRepoSource>>;
 }
 
 /** The advisory claim body — `<stateDir>/claim.json`. */
@@ -53,6 +81,8 @@ export interface SlotClaim {
   /** Worktree-set name when the invocation was --set-driven. */
   set?: string;
   sourceAtLaunch: Partial<Record<SetRepoKey, ClaimRepoSource>>;
+  /** The last launch on this slot (absent in claims written before it existed). */
+  launch?: SlotLaunch;
 }
 
 /** What a claiming command hands the writer. */
@@ -63,6 +93,11 @@ export interface ClaimWriteInput {
   set?: string;
   /** Absolute paths; the writer SKIPS roots that don't exist on disk. */
   repoRoots: Partial<Record<SetRepoKey, string>>;
+  /**
+   * Does this command launch services? `true` ⇒ the claim's `launch` block is
+   * this invocation; otherwise the previous claim's `launch` block is kept.
+   */
+  launches?: boolean;
 }
 
 /** Injectable deps (seam style: slot-active.ts SlotActiveDeps / lock.ts PrepLockOptions). */
@@ -81,7 +116,7 @@ export interface ClaimDeps {
   dirExists?: (p: string) => boolean;
   /** Default: recursive-mkdir the parent, then writeFileSync. */
   writeFile?: (path: string, data: string) => void;
-  /** Default: readFileSync folded to `null`. */
+  /** Default: readFileSync folded to `null` (the reader, and the writer's carry-forward of `launch`). */
   readFile?: (path: string) => string | null;
   /** Liveness: signal-0 the pid (EPERM counts as alive). */
   pidAlive?: (pid: number) => boolean;
@@ -253,6 +288,7 @@ export function makeClaimWriter(deps: ClaimDeps = {}): ClaimWriter {
   const headShaOf = deps.headShaOf ?? resolveHeadSha;
   const dirExists = deps.dirExists ?? existsSync;
   const writeFile = deps.writeFile ?? defaultWriteFile;
+  const readFile = deps.readFile ?? defaultReadFile;
 
   return {
     async write(input: ClaimWriteInput): Promise<void> {
@@ -273,6 +309,7 @@ export function makeClaimWriter(deps: ClaimDeps = {}): ClaimWriter {
                 branch,
                 headSha: headShaOf(root),
                 dirty: hasTrackedChanges(porcelain),
+                root,
               };
             } catch {
               // A broken repo probe costs only its own entry, never the claim.
@@ -280,24 +317,54 @@ export function makeClaimWriter(deps: ClaimDeps = {}): ClaimWriter {
           }),
         );
 
+        const at = now();
+        const claimPath = join(input.stateDir, CLAIM_FILE);
+        const launch: SlotLaunch | undefined = input.launches
+          ? { command: input.command, at, set: input.set, sources: sourceAtLaunch }
+          : priorLaunch(readFile(claimPath));
         const claim: SlotClaim = {
           version: 1,
           actor,
           actorSource,
           pid,
           command: input.command,
-          at: now(),
+          at,
           cwd: cwd(),
           slot: input.slot,
           set: input.set,
           sourceAtLaunch,
+          ...(launch !== undefined ? { launch } : {}),
         };
-        writeFile(join(input.stateDir, CLAIM_FILE), `${JSON.stringify(claim, null, 2)}\n`);
+        writeFile(claimPath, `${JSON.stringify(claim, null, 2)}\n`);
       } catch {
         // Advisory: a claim must never break the command that writes it.
       }
     },
   };
+}
+
+/** A `launch` block worth trusting: command + timestamp + a sources map. */
+function isSlotLaunch(value: unknown): value is SlotLaunch {
+  if (typeof value !== 'object' || value === null) return false;
+  const l = value as Record<string, unknown>;
+  return (
+    typeof l.command === 'string' &&
+    typeof l.at === 'string' &&
+    (l.set === undefined || typeof l.set === 'string') &&
+    typeof l.sources === 'object' &&
+    l.sources !== null
+  );
+}
+
+/** The `launch` block of a previous claim body, if it has a valid one. Never throws. */
+function priorLaunch(raw: string | null): SlotLaunch | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { launch?: unknown };
+    return isSlotLaunch(parsed.launch) ? parsed.launch : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Minimal shape gate — enough to trust the fields the CLI renders. */
@@ -339,6 +406,8 @@ export function makeClaimReader(deps: ClaimDeps = {}): ClaimReader {
         return null;
       }
       if (!isSlotClaim(parsed)) return null;
+      // A malformed `launch` block costs only itself, never the claim.
+      if (parsed.launch !== undefined && !isSlotLaunch(parsed.launch)) delete parsed.launch;
       return { claim: parsed, live: pidAlive(parsed.pid) };
     },
   };

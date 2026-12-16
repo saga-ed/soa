@@ -215,6 +215,11 @@ export default class StackUp extends BaseCommand {
     return true;
   }
 
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
   /** The mesh tool process seam (`--mesh-manifest`) — production spawns the real tool. */
   protected getMeshToolProc(): MeshToolProc {
     return makeRealMeshToolProc();

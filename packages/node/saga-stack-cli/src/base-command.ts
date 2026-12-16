@@ -104,6 +104,7 @@ import {
   makeRealEnvFs,
   makeRealForeignProcs,
   makeRealProvenance,
+  makeRealCheckoutProbe,
   generateTunnelFleetConfig,
   generateSlotFleetConfig,
   resolveRepoRoot,
@@ -152,6 +153,7 @@ import type {
   EnvFs,
   ForeignProcs,
   Provenance,
+  CheckoutProbe,
 } from './runtime/index.js';
 
 /**
@@ -270,6 +272,18 @@ export abstract class BaseCommand extends Command {
    * (`overlay`) whose mutating-ness depends on the verb.
    */
   protected claimsSlot(_positionals?: readonly string[]): boolean {
+    return false;
+  }
+
+  /**
+   * Does this claiming command LAUNCH services? Default `false`. `true` makes
+   * its claim the slot's launch record (`claim.launch`: command, time, and per
+   * repo the checkout path, branch, HEAD and dirty flag) — what `stack status`
+   * compares a running service against. A claiming command that launches
+   * nothing keeps the previous launch record. Recording only: it changes
+   * nothing about what the command starts.
+   */
+  protected launchesServices(): boolean {
     return false;
   }
 
@@ -487,6 +501,7 @@ export abstract class BaseCommand extends Command {
         command: [this.config.bin, this.id, ...this.argv].join(' '),
         set: injectedSet,
         repoRoots,
+        launches: this.launchesServices(),
       });
     }
     return result;
@@ -595,6 +610,15 @@ export abstract class BaseCommand extends Command {
    */
   protected getProvenance(): Provenance {
     return makeRealProvenance();
+  }
+
+  /**
+   * The checkout-state seam (`stack status`): HEAD, branch, dirty flag and last
+   * HEAD movement of the checkout a running service serves from, judged against
+   * the slot's launch record. Read-only (`git --no-optional-locks status`).
+   */
+  protected getCheckoutProbe(): CheckoutProbe {
+    return makeRealCheckoutProbe();
   }
 
   /**

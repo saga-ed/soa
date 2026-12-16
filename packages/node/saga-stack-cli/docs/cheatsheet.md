@@ -68,6 +68,8 @@ ss stack up --with dash              # a convenience bundle (dash/connect/coach/
 ss stack up --slot 1                 # an isolated parallel stack (slots 1–9)
 ss stack up --set feat-sched         # boot from a worktree set (owns its slot)
 ss stack status                      # per-service health, read-only (never exits non-zero)
+ss stack status --slot 3             # …plus where each service was started from; ⚠ only if its code changed since start
+ss stack status --set feat-sched     # …and compare against a set's checkouts (⚠ "not the checkout you named")
 ss stack verify --only <svc,…>       # gating health check, scoped to a closure (exits non-zero if down)
 ss stack verify --full               # whole-stack health + data (D1–D5) + source posture
 ss stack down                        # stop services natively (kill-by-pidfile); mesh stays up

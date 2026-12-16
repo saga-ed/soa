@@ -25,6 +25,13 @@ import type { ClaimWriteInput } from '../../../runtime/index.js';
 import StackSeed from '../seed.js';
 import StackStatus from '../status.js';
 import StackUp from '../up.js';
+import StackRestart from '../restart.js';
+import StackColdStart from '../cold-start.js';
+import StackBootstrap from '../bootstrap.js';
+import E2eRun from '../../e2e/run.js';
+import DevelopCoach from '../../develop/coach.js';
+import DevelopConnect from '../../develop/connect.js';
+import DevelopSessionAdm from '../../develop/session-adm.js';
 
 // Direct in-process runs bypass oclif's plugin loader, which is what normally
 // stamps `static id` onto each command class — without it, `Command.run` falls
@@ -99,6 +106,17 @@ describe('a claiming command writes ONE claim on entry', () => {
     expect(claim.repoRoots.soa).toBe(SOA_ROOT);
     expect(Object.keys(claim.repoRoots)).toHaveLength(12);
     expect(claim.repoRoots).toHaveProperty('sds');
+    // seed launches nothing: its claim keeps the slot's previous launch record.
+    expect(claim.launches).toBe(false);
+  });
+
+  it('the commands that launch services mark their claim as the launch record; the rest do not', () => {
+    const launches = (C: unknown): boolean =>
+      (C as { prototype: { launchesServices: () => boolean } }).prototype.launchesServices.call({});
+    for (const C of [StackUp, StackRestart, StackColdStart, StackBootstrap, E2eRun, DevelopCoach, DevelopConnect, DevelopSessionAdm]) {
+      expect(launches(C)).toBe(true);
+    }
+    for (const C of [StackSeed, StackStatus]) expect(launches(C)).toBe(false);
   });
 
   it('an explicit --state-dir beats the derived slot state dir', async () => {
@@ -128,6 +146,10 @@ describe('non-claiming paths write NOTHING', () => {
       BaseCommand.prototype as unknown as { getProber: () => unknown },
       'getProber',
     ).mockReturnValue({ async probe() { return { ok: true, status: 200 }; } });
+    vi.spyOn(
+      BaseCommand.prototype as unknown as { getClaimReader: () => unknown },
+      'getClaimReader',
+    ).mockReturnValue({ read: () => null });
 
     await StackStatus.run([...WS], config);
     expect(writes).toHaveLength(0);

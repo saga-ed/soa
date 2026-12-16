@@ -12,7 +12,14 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { checkoutRootOf, makeRealProvenance, type ProvenanceIo } from '../provenance.js';
+import {
+  branchOf,
+  checkoutRootOf,
+  makeRealCheckoutProbe,
+  makeRealProvenance,
+  makeRealProvenanceIo,
+  type ProvenanceIo,
+} from '../provenance.js';
 import type { ForeignIo } from '../foreign-procs.js';
 import type { ProcOrigin } from '../../core/provenance.js';
 import { manifest } from '../../core/manifest/index.js';
@@ -156,5 +163,38 @@ describe('makeRealProvenance.assess', () => {
       ]),
     });
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('makeRealCheckoutProbe (a throwaway git checkout in the OS temp dir)', () => {
+  it('reads branch, HEAD and the tracked-changes dirty flag, and folds a non-checkout to nulls', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'ss-checkout-probe-'));
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    try {
+      git('init', '-q', '-b', 'feat-x');
+      writeFileSync(join(dir, 'a.txt'), 'one\n');
+      git('add', 'a.txt');
+      git('commit', '-q', '-m', 'one');
+      const sha = git('rev-parse', 'HEAD');
+      // Explicit IO: the hermetic setup stubs the no-argument production builder.
+      const probe = makeRealCheckoutProbe(makeRealProvenanceIo());
+
+      expect(await probe.state(dir)).toMatchObject({ branch: 'feat-x', headSha: sha, dirty: false });
+      writeFileSync(join(dir, 'untracked.txt'), 'x\n'); // untracked files do not count (same rule as the claim)
+      expect((await probe.state(dir)).dirty).toBe(false);
+      writeFileSync(join(dir, 'a.txt'), 'two\n');
+      expect((await probe.state(dir)).dirty).toBe(true);
+      expect(branchOf(dir)).toBe('feat-x');
+
+      const none = await probe.state(join(dir, 'no-such-dir'));
+      expect(none).toEqual({ branch: null, headSha: null, dirty: null, refMovedAtMs: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

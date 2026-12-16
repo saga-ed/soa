@@ -161,6 +161,11 @@ export default class E2eRun extends BaseCommand {
     return true;
   }
 
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
   async run(): Promise<void> {
     const { argv, flags } = await this.parse(E2eRun);
 

@@ -114,6 +114,11 @@ export default class StackColdStart extends BaseCommand {
     return true;
   }
 
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
   async run(): Promise<void> {
     const { flags } = await this.parse(StackColdStart);
     const dry = flags['dry-run'];

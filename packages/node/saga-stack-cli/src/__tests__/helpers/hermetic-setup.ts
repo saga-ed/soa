@@ -26,6 +26,13 @@
  *    the real tool. Both are cleared; the suites that exercise them set them
  *    explicitly against a stub tool in a temp dir.
  *
+ *  - Listener provenance + checkout state (`stack status`): with no injected IO
+ *    the real seams would read whatever happens to listen on the slot's ports
+ *    on the machine running the suite, and run git in the checkouts those
+ *    processes serve from. By default nothing listens and every checkout reads
+ *    as unknown; the suites that exercise them spy `getProvenance` /
+ *    `getCheckoutProbe`, or pass their own IO (any IO ⇒ the real builder).
+ *
  * `real-state-guard.ts` (globalSetup) FAILS the run if anything under the real
  * state root is created, modified or removed anyway.
  */
@@ -65,6 +72,29 @@ vi.mock('../../runtime/claim.js', async (importOriginal) => {
     ...real,
     makeClaimWriter: (deps?: Parameters<typeof real.makeClaimWriter>[0]) =>
       deps === undefined ? { write: async (): Promise<void> => {} } : real.makeClaimWriter(deps),
+  };
+});
+
+vi.mock('../../runtime/provenance.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../runtime/provenance.js')>();
+  const nothingListens = {
+    pidOnPort: async (): Promise<null> => null,
+    procInfo: async (): Promise<null> => null,
+    ownedPgids: (): number[] => [],
+    killGroup: async (): Promise<boolean> => false,
+  };
+  const noProcIo = { procOrigin: async (): Promise<null> => null, refMovedAt: (): null => null, canonical: (p: string): string => p };
+  return {
+    ...real,
+    makeRealProvenance: (...args: Parameters<typeof real.makeRealProvenance>) =>
+      args.length === 0 ? real.makeRealProvenance(noProcIo, nothingListens) : real.makeRealProvenance(...args),
+    makeRealCheckoutProbe: (...args: Parameters<typeof real.makeRealCheckoutProbe>) =>
+      args.length === 0
+        ? {
+            state: async () => ({ branch: null, headSha: null, dirty: null, refMovedAtMs: null }),
+            canonical: (p: string): string => p,
+          }
+        : real.makeRealCheckoutProbe(...args),
   };
 });
 

@@ -129,6 +129,11 @@ ss mesh diff --source build --slot 3  # ignore the package: the local build of s
 3. The slot's local build (`<state-dir>/mesh/mesh.json`), with a `note:` line on stderr saying
    why the package was not used.
 
+The package describes `main`. To compare against **your branches** (the slot's own
+`ss mesh build`), pass `--source build`: in `auto` the package wins even when the slot has a
+local build, and a `note:` line says the local build was not read. The first read that has to
+fetch `latest` selects it (as `ss mesh pull` would), so later reads need no network.
+
 `--source package` or `--source build` (default `$SAGA_STACK_MESH_SOURCE`, else `auto`) uses only
 that one. The reader names its source on stderr (`mesh manifest: @saga-ed/mesh-manifest@<v>, built …`).
 `ss mesh status` shows the same resolution without fetching, with the age (and a hint once it
@@ -153,6 +158,7 @@ files; it never runs the package's JavaScript.
 | 21 | the registry could not be reached, or refused the login: run `scripts/co-login.sh` (after `aws sso login`), then retry |
 | 22 | no such package or version (also: `--version` that is not `x.y.z` or `latest`) |
 | 23 | the tarball is not a mesh manifest package (no `manifest/mesh.json`, or `build-meta.json` names another version) |
+| 24 | the cache dir cannot be written (permissions, disk full): `$SAGA_STACK_MESH_CACHE` moves it. In `auto` a reader falls back to the local build instead |
 
 ## Compare with ss's own lists (`ss mesh diff`)
 
@@ -164,7 +170,8 @@ never runs the mesh tool; the only thing it may write is the package cache, when
 fetch the package ([above](#the-published-package-ss-mesh-pull)).
 
 ```bash
-ss mesh diff --slot 3                        # the manifest `ss mesh build --slot 3` wrote
+ss mesh diff                                 # the pulled package (else slot 0's local build)
+ss mesh diff --slot 3 --source build         # the manifest `ss mesh build --slot 3` wrote (your branches)
 ss mesh diff --out /tmp/my-mesh              # <dir>/mesh.json
 ss mesh diff --manifest ./mesh.json          # any mesh.json
 ss mesh diff --all                           # also list matches and items outside the stack

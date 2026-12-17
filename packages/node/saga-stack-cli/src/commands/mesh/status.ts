@@ -86,7 +86,7 @@ export default class MeshStatus extends BaseCommand {
       resolved.kind === 'none'
         ? [`readers use: nothing (${resolved.message})`]
         : [
-            `readers use: ${meshSourceLine(resolved, now).replace(/^mesh manifest: /, '')}`,
+            `readers use: ${meshSourceLine(resolved, now)}`,
             ...(old ? [`  older than ${MESH_PACKAGE_OLD_DAYS} days: \`ss mesh pull\` fetches the latest`] : []),
             ...(resolved.kind === 'build' && resolved.note ? [`  note: ${resolved.note}`] : []),
           ];

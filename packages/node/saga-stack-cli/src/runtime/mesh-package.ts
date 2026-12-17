@@ -14,7 +14,10 @@
  *      is used with NO network call; only a version not yet cached is fetched.
  *      Offline, `latest` falls back to the newest cached version (a pinned exact
  *      version never falls back to a different one).
- *   3. the slot's local build (`ss mesh build`), with a note saying why.
+ *   3. the slot's local build (`ss mesh build`), with a note saying why. When the
+ *      package wins and the slot HAS a local build, a note says so (`--source build`).
+ *   The first read that fetches the default `latest` selects it (as `ss mesh pull`
+ *   would), so later reads need no network.
  * `--source package|build` (or `$SAGA_STACK_MESH_SOURCE`) forces one of 2 or 3.
  *
  * The package's layout is the contract (`package/manifest/{mesh.json,
@@ -56,6 +59,8 @@ export const MESH_PULL_EXIT = {
   notFound: 22,
   /** The tarball is not a mesh manifest package (no manifest/mesh.json, unreadable build-meta.json, version mismatch). */
   badPackage: 23,
+  /** The cache dir cannot be written (permissions, disk full). */
+  cache: 24,
 } as const;
 
 /** What `build-meta.json` says (the fields ss reads; the package may carry more). */
@@ -89,7 +94,12 @@ export interface MeshPackageCurrent {
   pulledAt: string;
 }
 
-export type MeshFetchFailure = { ok: false; kind: 'registry' | 'not-found' | 'bad-package'; message: string };
+export type MeshFetchFailure = { ok: false; kind: 'registry' | 'not-found' | 'bad-package' | 'cache'; message: string };
+
+/** PURE: the `MESH_PULL_EXIT` code for a fetch failure. */
+export function pullExit(kind: MeshFetchFailure['kind']): number {
+  return { registry: MESH_PULL_EXIT.registry, 'not-found': MESH_PULL_EXIT.notFound, 'bad-package': MESH_PULL_EXIT.badPackage, cache: MESH_PULL_EXIT.cache }[kind];
+}
 export type MeshFetchResult = { ok: true; entry: MeshPackageEntry } | MeshFetchFailure;
 
 export function meshPackageName(env: NodeJS.ProcessEnv = process.env): string {
@@ -233,8 +243,18 @@ export function makeRealMeshPackageFetcher(proc: MeshToolProc = makeRealMeshTool
   return {
     async fetch(spec, cache) {
       const want = `${cache.name}@${spec}`;
-      mkdirSync(cache.dir, { recursive: true });
-      const tmp = mkdtempSync(join(cache.dir, '.pull-'));
+      const unwritable = (e: unknown): MeshFetchFailure => ({
+        ok: false,
+        kind: 'cache',
+        message: `cannot write the mesh package cache ${cache.dir}: ${(e as Error).message} (set $${MESH_CACHE_ENV} to move it)`,
+      });
+      let tmp: string;
+      try {
+        mkdirSync(cache.dir, { recursive: true });
+        tmp = mkdtempSync(join(cache.dir, '.pull-'));
+      } catch (e) {
+        return unwritable(e);
+      }
       try {
         const packed = await proc.run(npm, ['pack', want, '--json', '--pack-destination', tmp, '--fetch-retries', '1', '--fetch-timeout', '20000']);
         if (packed.code !== 0) return classifyNpmFailure(packed.code, packed.stderr, want, packed.stdout);
@@ -259,11 +279,22 @@ export function makeRealMeshPackageFetcher(proc: MeshToolProc = makeRealMeshTool
         if (meta.version !== info.version) {
           return { ok: false, kind: 'bad-package', message: `${cache.name}@${info.version} says it is ${meta.version} in build-meta.json` };
         }
+        // A version is immutable: one already cached (by an earlier or a concurrent pull) is kept,
+        // never replaced, so a reader that resolved it is never left with a deleted file.
+        const existing = cache.entry(info.version);
+        if (existing) return { ok: true, entry: existing };
         const dest = join(cache.dir, info.version);
-        rmSync(dest, { recursive: true, force: true });
-        renameSync(pkgDir, dest);
+        rmSync(dest, { recursive: true, force: true }); // only a broken leftover reaches here (cache.entry rejected it)
+        try {
+          renameSync(pkgDir, dest);
+        } catch (e) {
+          // another process renamed the same version into place first: read theirs
+          if (!['EEXIST', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+        }
         const entry = cache.entry(info.version);
         return entry ? { ok: true, entry } : { ok: false, kind: 'bad-package', message: `${dest} is unreadable after unpacking` };
+      } catch (e) {
+        return unwritable(e);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
@@ -304,7 +335,7 @@ export async function resolveMeshPackage(opts: {
   fetch: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ ok: true; entry: MeshPackageEntry; fetched: boolean; note?: string } | { ok: false; reason: string; kind: MeshFetchFailure['kind'] | 'not-cached' }> {
-  const { spec } = wantedVersion(opts.cache, opts.env);
+  const { spec, from } = wantedVersion(opts.cache, opts.env);
   if (spec !== 'latest') {
     if (!isExactVersion(spec)) return { ok: false, kind: 'not-found', reason: `$${MESH_VERSION_ENV} '${spec}' is not an exact version (x.y.z) or 'latest'` };
     const cached = opts.cache.entry(spec);
@@ -316,7 +347,18 @@ export async function resolveMeshPackage(opts: {
     return { ok: false, kind: 'not-cached', reason: `${opts.cache.name}@${spec} is not cached (ss mesh pull fetches it)` };
   }
   const r = await opts.fetcher.fetch(spec, opts.cache);
-  if (r.ok) return { ok: true, entry: r.entry, fetched: true };
+  if (r.ok) {
+    // Nothing was pinned or pulled: this first fetch is the selection, as `ss mesh pull` would
+    // make it, so the next read uses the cache with no network call.
+    if (from === 'default') {
+      try {
+        opts.cache.setCurrent({ name: opts.cache.name, version: r.entry.version, spec, pulledAt: new Date().toISOString() });
+      } catch {
+        // an unwritable selection only costs the next read another fetch
+      }
+    }
+    return { ok: true, entry: r.entry, fetched: true };
+  }
   if (spec === 'latest' && newest && r.kind === 'registry') {
     return { ok: true, entry: newest, fetched: false, note: `${r.message}; using the newest cached version ${newest.version}` };
   }
@@ -344,19 +386,23 @@ export async function resolveMeshManifest(opts: {
   if (opts.source === 'build') return { kind: 'build', path: opts.localBuild };
 
   const pkg = await resolveMeshPackage({ cache: opts.cache, fetcher: opts.fetcher, fetch: opts.fetch, env: opts.env });
-  if (pkg.ok) return { kind: 'package', path: pkg.entry.manifest, entry: pkg.entry, fetched: pkg.fetched, ...(pkg.note ? { note: pkg.note } : {}) };
+  if (pkg.ok) {
+    // The package describes main; the slot's own build (its branches) is not read in auto. Say it exists.
+    const local = existsSync(opts.localBuild) ? `a local build exists at ${opts.localBuild} and is not read; --source build reads it` : undefined;
+    const note = [pkg.note, local].filter(Boolean).join('; ');
+    return { kind: 'package', path: pkg.entry.manifest, entry: pkg.entry, fetched: pkg.fetched, ...(note ? { note } : {}) };
+  }
   if (opts.source === 'package') {
-    const exit = pkg.kind === 'registry' ? MESH_PULL_EXIT.registry : pkg.kind === 'bad-package' ? MESH_PULL_EXIT.badPackage : pkg.kind === 'not-found' ? MESH_PULL_EXIT.notFound : opts.noManifestExit;
-    return { kind: 'none', exit, message: `no mesh package: ${pkg.reason}` };
+    return { kind: 'none', exit: pkg.kind === 'not-cached' ? opts.noManifestExit : pullExit(pkg.kind), message: `no mesh package: ${pkg.reason}` };
   }
   return { kind: 'build', path: opts.localBuild, note: `using the local build ${opts.localBuild} (mesh package: ${pkg.reason})` };
 }
 
-/** PURE: one line naming a resolved source, for a reader's stderr and `ss mesh status`. */
+/** PURE: what a resolved source is, in one phrase (`<name>@<v>, built …, coverage …` / `local build <path>` / the path). */
 export function meshSourceLine(s: Exclude<MeshManifestSource, { kind: 'none' }>, now: Date): string {
-  if (s.kind === 'path') return `mesh manifest: ${s.path}`;
-  if (s.kind === 'build') return `mesh manifest: local build ${s.path}`;
+  if (s.kind === 'path') return s.path;
+  if (s.kind === 'build') return `local build ${s.path}`;
   const m = s.entry.meta;
   const age = ageDays(m.generated_at, now);
-  return `mesh manifest: ${s.entry.name}@${s.entry.version}${s.fetched ? ' (just pulled)' : ''}, built ${m.generated_at}${age !== null ? ` (${age} day${age === 1 ? '' : 's'} ago)` : ''}, coverage ${m.coverage.state}`;
+  return `${s.entry.name}@${s.entry.version}${s.fetched ? ' (just pulled)' : ''}, built ${m.generated_at}${age !== null ? ` (${age} day${age === 1 ? '' : 's'} ago)` : ''}, coverage ${m.coverage.state}`;
 }

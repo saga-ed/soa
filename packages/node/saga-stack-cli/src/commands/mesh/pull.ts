@@ -11,7 +11,8 @@
  *
  * Exit status: 0 pulled (or already cached) and selected; `MESH_PULL_EXIT` 21 the
  * registry could not be reached or refused the login, 22 no such package or
- * version, 23 the tarball is not a mesh manifest package. One line on stderr each.
+ * version, 23 the tarball is not a mesh manifest package, 24 the cache cannot be
+ * written. One line on stderr each.
  *
  *   ss mesh pull
  *   ss mesh pull --version 3.20261216225626.0
@@ -25,6 +26,7 @@ import {
   isExactVersion,
   makeRealMeshPackageFetcher,
   meshSourceLine,
+  pullExit,
 } from '../../runtime/mesh-package.js';
 
 export default class MeshPull extends BaseCommand {
@@ -54,7 +56,7 @@ export default class MeshPull extends BaseCommand {
     const cached = spec === 'latest' ? null : cache.entry(spec);
     const r = cached ? { ok: true as const, entry: cached } : await makeRealMeshPackageFetcher().fetch(spec, cache);
     if (!r.ok) {
-      return fail(r.kind === 'registry' ? MESH_PULL_EXIT.registry : r.kind === 'not-found' ? MESH_PULL_EXIT.notFound : MESH_PULL_EXIT.badPackage, r.message);
+      return fail(pullExit(r.kind), r.message);
     }
     const pulledAt = new Date();
     cache.setCurrent({ name: cache.name, version: r.entry.version, spec, pulledAt: pulledAt.toISOString() });
@@ -63,7 +65,7 @@ export default class MeshPull extends BaseCommand {
       flags,
       { pulled: true, fetched: cached === null, name: r.entry.name, version: r.entry.version, spec, dir: r.entry.dir, manifest: r.entry.manifest, meta: m },
       [
-        `${cached ? 'selected (already cached)' : 'pulled'}: ${meshSourceLine({ kind: 'package', path: r.entry.manifest, entry: r.entry, fetched: false }, pulledAt).replace(/^mesh manifest: /, '')}`,
+        `${cached ? 'selected (already cached)' : 'pulled'}: ${meshSourceLine({ kind: 'package', path: r.entry.manifest, entry: r.entry, fetched: false }, pulledAt)}`,
         `from ${m.repos_read.length} repositor${m.repos_read.length === 1 ? 'y' : 'ies'}${m.tools_commit && m.tools_commit !== 'unknown' ? `, tool @ ${m.tools_commit.slice(0, 12)}` : ''} → ${r.entry.dir}`,
         ...(m.coverage.state !== 'complete' ? [`coverage ${m.coverage.state}: absent ${m.coverage.repos_absent.join(', ') || 'none'}; out of step ${m.coverage.repos_out_of_step.join(', ') || 'none'}`] : []),
       ],

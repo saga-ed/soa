@@ -161,7 +161,7 @@ export async function resolveReaderManifest(opts: {
     fetch: true,
     noManifestExit: opts.noManifestExit,
   });
-  if (source.kind === 'package') opts.stderr(meshSourceLine(source, new Date()));
+  if (source.kind === 'package') opts.stderr(`mesh manifest: ${meshSourceLine(source, new Date())}`);
   if ((source.kind === 'package' || source.kind === 'build') && source.note) opts.stderr(`note: ${source.note}`);
   return source;
 }

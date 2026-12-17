@@ -20,6 +20,7 @@ import {
   meshCacheDir,
   meshPackageName,
   meshSourceLine,
+  pullExit,
   resolveMeshManifest,
   wantedVersion,
 } from '../mesh-package.js';
@@ -63,7 +64,7 @@ describe('pure helpers', () => {
   });
 
   it('exit codes do not clash with the other mesh codes (10-20)', () => {
-    expect(Object.values(MESH_PULL_EXIT)).toEqual([21, 22, 23]);
+    expect(Object.values(MESH_PULL_EXIT)).toEqual([21, 22, 23, 24]);
   });
 });
 
@@ -242,7 +243,55 @@ describe('resolution order (readers)', () => {
     reg.add(T1, { latest: true });
     const r = await resolve();
     if (r.kind !== 'package') throw new Error('expected package');
-    expect(meshSourceLine(r, new Date('2026-12-16T09:00:00Z'))).toBe(`mesh manifest: ${PKG}@${V1} (just pulled), built ${T1} (2 days ago), coverage complete`);
+    expect(meshSourceLine(r, new Date('2026-12-16T09:00:00Z'))).toBe(`${PKG}@${V1} (just pulled), built ${T1} (2 days ago), coverage complete`);
     expect(existsSync(r.entry.manifest)).toBe(true);
+  });
+});
+
+describe('review follow-ups', () => {
+  let reg: FakeRegistry;
+  let cache: MeshPackageCache;
+  const fetcher = (): MeshPackageFetcher => makeRealMeshPackageFetcher(undefined, { SAGA_STACK_NPM: reg.npm });
+  const resolve = (localBuild = '/nonexistent/mesh.json') =>
+    resolveMeshManifest({ localBuild, source: 'auto', cache, fetcher: fetcher(), fetch: true, noManifestExit: 15, env: {} });
+  beforeEach(() => {
+    reg = makeFakeRegistry();
+    cache = new MeshPackageCache(reg.cache, PKG);
+  });
+
+  it('the first read that fetches the default latest selects it: the next read makes no npm call', async () => {
+    reg.add(T1, { latest: true });
+    expect(await resolve()).toMatchObject({ kind: 'package', fetched: true, entry: { version: V1 } });
+    expect(cache.current()).toMatchObject({ version: V1, spec: 'latest' });
+    expect(await resolve()).toMatchObject({ kind: 'package', fetched: false, entry: { version: V1 } });
+    expect(reg.calls()).toHaveLength(1);
+  });
+
+  it('a version already cached is kept, never replaced, by a second fetch (a concurrent reader keeps its files)', async () => {
+    reg.add(T1, { latest: true });
+    const first = await fetcher().fetch('latest', cache);
+    if (!first.ok) throw new Error(first.message);
+    const marker = join(first.entry.dir, 'marker');
+    writeFileSync(marker, 'still here');
+    expect(await fetcher().fetch('latest', cache)).toMatchObject({ ok: true, entry: { dir: first.entry.dir } });
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('an unwritable cache is a cache failure (exit 24), and auto falls back to the local build instead of throwing', async () => {
+    reg.add(T1, { latest: true });
+    writeFileSync(join(reg.root, 'a-file'), '');
+    const blocked = new MeshPackageCache(join(reg.root, 'a-file', 'cache'), PKG);
+    const r = await fetcher().fetch('latest', blocked);
+    expect(r).toMatchObject({ ok: false, kind: 'cache', message: expect.stringMatching(/cannot write the mesh package cache .*SAGA_STACK_MESH_CACHE/) });
+    cache = blocked;
+    expect(await resolve('/some/local/mesh.json')).toMatchObject({ kind: 'build', path: '/some/local/mesh.json', note: expect.stringMatching(/cannot write the mesh package cache/) });
+    expect(pullExit('cache')).toBe(24);
+  });
+
+  it('when the package wins and the slot has a local build, a note says it was not read', async () => {
+    reg.add(T1, { latest: true });
+    const local = join(reg.root, 'mesh.json');
+    writeFileSync(local, '{}');
+    expect(await resolve(local)).toMatchObject({ kind: 'package', note: `a local build exists at ${local} and is not read; --source build reads it` });
   });
 });

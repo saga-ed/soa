@@ -356,7 +356,7 @@ gitignore — verify yours before pushing.
 
 | Function | Purpose |
 |---|---|
-| `initRum(opts)` | One-shot init. Returns `false` if `applicationId` / `clientToken` empty. |
+| `initRum(opts)` | One-shot init. Returns `false` if `applicationId` / `clientToken` empty. `opts.beforeSend` (0.2.0+) is passed to `datadogRum.init` unchanged — the hook for a fail-closed PII scrub of outgoing events. |
 | `isInitialized()` | Read-only — mostly for tests. |
 | `setRumUser(patch)` | Incremental user updates. `null` removes a field, `undefined` preserves, string sets. |
 | `removeRumUserProperty(key)` | Explicit one-off remove for a single user field. |

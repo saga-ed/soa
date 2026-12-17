@@ -1,6 +1,12 @@
-# Service-mesh manifest — a local build artifact
+# Service-mesh manifest — a pulled package or a local build artifact
 
 ← [Getting started](./getting-started.md)
+
+> **Two ways to get it.** The published manifest is a versioned npm package in the
+> `@saga-ed` registry: `ss mesh pull` fetches it ([below](#the-published-package-ss-mesh-pull)),
+> and the readers (`ss mesh diff`, `ss mesh closure`) prefer it. `ss mesh build` (this
+> section) builds one from the checkouts under test instead — the fallback, and the way to
+> see the mesh of a branch.
 
 `ss mesh build` produces the **service-mesh manifest** for a stack or slot: which services
 exist and which of them talk to each other, as described by the files in the checkouts you
@@ -8,7 +14,7 @@ are running. ss does not compute it — it runs the separate **mesh discovery to
 checkout of the tools repository) against the checkouts ss already resolves for the slot,
 and keeps the result as a **local build artifact** beside the slot's other state.
 
-Nothing is fetched, shared or committed: the artifact is rebuilt on demand and removed with
+`ss mesh build` fetches, shares and commits nothing: the artifact is rebuilt on demand and removed with
 the slot's state. Only `ss mesh diff` ([below](#compare-with-sss-own-lists-ss-mesh-diff)) and
 `ss mesh closure` ([below](#what-a-target-needs-ss-mesh-closure)) read it, to report; nothing in
 bring-up reads it.
@@ -97,13 +103,65 @@ in `ss-mesh-build.json` and shown by `ss mesh status` (`coverage:` line, `covera
 A consumer that needs the whole mesh must build with `--strict` (ss then passes the tool's
 `--strict` and not `--allow-partial`), or check `coverage.state == "complete"`.
 
+## The published package (`ss mesh pull`)
+
+The mesh tool's repository builds the manifest from every input repository's `main` and
+publishes it as the npm package `@saga-ed/mesh-manifest` (version
+`<schema_version>.<build time YYYYMMDDHHMMSS>.0`; the major version is the manifest schema). ss
+pulls it with **your own npm**: the `@saga-ed` registry and its login are whatever npm already
+uses for the soa packages, so an expired login is fixed the same way (`scripts/co-login.sh`).
+
+```bash
+ss mesh pull                          # fetch latest, cache it, select it
+ss mesh pull --version 3.20261216225626.0   # select an exact version (no network if already cached)
+ss mesh status                        # "readers use: @saga-ed/mesh-manifest@<v>, built <t> (<n> days ago), coverage complete"
+ss mesh diff --source build --slot 3  # ignore the package: the local build of slot 3
+```
+
+**Which manifest a reader uses** (`ss mesh diff`, `ss mesh closure`):
+
+1. `--manifest <file>` or `--out <dir>`: exactly that.
+2. The pulled package: `$SAGA_STACK_MESH_VERSION` (an exact version, or `latest`) if set, else
+   the version `ss mesh pull` last selected, else `latest`. A version already in the cache is
+   read with **no network call**; only a version not yet cached is fetched (so the first read
+   on a new machine pulls `latest` itself). Offline, `latest` falls back to the newest cached
+   version; a pinned exact version never falls back to a different one.
+3. The slot's local build (`<state-dir>/mesh/mesh.json`), with a `note:` line on stderr saying
+   why the package was not used.
+
+`--source package` or `--source build` (default `$SAGA_STACK_MESH_SOURCE`, else `auto`) uses only
+that one. The reader names its source on stderr (`mesh manifest: @saga-ed/mesh-manifest@<v>, built …`).
+`ss mesh status` shows the same resolution without fetching, with the age (and a hint once it
+is older than 7 days), the coverage and when it was pulled.
+
+**The cache** is `~/.saga-stack/mesh-package/<version>/` (the unpacked package; the manifest is
+`manifest/mesh.json`, with `mesh-gaps.json`, `mesh.md` and `build-meta.json` beside it) plus
+`current.json` (the selected version). `$SAGA_STACK_MESH_CACHE` moves it. ss reads only those
+files; it never runs the package's JavaScript.
+
+| Setting | Meaning |
+|---|---|
+| `$SAGA_STACK_MESH_VERSION` | pin: an exact version or `latest`; wins over the version `ss mesh pull` selected |
+| `$SAGA_STACK_MESH_SOURCE` | default for `--source`: `auto`, `package` or `build` |
+| `$SAGA_STACK_MESH_CACHE` | the cache dir |
+| `$SAGA_STACK_MESH_PACKAGE` | another package name (a fork or a test registry) |
+| `$SAGA_STACK_NPM` | the npm executable (default `npm` on PATH) |
+
+| Exit (`ss mesh pull`, or a reader under `--source package`) | Meaning |
+|---|---|
+| 0 | pulled (or already cached) and selected |
+| 21 | the registry could not be reached, or refused the login: run `scripts/co-login.sh` (after `aws sso login`), then retry |
+| 22 | no such package or version (also: `--version` that is not `x.y.z` or `latest`) |
+| 23 | the tarball is not a mesh manifest package (no `manifest/mesh.json`, or `build-meta.json` names another version) |
+
 ## Compare with ss's own lists (`ss mesh diff`)
 
 ss still runs the stack from its own hand-written topology: the services and their
 `dependsOn` / `depKinds` edges, `UNORDERED_LINKS`, the jobs and the identity targets.
 `ss mesh diff` reports how those lists differ from the manifest, so they can later move onto
-it one at a time, with evidence. It **changes nothing**: no list, no bring-up, no file. It
-never runs the mesh tool and writes no state, record or cache.
+it one at a time, with evidence. It **changes nothing**: no list, no bring-up, no slot state. It
+never runs the mesh tool; the only thing it may write is the package cache, when it has to
+fetch the package ([above](#the-published-package-ss-mesh-pull)).
 
 ```bash
 ss mesh diff --slot 3                        # the manifest `ss mesh build --slot 3` wrote
@@ -197,7 +255,7 @@ outside the stack: 2 manifest-only item(s) not listed (--all to list)
 | 0 | the report was printed (drift or not) |
 | 1 | an uncaught error (oclif's own; never drift) |
 | 2 | usage error (e.g. `--out` with `--manifest`) |
-| 15 | no manifest — one line: build one with `ss mesh build` |
+| 15 | no manifest (no package, no local build) — one line: pull one with `ss mesh pull`, or build one with `ss mesh build`. Under `--source package`, the `ss mesh pull` codes 21–23 instead |
 | 16 | the manifest cannot be read, or is not a JSON object |
 | 17 | wrong schema: no integer `schema_version` of 1 or more, or a list that is not a list |
 | 18 | `--exit-code` and there is drift within the stack (`unknown` and `known-local` do not count) |

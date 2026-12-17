@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
+import { meshSourceFlag, resolveReaderManifest } from '../../mesh-build.js';
 import { deriveInstance } from '../../core/derive-instance.js';
 import { manifestJobSource } from '../../core/jobs.js';
 import { manifest } from '../../core/manifest/index.js';
@@ -46,6 +47,7 @@ export default class MeshDiff extends BaseCommand {
   static flags = {
     ...BaseCommand.baseFlags,
     out: Flags.string({ description: 'the artifact dir to read mesh.json from instead of <state-dir>/mesh', exclusive: ['manifest'] }),
+    source: meshSourceFlag,
     manifest: Flags.string({ description: 'a mesh.json file to compare against instead of the slot artifact', exclusive: ['out'] }),
     gaps: Flags.string({
       description:
@@ -82,7 +84,6 @@ export default class MeshDiff extends BaseCommand {
     const parsed = await this.parse(MeshDiff);
     const flags = parsed.flags as typeof parsed.flags & Record<string, unknown>;
     const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
-    const path = flags.manifest ?? join(flags.out ?? meshArtifactDir(stateDir), 'mesh.json');
 
     // An error exit: one line on stderr, or under --output-json one JSON object on stdout
     // (as `ss mesh build` does), so a JSON consumer always gets JSON.
@@ -92,12 +93,21 @@ export default class MeshDiff extends BaseCommand {
       return this.exit(exit);
     };
 
+    const source = await resolveReaderManifest({
+      flags,
+      localBuild: join(meshArtifactDir(stateDir), 'mesh.json'),
+      noManifestExit: MESH_DIFF_EXIT.noManifest,
+      stderr: (line) => this.logToStderr(line),
+    });
+    if (source.kind === 'none') return fail('no-manifest', source.exit, source.message);
+    const path = source.path;
+
     let body = '';
     try {
       body = readFileSync(path, 'utf8');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        fail('no-manifest', MESH_DIFF_EXIT.noManifest, `no mesh manifest at ${path} — build one with \`ss mesh build\`${flags.slot ? ` --slot ${flags.slot}` : ''}`);
+        fail('no-manifest', MESH_DIFF_EXIT.noManifest, `no mesh manifest at ${path} — pull the published one with \`ss mesh pull\`, or build one with \`ss mesh build\`${flags.slot ? ` --slot ${flags.slot}` : ''}`);
       }
       fail('unreadable', MESH_DIFF_EXIT.unreadable, `cannot read mesh manifest ${path}: ${(e as Error).message}`);
     }

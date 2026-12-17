@@ -131,6 +131,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), 'ss-mesh-diff-int-'));
+  // these suites cover the LOCAL BUILD lookup; the pulled package (and auto's fallback note) is mesh-package.int.test.ts
+  process.env.SAGA_STACK_MESH_SOURCE = 'build';
   state = join(work, 'state');
   out = [];
   errs = [];
@@ -140,6 +142,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete process.env.SAGA_STACK_MESH_SOURCE;
   vi.restoreAllMocks();
   rmSync(work, { recursive: true, force: true });
 });
@@ -260,7 +263,7 @@ describe('ss mesh diff — exit codes', () => {
   it(`${MESH_DIFF_EXIT.noManifest}: no manifest — one line naming \`ss mesh build\`; creates nothing`, async () => {
     const before = snapshot(work);
     expect(await run(['--state-dir', state])).toBe(MESH_DIFF_EXIT.noManifest);
-    expect(errs).toEqual([`no mesh manifest at ${join(state, 'mesh', 'mesh.json')} — build one with \`ss mesh build\``]);
+    expect(errs).toEqual([`no mesh manifest at ${join(state, 'mesh', 'mesh.json')} — pull the published one with \`ss mesh pull\`, or build one with \`ss mesh build\``]);
     expect(out).toEqual([]);
     expect(snapshot(work)).toEqual(before);
   });
@@ -317,7 +320,7 @@ describe('ss mesh diff — review follow-ups (PR#612)', () => {
       version: MESH_DIFF_REPORT_VERSION,
       error: 'no-manifest',
       exit: MESH_DIFF_EXIT.noManifest,
-      message: `no mesh manifest at ${join(state, 'mesh', 'mesh.json')} — build one with \`ss mesh build\``,
+      message: `no mesh manifest at ${join(state, 'mesh', 'mesh.json')} — pull the published one with \`ss mesh pull\`, or build one with \`ss mesh build\``,
     });
     expect(snapshot(work)).toEqual(before);
 

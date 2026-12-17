@@ -105,6 +105,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), 'ss-mesh-closure-int-'));
+  // these suites cover the LOCAL BUILD lookup; the pulled package (and auto's fallback note) is mesh-package.int.test.ts
+  process.env.SAGA_STACK_MESH_SOURCE = 'build';
   state = join(work, 'state');
   out = [];
   errs = [];
@@ -114,6 +116,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete process.env.SAGA_STACK_MESH_SOURCE;
   vi.restoreAllMocks();
   rmSync(work, { recursive: true, force: true });
 });
@@ -247,7 +250,7 @@ describe('ss mesh closure — exit codes', () => {
   it('no manifest → 15, one line on stderr; JSON under --output-json', async () => {
     useSs();
     expect(await run(['example-web', '--state-dir', state])).toBe(MESH_CLOSURE_EXIT.noManifest);
-    expect(errs[0]).toMatch(/^no mesh manifest at .*mesh\.json — build one with `ss mesh build`$/);
+    expect(errs[0]).toMatch(/^no mesh manifest at .*mesh\.json — pull the published one with `ss mesh pull`, or build one with `ss mesh build`$/);
     out = [];
     expect(await run(['example-web', '--state-dir', state, '--output-json'])).toBe(15);
     expect(JSON.parse(out.join('\n'))).toMatchObject({ version: 1, error: 'no-manifest', exit: 15 });

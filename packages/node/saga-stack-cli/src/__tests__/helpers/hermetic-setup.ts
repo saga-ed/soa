@@ -26,6 +26,8 @@
  *    the real tool. Both are cleared; the suites that exercise them set them
  *    explicitly against a stub tool in a temp dir.
  *
+ *  - The pulled mesh package: an empty temp cache and an offline `npm` (below).
+ *
  *  - Listener provenance + checkout state (`stack status`): with no injected IO
  *    the real seams would read whatever happens to listen on the slot's ports
  *    on the machine running the suite, and run git in the checkouts those
@@ -36,11 +38,31 @@
  * `real-state-guard.ts` (globalSetup) FAILS the run if anything under the real
  * state root is created, modified or removed anyway.
  */
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { vi } from 'vitest';
 
 process.env.SAGA_STACK_SESSIONS_READ_SECRET = 'off';
 delete process.env.SAGA_STACK_MESH_ON_UP;
 delete process.env.SAGA_STACK_MESH_TOOLS;
+
+// The pulled mesh package: a reader (`mesh diff`, `mesh closure`) with nothing cached
+// would run the developer's real `npm` against the real registry and write the real
+// cache under ~/.saga-stack. Every suite gets an empty temp cache and an `npm` that
+// answers like a machine with no network; the suites that exercise the package set
+// their own fake npm and cache.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'ss-mesh-pkg-hermetic-'));
+  const npm = join(dir, 'npm-offline');
+  writeFileSync(npm, '#!/bin/sh\necho "npm error code ENOTFOUND" >&2\nexit 1\n');
+  chmodSync(npm, 0o755);
+  process.env.SAGA_STACK_NPM = npm;
+  process.env.SAGA_STACK_MESH_CACHE = join(dir, 'cache');
+  delete process.env.SAGA_STACK_MESH_VERSION;
+  delete process.env.SAGA_STACK_MESH_PACKAGE;
+  delete process.env.SAGA_STACK_MESH_SOURCE;
+}
 
 vi.mock('../../runtime/tunnel-state.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../runtime/tunnel-state.js')>()),

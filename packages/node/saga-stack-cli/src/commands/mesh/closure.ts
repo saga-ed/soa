@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Args, Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
+import { meshSourceFlag, resolveReaderManifest } from '../../mesh-build.js';
 import { closureOptsFor } from '../../core/bundles.js';
 import { computeClosure } from '../../core/closure.js';
 import { deriveInstance } from '../../core/derive-instance.js';
@@ -54,6 +55,7 @@ export default class MeshClosure extends BaseCommand {
   static flags = {
     ...BaseCommand.baseFlags,
     out: Flags.string({ description: 'the artifact dir to read mesh.json from instead of <state-dir>/mesh', exclusive: ['manifest'] }),
+    source: meshSourceFlag,
     manifest: Flags.string({ description: 'a mesh.json file to read instead of the slot artifact', exclusive: ['out'] }),
     gaps: Flags.string({ description: "the mesh tool's gaps file (default: mesh-gaps.json beside the manifest). Missing, unreadable or malformed: read as absent, never an error" }),
     'include-conditional': Flags.boolean({ default: false, description: 'follow links the manifest marks conditional (they exist only when a setting is on); skipped by default and always listed' }),
@@ -86,7 +88,6 @@ export default class MeshClosure extends BaseCommand {
     const flags = parsed.flags as typeof parsed.flags & Record<string, unknown>;
     const targets = names(parsed.argv as string[]);
     const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
-    const path = flags.manifest ?? join(flags.out ?? meshArtifactDir(stateDir), 'mesh.json');
 
     const fail = (error: 'no-manifest' | 'unreadable' | 'wrong-schema' | 'unknown-target' | 'usage', exit: number, message: string): never => {
       if (flags['output-json']) this.log(JSON.stringify({ version: MESH_CLOSURE_REPORT_VERSION, error, exit, message }, null, 2));
@@ -94,12 +95,21 @@ export default class MeshClosure extends BaseCommand {
       return this.exit(exit);
     };
 
+    const source = await resolveReaderManifest({
+      flags,
+      localBuild: join(meshArtifactDir(stateDir), 'mesh.json'),
+      noManifestExit: MESH_CLOSURE_EXIT.noManifest,
+      stderr: (line) => this.logToStderr(line),
+    });
+    if (source.kind === 'none') return fail('no-manifest', source.exit, source.message);
+    const path = source.path;
+
     let body = '';
     try {
       body = readFileSync(path, 'utf8');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        fail('no-manifest', MESH_CLOSURE_EXIT.noManifest, `no mesh manifest at ${path} — build one with \`ss mesh build\`${flags.slot ? ` --slot ${flags.slot}` : ''}`);
+        fail('no-manifest', MESH_CLOSURE_EXIT.noManifest, `no mesh manifest at ${path} — pull the published one with \`ss mesh pull\`, or build one with \`ss mesh build\`${flags.slot ? ` --slot ${flags.slot}` : ''}`);
       }
       fail('unreadable', MESH_CLOSURE_EXIT.unreadable, `cannot read mesh manifest ${path}: ${(e as Error).message}`);
     }

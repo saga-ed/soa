@@ -51,6 +51,12 @@ export interface DeployedEnv {
   /** EC2 Name tag of the SSM jump host (the shared ECS instances double as it). */
   jumpHostNameTag: string;
   /**
+   * EC2 Name tag of the dedicated tier-scoped SSM db jump host (iac
+   * `ssm_jump_host` stack). Idles itself off, so `env connect` starts it on
+   * demand. ABSENT = use `jumpHostNameTag`.
+   */
+  dbJumpHostNameTag?: string;
+  /**
    * Shared ECS clusters, in lookup order — services live on one or the other
    * (live 2026-07-21: dev's arm cluster carries most of the mesh).
    */
@@ -82,6 +88,14 @@ export interface DeployedEnv {
    * CloudMap dance does the routing.
    */
   postgresEndpointParams?: { endpoint: string; port: string };
+  /**
+   * Names (never values) of the SSM params / secrets `ss env connect mongo`
+   * reads at run time: the replica-set `host:port,…` list, the CA secret ARN,
+   * and the read-only user's secret. Absent = no shared Mongo on this env.
+   */
+  mongoParams?: { hosts: string; caCertParam: string; readOnlySecret: string };
+  /** As `mongoParams`, for the Amazon MQ broker (id param + read-only user secret). */
+  rabbitmqParams?: { brokerIdParam: string; readOnlySecret: string };
   /**
    * DECLARES that this environment's data plane holds REAL PRODUCTION data.
    * A posture, not a name test — a second production account inherits it by
@@ -115,8 +129,10 @@ export const DEPLOYED_ENVS: Record<string, DeployedEnv> = {
     ssmDiscoveryRoots: ['/shared/infra/dev', '/dev'],
     ledgerTable: 'dev-platform-control-plane-environments-dev',
     jumpHostNameTag: 'dev-shared-ecs-instance',
+    dbJumpHostNameTag: 'dev-db-jump-host',
     ecsClusters: ['dev-shared-arm', 'dev-shared'],
     dbHostNamespace: 'dbs-v2.local',
+    rabbitmqParams: { brokerIdParam: '/dev/shared/rabbitmq-broker-id', readOnlySecret: 'shared-dev-mq-readonly' },
     description: 'Shared dev fleet (*.wootdev.com) — CI-deployed on merge to main; data accumulates (no reset).',
   },
   training: {
@@ -148,6 +164,7 @@ export const DEPLOYED_ENVS: Record<string, DeployedEnv> = {
     awsAccountId: PROD_ACCOUNT_ID,
     ssmDiscoveryRoots: ['/shared/infra/prod'],
     jumpHostNameTag: 'prod-shared-ecs-instance',
+    dbJumpHostNameTag: 'prod-db-jump-host',
     // One cluster only — there is no `prod-shared-arm` (the iac samconfig
     // asymmetry against dev is real, not an omission).
     ecsClusters: ['prod-shared'],
@@ -161,6 +178,12 @@ export const DEPLOYED_ENVS: Record<string, DeployedEnv> = {
       endpoint: '/shared/infra/prod/postgres-endpoint',
       port: '/shared/infra/prod/postgres-port',
     },
+    mongoParams: {
+      hosts: '/shared/infra/prod/mongodb-hosts',
+      caCertParam: '/prod/mongodb-shared/ca-cert-pem',
+      readOnlySecret: 'prod/mongodb-shared/readonly-password',
+    },
+    rabbitmqParams: { brokerIdParam: '/prod/shared/rabbitmq-broker-id', readOnlySecret: 'shared-prod-mq-readonly' },
     productionDataPlane: true,
     resetForbidden: true,
     description: 'Production (*.saga.org) — not dev-platform ledger-tracked; RDS Postgres; env org reset refuses it.',

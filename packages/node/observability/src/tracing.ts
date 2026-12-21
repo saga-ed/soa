@@ -1,6 +1,10 @@
 import { diag, DiagLogLevel, type DiagLogger } from '@opentelemetry/api';
-import { NodeSDK } from '@opentelemetry/sdk-node';
+import { NodeSDK, metrics } from '@opentelemetry/sdk-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import {
+    AggregationTemporalityPreference,
+    OTLPMetricExporter,
+} from '@opentelemetry/exporter-metrics-otlp-http';
 import { Resource } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
@@ -8,6 +12,10 @@ import { RuntimeNodeInstrumentation } from '@opentelemetry/instrumentation-runti
 import { ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions';
 import type { ILogger } from '@saga-ed/soa-logger';
 import { PiiSanitizingSpanExporter } from './span-sanitizer.js';
+import { SpanDroppingExporter } from './span-filter.js';
+import { recordSpanException } from './record-exception.js';
+import { mongoDbStatementSerializer } from './mongo-statement.js';
+import { isHealthCheckRequest } from './health-path.js';
 
 /**
  * Opaque handle to an initialized OTel SDK. Services don't need to import
@@ -33,7 +41,9 @@ export interface InitTracingOpts {
  * @saga-ed/soa-event-outbox / @saga-ed/soa-event-consumer silently no-op.
  *
  * Disable at runtime with OTEL_TRACES_DISABLED=true (handy in tests where
- * the OTLP exporter would just dump errors to stderr).
+ * the OTLP exporter would just dump errors to stderr). Also exports OTel
+ * metrics (runtime + any `metrics.getMeter()` instrument); see
+ * resolveOtlpMetricsUrl for when that's on.
  */
 export function initTracing(
     serviceName: string,
@@ -43,52 +53,66 @@ export function initTracing(
         diag.setLogger(makeDiagLogger(opts.logger), DiagLogLevel.WARN);
     }
 
+    const metricsUrl = resolveOtlpMetricsUrl();
+    const metricReader = metricsUrl
+        ? new metrics.PeriodicExportingMetricReader({
+              exporter: new OTLPMetricExporter({
+                  url: metricsUrl,
+                  // Datadog's OTLP intake expects DELTA for counters/histograms.
+                  temporalityPreference: AggregationTemporalityPreference.DELTA,
+              }),
+          })
+        : undefined;
+
     const sdk = new NodeSDK({
-        // NOTE: no containerDetector on purpose. On ECS bridge networking the
-        // app container shares its cgroup with the pause container, so
-        // /proc/self/cgroup resolves to the pause container's ID. The Datadog
-        // Agent then enriches OTLP spans with the pause container's
-        // image_tag / ecs_container_name, shadowing our service.name +
-        // deployment.* resource attrs. Letting the DD Agent identify the source
-        // container via its own host-IP-based logic keeps the right task/service
-        // tags. (Resource attrs from OTEL_RESOURCE_ATTRIBUTES still merge in.)
-        resource: new Resource(resolveResourceAttributes(serviceName)),
+        // No OTel containerDetector: it cgroup-parses for container.id, which
+        // collides with ECS's shared pause container. See
+        // resolveContainerIdAttribute for how container.id is sourced instead.
+        resource: new Resource(
+            resolveResourceAttributes(serviceName),
+            resolveContainerIdAttribute(),
+        ),
         // Wrap the OTLP exporter so PII (ids/emails in URL paths + query
         // strings) is stripped from span attributes before they hit the wire.
         // See span-sanitizer.ts for why this is an exporter wrapper (not a
-        // SpanProcessor) and the degrade-safe contract.
-        traceExporter: new PiiSanitizingSpanExporter(
-            new OTLPTraceExporter({ url: resolveOtlpTracesUrl() }),
+        // SpanProcessor) and the degrade-safe contract. SpanDroppingExporter
+        // runs first so dropped spans skip sanitization; see span-filter.ts.
+        traceExporter: new SpanDroppingExporter(
+            new PiiSanitizingSpanExporter(
+                new OTLPTraceExporter({ url: resolveOtlpTracesUrl() }),
+            ),
         ),
+        metricReader,
         // Auto-instrumentations register HTTP / Express / pg / amqplib / dns /
         // net span emitters at SDK start, so each inbound request gets a real
         // server-entry span + downstream waterfall WITHOUT per-call manual
         // instrumentation. The HTTP server-entry span is also what carries the
         // incoming W3C traceparent from the browser (RUM), so RUM sessions link
         // to the backend trace. fs is excluded — noisy and rarely actionable.
-        // RuntimeNodeInstrumentation feeds DD APM's Runtime Metrics panel
-        // (heap, event-loop lag, GC).
+        // RuntimeNodeInstrumentation emits v8js.* / nodejs.* (heap, event-loop
+        // delay, GC) through metricReader.
         //
         // dns + net are excluded for the same reason as fs: they emit a span per
         // socket/lookup (tcp.connect, dns.lookup, tls.connect) that describes
         // transport plumbing, not application work. The useful latency is already
         // on the parent HTTP/pg span that triggered the connection.
         //
-        // pg uses requireParentSpan so it only emits inside an existing trace.
-        // Connection-pool churn happens on background reconnects with no active
-        // parent, which produced a standing ~44 KB/s of `pg - pool.connect` spans
-        // in dev — ~65% of the whole dev APM ingest baseline, and the largest
-        // single contributor to the APM per-host density monitor firing
-        // (2026-07-28). Query + connect spans raised inside a real request or
-        // amqplib consumer still have a parent, so they are unaffected; only the
-        // parentless churn is dropped. See instrumentation-pg's
-        // shouldSkipInstrumentation(), which gates POOL_CONNECT/CONNECT/query.
+        // pg requireParentSpan drops parentless background churn; in-request
+        // connect spans are dropped by SpanDroppingExporter instead.
+        //
+        // /health* gets no server span; see hipponot/iac#938.
         instrumentations: [
             getNodeAutoInstrumentations({
+                '@opentelemetry/instrumentation-http': {
+                    ignoreIncomingRequestHook: isHealthCheckRequest,
+                },
                 '@opentelemetry/instrumentation-fs': { enabled: false },
                 '@opentelemetry/instrumentation-dns': { enabled: false },
                 '@opentelemetry/instrumentation-net': { enabled: false },
                 '@opentelemetry/instrumentation-pg': { requireParentSpan: true },
+                '@opentelemetry/instrumentation-mongodb': {
+                    dbStatementSerializer: mongoDbStatementSerializer,
+                },
             }),
             new RuntimeNodeInstrumentation(),
         ],
@@ -96,9 +120,62 @@ export function initTracing(
 
     if (process.env.OTEL_TRACES_DISABLED !== 'true') {
         sdk.start();
+        // Gated with sdk.start() (not unconditional) so tests that set
+        // OTEL_TRACES_DISABLED=true — the existing convention for opting out
+        // of OTel side effects — don't also get a real `process.exit(1)`
+        // wired into their test runner.
+        installProcessErrorHandlers(opts.logger);
     }
 
-    return sdk;
+    return {
+        shutdown: async () => {
+            // sdk-metrics 1.x reader shutdown drops the pending interval
+            // without exporting it; flush first.
+            try {
+                await metricReader?.forceFlush();
+            } finally {
+                await sdk.shutdown();
+            }
+        },
+    };
+}
+
+/**
+ * Catch what no per-service code does today: a crash that never went through
+ * Express or a tRPC procedure (an unawaited rejection, a callback throw, a
+ * timer). Node's own default behavior already exits the process on either
+ * event — this preserves that exit but records the exception on the active
+ * span first, so a fleet-wide crash stops shipping `error: {}` and a bare
+ * stderr line with no trace correlation.
+ *
+ * Registered once per `initTracing()` call (i.e. once per process, since
+ * that's meant to run exactly once at bootstrap) — not exported separately,
+ * since a second registration would double-record and double-exit.
+ */
+function installProcessErrorHandlers(logger?: ILogger): void {
+    process.on('uncaughtException', (error) => {
+        recordSpanException(error);
+        logProcessFailure(logger, 'uncaughtException', error);
+        process.exit(1);
+    });
+
+    process.on('unhandledRejection', (reason: unknown) => {
+        const error = reason instanceof Error ? reason : new Error(String(reason));
+        recordSpanException(error);
+        logProcessFailure(logger, 'unhandledRejection', error);
+        process.exit(1);
+    });
+}
+
+function logProcessFailure(logger: ILogger | undefined, kind: string, error: Error): void {
+    if (logger) {
+        logger.error(`${kind} — process exiting`, error);
+    } else {
+        // eslint-disable-next-line no-console -- no ILogger is guaranteed at
+        // process-bootstrap time (initTracing runs before DI container setup
+        // in every consumer today); this mirrors Node's own default handler.
+        console.error(`${kind} — process exiting`, error);
+    }
 }
 
 /**
@@ -138,6 +215,54 @@ export function resolveResourceAttributes(
 }
 
 /**
+ * `container.id` via the ECS Task Metadata Endpoint v4 (agent-injected per
+ * container, unsuffixed URL = the calling container's own DockerId) — never
+ * /proc/self/cgroup, which on ECS resolves to the shared pause container's ID
+ * instead of the app container's.
+ *
+ * Resolved as a lazy async Resource attribute (same pattern OTel's own
+ * AwsEcsDetectorSync uses) so initTracing stays synchronous. Nothing in
+ * NodeSDK/BatchSpanProcessor awaits Resource.waitForAsyncAttributes(), so
+ * this races the metadata fetch against the first span export; spans
+ * emitted before it resolves ship without container.id. Retries on fetch
+ * failure (not on a successful-but-empty response) because the metadata
+ * proxy is not always routable yet at the process's true start — a single
+ * attempt can lose that race permanently for the process's entire life,
+ * with no visible signal (diag.error is a no-op unless initTracing gets a
+ * logger).
+ *
+ * Degrade-safe: {} outside ECS, or if every attempt fails. Exported for
+ * unit testing, same rationale as resolveResourceAttributes.
+ */
+const METADATA_FETCH_ATTEMPTS = 5;
+const METADATA_FETCH_TIMEOUT_MS = 1000;
+const METADATA_RETRY_DELAY_MS = 250;
+
+export async function resolveContainerIdAttribute(): Promise<Record<string, string>> {
+    const metadataUrl = process.env.ECS_CONTAINER_METADATA_URI_V4;
+    if (!metadataUrl) return {};
+
+    for (let attempt = 1; attempt <= METADATA_FETCH_ATTEMPTS; attempt++) {
+        try {
+            const response = await fetch(metadataUrl, {
+                signal: AbortSignal.timeout(METADATA_FETCH_TIMEOUT_MS),
+            });
+            const metadata = (await response.json()) as { DockerId?: string };
+            // 'container.id' — still under @opentelemetry/semantic-conventions'
+            // experimental/incubating umbrella, so imported as a literal rather
+            // than via its ./incubating subpath (which this repo's moduleResolution
+            // can't resolve the types for).
+            return metadata.DockerId ? { ['container.id']: metadata.DockerId } : {};
+        } catch {
+            if (attempt < METADATA_FETCH_ATTEMPTS) {
+                await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_DELAY_MS));
+            }
+        }
+    }
+    return {};
+}
+
+/**
  * Per OTel spec, OTEL_EXPORTER_OTLP_ENDPOINT is the base URL (signal path
  * gets appended) while OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is a full URL
  * (used as-is). Passing a base URL through to OTLPTraceExporter's `url`
@@ -156,6 +281,26 @@ function resolveOtlpTracesUrl(): string {
     }
 
     return 'http://localhost:4318/v1/traces';
+}
+
+/**
+ * OTLP/HTTP metrics URL, or undefined when metrics export is off:
+ * OTEL_TRACES_DISABLED=true, OTEL_METRICS_EXPORTER=none, or no endpoint env
+ * set. Unlike traces there is no localhost fallback, so local dev without a
+ * collector stays quiet. sdk-node 0.55 ignores OTEL_METRICS_EXPORTER, so
+ * this is the only place it's honored. Exported for unit testing.
+ */
+export function resolveOtlpMetricsUrl(): string | undefined {
+    if (process.env.OTEL_TRACES_DISABLED === 'true') return undefined;
+    if (process.env.OTEL_METRICS_EXPORTER === 'none') return undefined;
+
+    const metricsEndpoint = process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT;
+    if (metricsEndpoint) return metricsEndpoint;
+
+    const baseEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    if (!baseEndpoint) return undefined;
+    const base = baseEndpoint.replace(/\/$/, '').replace(/\/v1\/traces$/, '');
+    return `${base}/v1/metrics`;
 }
 
 function makeDiagLogger(logger: ILogger): DiagLogger {
@@ -180,11 +325,11 @@ export async function shutdownTracing(
     try {
         await handle.shutdown();
     } catch (err) {
-        // Pending spans in the BatchSpanProcessor's queue are dropped on
-        // shutdown failure — typically the most interesting window if the
-        // shutdown was triggered by a crash or OOM kill.
+        // Pending spans and the last metric interval are dropped on shutdown
+        // failure — typically the most interesting window if the shutdown was
+        // triggered by a crash or OOM kill.
         logger.error(
-            'OTel SDK shutdown failed — pending spans likely lost',
+            'OTel SDK shutdown failed — pending spans/metrics likely lost',
             err instanceof Error ? err : new Error(String(err)),
         );
     }

@@ -14,11 +14,17 @@ you have to reverse-engineer.
 > path (up → status → verify → e2e → down) with the real output of each command, linking out
 > to per-feature docs ([sub-stacks](./docs/sub-stacks-and-bundles.md) · [slots](./docs/slots.md) ·
 > [verify](./docs/verify.md) · [snapshots](./docs/snapshots.md) · [e2e](./docs/e2e.md) ·
-> [develop](./docs/develop.md) · [tunnel](./docs/tunnel.md) · [hydrate](./docs/hydrate.md) · [integration](./docs/integration.md)).
+> [develop](./docs/develop.md) · [tunnel](./docs/tunnel.md) · [hydrate](./docs/hydrate.md) ·
+> [integration](./docs/integration.md) · [instrumentation](./docs/instrumentation.md) ·
+> [service identity](./docs/service-identity.md) · [jobs](./docs/jobs.md) ·
+> [mesh manifest](./docs/mesh-manifest.md)).
+>
+> **Upgrading?** A plain `ss stack up` behaves differently since the local service identity
+> work: see [what changes for everyone](./docs/service-identity.md#what-changes-for-everyone).
 
 ```bash
 ss stack up --only scheduling-api,sessions-api   # boot just those + their deps
-ss stack status                                  # per-service health
+ss stack status                                  # per-service health + where each service was started from
 ss e2e run saga-dash/journey --through attendance
 ```
 
@@ -61,6 +67,7 @@ plus tab-completion work at every level.
 | **`tunnel`** | Expose the local stack via the vms rendezvous (share your stack). |
 | **`bootstrap`** | One-command stand-up on `main` (ensure repos → up → verify). |
 | **`login`** / **`restart`** | Log in a persona / cleanly bounce the stack (no data wipe). |
+| **`profile`** | CPU-profile a *running* service by attaching to it (SIGUSR1 + CDP) — writes a `.cpuprofile` for Chrome DevTools / VS Code. Nothing is restarted or injected at launch. → [instrumentation](./docs/instrumentation.md) |
 
 ### Dependency-aware sub-stacks (N-of-M)
 
@@ -70,9 +77,20 @@ plus tab-completion work at every level.
 
 ### Bundles — common shapes in one word
 
-`--with dash|connect|coach|playback|qtf|authz|staff-admin` expand to a set of `--only`
+`--with dash|connect|coach|playback|qtf|authz|staff-admin|wootmath|vishnu` expand to a set of `--only`
 includes (sugar over the closure, composable: `--with dash --with coach`). Shared across
 `up`/`status`/`verify`/`seed`/`reset`/`snapshot store`. See `ss stack bundle list`.
+
+#### `--with wootmath` — adaptive practice only
+
+```bash
+ss stack up --with wootmath --wootmath ~/dev/wootmath
+```
+
+Starts `ap-api` (:4310), `ap-dash` (:5180), and `ap-student` (:5174), with
+PostgreSQL and RabbitMQ only. The synthetic Founders seed is additive. Use
+`--slot N` for separate ports/data; an existing standalone Woot Math database
+is not automatically imported. See [Woot Math setup and verification](./docs/sub-stacks-and-bundles.md#woot-math-adaptive-practice).
 
 #### `--with staff-admin` — the staff-admin console
 
@@ -139,6 +157,19 @@ provisioning** (incl. `coach_api`) → **migrate every closure DB** in canonical
 launch + seed. Idempotent (a re-up is a fast no-op) and validated byte-identical to
 `up.sh`'s resulting schema. `--skip-prep` skips the build pass.
 
+## `ss mesh …` — the service-mesh manifest as a local artifact
+
+| Command | What it does |
+| --- | --- |
+| **`mesh build`** | Run the separate mesh discovery tool against the checkouts ss resolves for the slot (`--set` / the set bound to `--slot N` / your pins), writing `mesh.json`, `mesh-gaps.json`, `mesh.md` into `<state-dir>/mesh/` (`--out` overrides). Non-strict (`--allow-partial`; a partial manifest is reported in one line) unless `--strict`; `--dry-run` prints the exact command. Never clones, installs or publishes. |
+| **`mesh status`** | Where the artifact is, when it was built, from which checkouts, and whether any has moved since (read-only). |
+| **`mesh diff`** | How ss's hand-written services, links, jobs and identity targets differ from the built manifest: match / ss-only / manifest-only / kind mismatch / unknown (repository not read) / known-local (named in `mesh-gaps.json` as known, not described — not drift). Read-only, writes nothing, changes no list; `--all`, `--output-json`, `--exit-code`, `--gaps`. |
+| **`mesh closure`** | What the named systems need, according to the built manifest: members in start order with one line of why each (calls, token and key fetches, events followed back to their publisher, browser links from a front-end target), skipped conditional, not-in-dev and unknown-kind links, `--via` / `--without` / `--isolate` cuts, jobs and infrastructure, and a footer against ss's own `stack up --only` closure. Read-only: starts nothing, touches no stack, writes nothing; `--explain`, `--output-json`, `--porcelain`. |
+
+`stack up --mesh-manifest` (or `SAGA_STACK_MESH_ON_UP=1`) builds it after a healthy bring-up,
+fail-soft. Tool location: `--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, then the conventional sibling checkout under `<dev>`.
+→ [docs/mesh-manifest.md](./docs/mesh-manifest.md)
+
 ## `ss e2e …` — flows as data
 
 E2e scenarios are **data** (`flows.json`), not hardcoded bash.
@@ -184,5 +215,5 @@ the hand-maintained `verify.sh` list missed, a missing sibling repo is skipped-w
 ## Plan
 
 Authoritative design, research, decisions, and the elevator pitch:
-`soa/claude/projects/gh_214/` (saga-ed/soa#214) — start with `plans/01-saga-stack-cli-plan.md`
+`soa/docs/history/gh_214/` (saga-ed/soa#214) — start with `plans/01-saga-stack-cli-plan.md`
 and `ELEVATOR-PITCH.md`.

@@ -33,6 +33,7 @@
 import { launchOrder } from './launch-order.js';
 import { getDb, getMesh, getService, manifest } from './manifest/index.js';
 import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
+import { allowlistedCallers, identityLaunchEnv, manifestLinkSource, mockBindProblem } from './service-identity.js';
 
 // ── token / context contract ────────────────────────────────────────────────
 
@@ -46,9 +47,22 @@ import type { Lane, Manifest, RepoKey, ServiceId } from './manifest/index.js';
  * runtime context builder is the one place these become host-specific.
  */
 export interface LaunchTokens {
+  EVENT_STATS_DEPLOYMENT: string;
+  EVENT_STATS_BROKER: string;
+  AP_API_PORT: string;
+  AP_DASH_PORT: string;
+  AP_STUDENT_PORT: string;
+  AP_API_URL: string;
+  AP_DASH_URL: string;
+  AP_STUDENT_URL: string;
+  AP_DB_URL: string;
   // ── ports, string form (used as `${…}` inside launch env) ──
   /** iam-api port — up.sh `IAM_PORT` (3010). */
   IAM_PORT: string;
+  VISHNU_DB_URL: string;
+  VISHNU_SLOT: string;
+  VISHNU_STATE_DIR: string;
+  VISHNU_SOA_ROOT: string;
   /** sis-api port — up.sh `SIS_PORT` (3100). */
   SIS_PORT: string;
   /** authz-api port (3200) — sessions-api's `AUTHZ_API_URL` (soa#402). authz-api's
@@ -68,6 +82,10 @@ export interface LaunchTokens {
   CONTENT_PORT: string;
   /** connect-api port — up.sh `CONNECT_API_PORT` (6106). */
   CONNECT_API_PORT: string;
+  /** ads-adm-api port (5005) — connect-web's `VITE_SURVEYS_API_URL` origin (the Student
+   *  Surveys sector hosted in ads-adm-api, sds#495; up.sh's literal `http://localhost:5005`).
+   *  Tokenized so a slot > 0 connect-web dials ITS slot's ads-adm-api, not slot 0's. */
+  ADS_ADM_PORT: string;
   /** rtsm-api port — up.sh `RTSM_PORT` (6110). */
   RTSM_PORT: string;
   /** fleek-recorder control port — up.sh `RECORDER_CONTROL_PORT` (7890; --record). */
@@ -97,6 +115,10 @@ export interface LaunchTokens {
   REDIS_PORT: string;
   /** authz-sync port — opt-in service (`--with authz`), no up.sh precedent (new). */
   AUTHZ_SYNC_PORT: string;
+  /** janus-mock-signer port (3099) — opt-in service (`--with janus-mock` /
+   *  `--with staff-admin`), no up.sh precedent (new). Fed into its own launch env
+   *  as `${JANUS_MOCK_SIGNER_PORT}` AND composed into `JANUS_JWKS_URL` below. */
+  JANUS_MOCK_SIGNER_PORT: string;
 
   // ── lane base URLs (local/stack lane: http://localhost:<port>) ──
   /** up.sh `IAM_URL`. */
@@ -166,6 +188,9 @@ export interface LaunchTokens {
    *  (was a LITERAL `@localhost:5432` in up.sh/the manifest; tokenized for M13
    *  ads-adm slottability so the pg port offsets in lockstep with the slot mesh). */
   ADS_ADM_DB_URL: string;
+  /** Student Surveys sector DB URL — `postgresql://surveys_api:surveys_api@localhost:<pg>/surveys_api_local`
+   *  (ads-adm-api's `SURVEYS_DATABASE_URL`, sds#495; up.sh's literal `:5432` value at slot 0). */
+  SURVEYS_DB_URL: string;
   /** authz-sync dedup-table DB URL — `postgresql://authz_sync:authz_sync@localhost:<pg>/authz_sync_local`. */
   AUTHZ_SYNC_DB_URL: string;
 
@@ -206,6 +231,25 @@ export interface LaunchTokens {
    * missing-token error like other tokens, since '' is expected on run 1.
    */
   OPENFGA_STORE_ID: string;
+
+  // ── local janus mock signer (opt-in — `--with janus-mock` / `--with
+  //    staff-admin`; new, no up.sh precedent) ──
+  /**
+   * DevPerimeterConfig's JWKS URL for the three consumers (iam-api/programs-api/
+   * scheduling-api): the mock signer's `http://localhost:<port>/.well-known/
+   * jwks.json` when `effectiveWithJanusMock` is true, else the real
+   * (unreachable-from-localhost) `gate.wootdev.com` default every env's
+   * DevPerimeterConfig already carries.
+   */
+  JANUS_JWKS_URL: string;
+  /**
+   * iam-api's verification-only flip (populates `currentJanusClaims()`), NOT
+   * perimeter enforcement (`JANUS_REQUIRED` is untouched by this flag). `'true'`
+   * only when the janus mock signer is in the closure, else `'false'` — unset,
+   * iam-api never calls `jose.jwtVerify` on a presented `janus_session` even
+   * with the signer running.
+   */
+  JANUS_CLAIMS_ENABLED: string;
 
   // ── global launch env (up.sh services_up `export`s these ONCE, ~1384-1385, so
   //    every `pnpm dev` child inherits them; soa-logger/soa-config validate them
@@ -258,6 +302,13 @@ export interface LaunchContext {
   repoRoots: Record<RepoKey, string>;
   /** The up.sh scalar variables, resolved to final strings. */
   tokens: LaunchTokens;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot, so every
+   * process launched from this context is publicly reachable even without
+   * `--tunnel` (no `TUNNEL_DOMAIN`). Forces the mock service verifier switch
+   * empty, exactly as `TUNNEL_DOMAIN` does. Absent ⇒ false.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** One fully-resolved native launch: ready for the runtime to spawn + health-poll. */
@@ -266,7 +317,7 @@ export interface LaunchSpec {
   id: ServiceId;
   /** Absolute working dir the child runs in (`repoRoots[repo]/subpath`). */
   cwd: string;
-  /** The launch command (e.g. `pnpm dev`) — `ServiceDef.launch.cmd`, verbatim. */
+  /** The launch command (e.g. `pnpm dev`) — `ServiceDef.launch.cmd` with manifest tokens expanded. */
   command: string;
   /** The resolved launch env (token templates expanded; faithful to up.sh). */
   env: Record<string, string>;
@@ -287,7 +338,7 @@ const TOKEN_RE = /\$\{([A-Z0-9_]+)\}/g;
  * /context drift, never a silent passthrough. `where` is folded into the error
  * so the audit pinpoints which launch env var broke.
  */
-function expand(template: string, tokens: Record<string, string | undefined>, where: string): string {
+export function expandLaunchTokens(template: string, tokens: Record<string, string | undefined>, where: string): string {
   return template.replace(TOKEN_RE, (_match, name: string) => {
     const value = tokens[name];
     if (value === undefined) {
@@ -376,9 +427,15 @@ function tunnelOverlay(service: ServiceId, tokens: LaunchTokens): Record<string,
       };
     case 'scheduling-api':
     case 'sessions-api':
-    case 'ads-adm-api':
       return {
         CORS_ORIGIN: `${dash},https://dash.${td}`,
+        JANUS_LOGIN_HOST: `iam.${td}/demo`,
+      };
+    case 'ads-adm-api':
+      return {
+        // connect-web too: the surveys sector (surveys.runtime.*, sds#495) is
+        // called browser-direct from Connect, so the tunnel connect origin joins.
+        CORS_ORIGIN: `${dash},${connectWeb},https://dash.${td},https://connect.${td}`,
         JANUS_LOGIN_HOST: `iam.${td}/demo`,
       };
     case 'connect-api': {
@@ -405,6 +462,10 @@ function tunnelOverlay(service: ServiceId, tokens: LaunchTokens): Record<string,
         VITE_RTSM_BOOTSTRAP_URL: `https://rtsm.${td}`,
         VITE_JANUS_LOGIN_HOST: `https://iam.${td}/demo`,
         VITE_DASHBOARD_URL: `https://dash.${td}`,
+        // Student Surveys sector origin — the ads-adm-api tunnel host. The tunnel
+        // LABEL is `ads-adm` (manifest tunnelSlug / vendor tunnel.sh), never the
+        // service id. Closes the PR #450 follow-up (up.sh's tunnel_env lacks it).
+        VITE_SURVEYS_API_URL: `https://ads-adm.${td}`,
         __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `connect.${td}`,
       };
     case 'rtsm-api':
@@ -500,12 +561,30 @@ export function resolveLaunchEnv(
   // Global env up.sh `export`s once in services_up (~1384-1385) so every child
   // inherits it — required for any soa node service to pass startup validation.
   // Laid down FIRST so a per-service launch.env key could override it (none do).
+  // SAGA_LOCAL=1 is the soa-env local declaration (packages/node/env DESIGN §4);
+  // every lane here is a locally-run process, so it applies to all of them.
+  // SAGA_LOCAL_SERVICE_IDENTITY=mock (soa#605) asks each API to bind its mock
+  // service verifier; forced empty under --tunnel AND whenever the tunnel is
+  // attached to this slot (core/service-identity.ts). With the switch, a service
+  // that binds the mock also gets its loopback bind key (same helper, so the two
+  // are never set apart); a mock binder with no bind setting is refused here.
   const env: Record<string, string> = {
     PINO_LOGGER_LEVEL: ctx.tokens.PINO_LOGGER_LEVEL,
     PINO_LOGGER_ISEXPRESSCONTEXT: ctx.tokens.PINO_LOGGER_ISEXPRESSCONTEXT,
+    SAGA_LOCAL: '1',
+    ...identityLaunchEnv(service, def.bind, Boolean(ctx.tokens.TUNNEL_DOMAIN) || ctx.tunnelAttached === true),
   };
   for (const [key, template] of Object.entries(def.launch.env)) {
-    env[key] = expand(template, tokens, `${service}.launch.env.${key}`);
+    env[key] = expandLaunchTokens(template, tokens, `${service}.launch.env.${key}`);
+  }
+
+  // soa#605: a service with its own caller allow-list is told who its declared
+  // callers are — the mock identifies a caller, the allow-list still admits it.
+  // No declared caller ⇒ the key stays unset (the service's own default applies).
+  const allowlistKey = def.callerAllowlistEnv;
+  if (allowlistKey !== undefined && !(allowlistKey in env)) {
+    const callers = allowlistedCallers(service, manifestLinkSource(m));
+    if (callers.length > 0) env[allowlistKey] = callers.join(',');
   }
 
   // M13 LISTEN-PORT FIX: a backend whose listen port is env-driven
@@ -521,8 +600,18 @@ export function resolveLaunchEnv(
     env[portEnvVar] = String(ctx.ports[service]);
   }
 
+  // Do NOT inject `--inspect-port` here: NODE_OPTIONS reaches the whole
+  // pnpm→tsup→node tree, so a wrapper reserves the port and the service fails to
+  // bind it. See core/inspector.ts and docs/instrumentation.md.
+
   // Lane overrides win (env last-wins, matching up.sh's trailing splat).
-  return { ...env, ...laneOverlay(service, lane, ctx) };
+  const resolved = { ...env, ...laneOverlay(service, lane, ctx) };
+  // soa#605: checked on the FINAL env, so neither a launch.env entry nor a lane
+  // overlay can leave the mock switch on a mock-binding service without its
+  // loopback bind. A violation refuses the launch.
+  const problem = mockBindProblem(service, def.bind, resolved);
+  if (problem !== null) throw new Error(`launch-plan: ${problem}`);
+  return resolved;
 }
 
 /** Join a repo root + repo-relative subpath without depending on node:path (pure). */
@@ -544,7 +633,7 @@ function laneBaseUrl(service: ServiceId, lane: Lane, ctx: LaunchContext, m: Mani
     return `http://localhost:${port}`;
   }
   const tokens = ctx.tokens as unknown as Record<string, string | undefined>;
-  return expand(def.lane[lane], tokens, `${service}.lane.${lane}`);
+  return expandLaunchTokens(def.lane[lane], tokens, `${service}.lane.${lane}`);
 }
 
 /** Concatenate a lane base URL and a health path, collapsing the seam slash. */
@@ -573,7 +662,7 @@ export function launchPlan(
     return {
       id,
       cwd: joinPath(ctx.repoRoots[def.repo], def.subpath),
-      command: def.launch.cmd,
+      command: expandLaunchTokens(def.launch.cmd, ctx.tokens as unknown as Record<string, string>, `${id}.launch.cmd`),
       env: resolveLaunchEnv(id, lane, ctx, m),
       healthUrl: healthUrlFor(base, def.healthPath),
       healthPath: def.healthPath,
@@ -591,6 +680,8 @@ export interface LaunchContextInputs {
    *  passes `dirname(resolveVendorScript('rtsm-fleet-local.json'))`. Replaces up.sh's
    *  `$SCRIPT_DIR`/synthetic-dev tool dir for rtsm's non-tunnel FLEET_CONFIG_PATH. */
   vendorDir: string;
+  /** Runtime state directory used by local diagnostic viewers. */
+  stateDir?: string;
   /** Absolute path to a GENERATED per-slot rtsm fleet file (endpoint swapped to the
    *  slot's rtsm port). Absent ⇒ `RTSM_FLEET_PATH` defaults to the vendored file
    *  (slot 0, byte-identical). Set by `up` at slot > 0 (soa#271). */
@@ -630,12 +721,26 @@ export interface LaunchContextInputs {
    */
   withAuthz?: boolean;
   /**
+   * Whether the `janus-mock` bundle was selected (`effectiveWithJanusMock`,
+   * true for both `--with janus-mock` and `--with staff-admin`) — drives
+   * `JANUS_JWKS_URL`/`JANUS_CLAIMS_ENABLED`. Default `false` (opt-in design
+   * decision — every default `stack up` keeps iam-api/programs-api/
+   * scheduling-api pointed at the real gate.wootdev.com JWKS URL).
+   */
+  withJanusMock?: boolean;
+  /**
    * The bootstrapped OpenFGA store id, read synchronously from the fixed
    * store-id file (or `SAGA_STACK_OPENFGA_STORE_ID` env override) by the
    * runtime BEFORE calling `defaultLaunchContext` — same seam as `--tunnel`'s
    * `resolveOverlays()`. Absent/`''` ⇒ cold start (see `OPENFGA_STORE_ID`).
    */
   openfgaStoreId?: string;
+  /**
+   * soa#605: the tunnel's frpc process is running against this slot (the runtime
+   * reads it from runtime/tunnel-state.ts BEFORE calling `defaultLaunchContext`).
+   * Carried to `LaunchContext.tunnelAttached`.
+   */
+  tunnelAttached?: boolean;
 }
 
 /** `postgresql://<owner>:<pw>@localhost:<meshPgPort>/<dbname>` — derived from the manifest DatabaseDef. */
@@ -677,7 +782,21 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
   const recordingsApiPort = inputs.recordingsApiPort ?? 8444;
 
   const tokens: LaunchTokens = {
+    EVENT_STATS_DEPLOYMENT: `slot-${(inputs.meshOffset ?? 0) / 1000}`,
+    EVENT_STATS_BROKER: `soa-s${(inputs.meshOffset ?? 0) / 1000}`,
+    AP_API_PORT: String(ports['ap-api']),
+    AP_DASH_PORT: String(ports['ap-dash']),
+    AP_STUDENT_PORT: String(ports['ap-student']),
+    AP_API_URL: `http://127.0.0.1:${ports['ap-api']}`,
+    AP_DASH_URL: `http://127.0.0.1:${ports['ap-dash']}`,
+    AP_STUDENT_URL: `http://127.0.0.1:${ports['ap-student']}`,
+    AP_DB_URL: pgUrl('ap', pgPort, m),
     // ports (string form)
+    VISHNU_STATE_DIR: inputs.stateDir ?? ((inputs.meshOffset ?? 0) === 0
+      ? '/tmp/sds-synthetic' : `/tmp/sds-synthetic-s${(inputs.meshOffset ?? 0) / 1000}`),
+    VISHNU_DB_URL: pgUrl('vishnu', pgPort, m),
+    VISHNU_SLOT: String((inputs.meshOffset ?? 0) / 1000),
+    VISHNU_SOA_ROOT: inputs.repoRoots.SOA,
     IAM_PORT: String(ports['iam-api']),
     SIS_PORT: String(ports['sis-api']),
     AUTHZ_PORT: String(ports['authz-api']),
@@ -685,6 +804,7 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
     PROGRAMS_PORT: String(ports['programs-api']),
     CONTENT_PORT: String(ports['content-api']),
     CONNECT_API_PORT: String(ports['connect-api']),
+    ADS_ADM_PORT: String(ports['ads-adm-api']),
     RTSM_PORT: String(ports['rtsm-api']),
     RECORDER_CONTROL_PORT: String(recorderControlPort),
     RECORDINGS_API_PORT: String(recordingsApiPort),
@@ -694,6 +814,7 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
     CONNECT_MONGO_PORT: String(mongoPort),
     REDIS_PORT: String(redisPort),
     AUTHZ_SYNC_PORT: String(ports['authz-sync']),
+    JANUS_MOCK_SIGNER_PORT: String(ports['janus-mock-signer']),
 
     // lane base URLs (local/stack lane)
     IAM_URL: `http://localhost:${ports['iam-api']}`,
@@ -722,6 +843,7 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
     CONTENT_DB_URL: pgUrl('content', pgPort, m),
     COACH_DB_URL: pgUrl('coach_api', pgPort, m),
     ADS_ADM_DB_URL: pgUrl('ads_adm_local', pgPort, m),
+    SURVEYS_DB_URL: pgUrl('surveys_api_local', pgPort, m),
     AUTHZ_SYNC_DB_URL: pgUrl('authz_sync_local', pgPort, m),
 
     // misc scalars (up.sh hardcodes these verbatim)
@@ -734,6 +856,15 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
     FGA_ENABLED: inputs.withAuthz ? 'true' : 'false',
     OPENFGA_API_URL: `http://localhost:${openfgaPort}`,
     OPENFGA_STORE_ID: inputs.openfgaStoreId ?? '',
+
+    // Local mock signer (opt-in — --with janus-mock or --with staff-admin). Off ⇒ the
+    // real (unreachable-from-localhost) default gate.wootdev.com JWKS URL, matching every
+    // env's default DevPerimeterConfig; verification is a no-op there anyway since
+    // JANUS_CLAIMS_ENABLED defaults to DevPerimeterConfig.enabled (false in this stack).
+    JANUS_JWKS_URL: inputs.withJanusMock
+      ? `http://localhost:${ports['janus-mock-signer']}/.well-known/jwks.json`
+      : 'https://gate.wootdev.com/.well-known/jwks.json',
+    JANUS_CLAIMS_ENABLED: inputs.withJanusMock ? 'true' : 'false',
 
     // global launch env (up.sh `:-` defaults; runtime may pass ambient overrides)
     PINO_LOGGER_LEVEL: inputs.pinoLevel ?? 'info',
@@ -753,5 +884,5 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
       : {}),
   };
 
-  return { ports, repoRoots: inputs.repoRoots, tokens };
+  return { ports, repoRoots: inputs.repoRoots, tokens, ...(inputs.tunnelAttached ? { tunnelAttached: true } : {}) };
 }

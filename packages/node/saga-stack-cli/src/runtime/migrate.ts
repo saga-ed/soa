@@ -15,7 +15,9 @@
  *     - `cmd: 'prisma db push'`        → `pnpm prisma db push`        (iam-pii-db)
  *
  *   THREE-WAY BRANCH (up.sh's `migrate_db`, for the `cmd: 'db:deploy'` targets —
- *   programs/scheduling/sessions/content/coach/sis), probing `_prisma_migrations`:
+ *   programs/scheduling/sessions/content/coach/sis/authz, and surveys-db, which
+ *   up.sh ran as a fixed `db_step`; native routes it through the branch so a
+ *   history-less DB is replayed instead of failing P3005), probing `_prisma_migrations`:
  *     - migration-managed (has `_prisma_migrations`)   → `pnpm db:deploy`   (apply pending)
  *     - empty (no public tables)                       → `pnpm db:deploy`   (replay full history)
  *     - unmanaged (tables, no `_prisma_migrations`)    → `pnpm prisma migrate reset --force`
@@ -24,7 +26,8 @@
  *   - The `cmd` field discriminates a `migrate_db` (branch) target from a fixed
  *     `db_step` target — exactly matching up.sh's chain, where iam-db/ads-adm-db
  *     use `pnpm prisma migrate deploy` and iam-pii-db uses `pnpm prisma db push`,
- *     while the program-hub apps + coach + sis go through the branch.
+ *     while the program-hub apps + coach + sis go through the branch. ONE deliberate
+ *     divergence: surveys-db is a branch target here (up.sh: fixed `db_step`).
  *   - `iam-pii db push` is preserved as its own step, in its manifest order slot.
  *   - `databaseUrlOverride:true` (programs/scheduling/sessions/content/coach_api)
  *     forces `DATABASE_URL` at the mesh postgres (port = 5432 + meshOffset), since
@@ -41,6 +44,13 @@
  * (the VERIFIED schema owner — NOT ads-adm-db). R3 skips any `resetMode:'migrate-reset'`
  * DB for that reason.
  *
+ * OPTIONAL PACKAGE (`MigrateSpec.optionalPackage`): a DB whose owning package may be
+ * ABSENT from the checkout (surveys-db until student-data-system#495 is overlaid) is
+ * SKIPPED with a note when its `migrate.dir` is not on disk — up.sh's `[[ -d $dir ]]`
+ * guard around the surveys-db step. The skip runs BEFORE the branch probe, so an
+ * absent package is never probed or migrated. Only flagged DBs get this tolerance: a missing
+ * iam-db/ads-adm-db dir is a broken checkout and still fails loudly.
+ *
  * PER-PACKAGE DEDUP: a general guard for two DBs sharing one owning `(repo, dir)`
  * package — the first in canonical order migrates, the later same-package DB is
  * skipped (up.sh migrates a package once). No current DB pair trips it (ledger_local
@@ -54,6 +64,8 @@
  * INVARIANT: docker/process IO lives only in `src/runtime/**`; `src/core/**`
  * never imports this and stays pure. Repo/dir/cmd/owner all come from the manifest.
  */
+
+import { existsSync } from 'node:fs';
 
 import { getDb, manifest as defaultManifest } from '../core/manifest/index.js';
 import type { DbId, Manifest, MigrateSpec, RepoKey } from '../core/manifest/index.js';
@@ -77,6 +89,12 @@ export interface MigrateContext {
   runner: Runner;
   /** Read-only probe seam — the `_prisma_migrations` / table-count branch selection. */
   probe: PgProbe;
+  /**
+   * `[[ -d <dir> ]]` predicate for `optionalPackage` DBs (is the owning package
+   * checked out?). Default `fs.existsSync`; tests inject it to drive the skip
+   * fs-free. Consulted ONLY for `optionalPackage` migrate specs.
+   */
+  dirExists?: (path: string) => boolean;
   /** Manifest (defaults to the frozen one). */
   manifest?: Manifest;
 }
@@ -89,7 +107,7 @@ export interface MigrateDbResult {
   ok: boolean;
   /** The exact command run (for reporting), e.g. `pnpm db:deploy`. */
   command?: string;
-  /** Reason the DB was skipped (no-schema / non-postgres / not-provisioned / dup-package). */
+  /** Reason the DB was skipped (no-schema / non-postgres / not-provisioned / dup-package / package-absent). */
   skipped?: string;
 }
 
@@ -187,6 +205,7 @@ export function planMigrate(
 export async function migrateClosure(ctx: MigrateContext): Promise<MigrateResult> {
   const m = ctx.manifest ?? defaultManifest;
   const meshOffset = ctx.meshOffset ?? 0;
+  const dirExists = ctx.dirExists ?? ((p: string) => existsSync(p));
   const results: MigrateDbResult[] = [];
 
   // Iterate in CANONICAL MANIFEST ORDER, not the (arbitrary) closure order —
@@ -223,6 +242,22 @@ export async function migrateClosure(ctx: MigrateContext): Promise<MigrateResult
     if (!repo) {
       results.push({ db: id, branch: null, ok: true, skipped: 'no owning service/repo' });
       continue;
+    }
+
+    // optionalPackage (surveys-db): the owning package may legitimately be absent
+    // from this checkout — skip with a note (up.sh's `[[ -d $dir ]]` guard) rather
+    // than spawn pnpm in a missing cwd. The DB stays provisioned (R2) and empty.
+    if (def.migrate.optionalPackage) {
+      const pkgDir = `${ctx.repoRoots[repo].replace(/\/+$/, '')}/${def.migrate.dir.replace(/^\/+/, '')}`;
+      if (!dirExists(pkgDir)) {
+        results.push({
+          db: id,
+          branch: null,
+          ok: true,
+          skipped: `owning package ${def.migrate.dir} absent from the ${repo} checkout (sector not overlaid) — left unmigrated`,
+        });
+        continue;
+      }
     }
 
     const pkgKey = `${repo}::${def.migrate.dir}`;

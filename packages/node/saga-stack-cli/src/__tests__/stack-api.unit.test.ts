@@ -21,7 +21,7 @@ import { manifest } from '../core/manifest/index.js';
 import type { RepoKey, ServiceId } from '../core/manifest/index.js';
 import { healthProbes } from '../core/probe-plan.js';
 import { composeSeedPlan } from '../core/seed/compose-seed-plan.js';
-import { makeStackApi } from '../stack-api.js';
+import { makeStackApi, seedNoteLines } from '../stack-api.js';
 import type { Runtime } from '../stack-api.js';
 import { stopServices } from '../runtime/index.js';
 import type {
@@ -56,6 +56,7 @@ const REPO_ROOTS = {
   RTSM: '/dev/rtsm',
   FLEEK: '/dev/fleek',
   COACH: '/dev/coach',
+  JANUS: '/dev/janus',
 } as Record<RepoKey, string>;
 
 function ctx(): LaunchContext {
@@ -714,7 +715,8 @@ describe('StackApi.reset — native (M8 R4)', () => {
     expect(truncs.length).toBeGreaterThan(0);
     for (const t of truncs) {
       expect(t.args.slice(0, 3)).toEqual(['exec', 'soa-postgres-1', 'psql']);
-      expect(sqlOf(t)).toContain("tablename <> '_prisma_migrations'");
+      // `NOT IN (…)` so a DB can also spare migration-seeded reference tables.
+      expect(sqlOf(t)).toContain("tablename NOT IN ('_prisma_migrations'");
       expect(sqlOf(t)).toContain('RESTART IDENTITY CASCADE');
     }
     // registry + dev-user re-seed ran (iam-api is in the closure) via the seed path.
@@ -1207,5 +1209,202 @@ describe('StackApi.restart — M9 native bounce (down → vite-clear → up, no 
     const { runtime } = makeRuntime({ serviceStopper: async () => [], stateDir: '/tmp/x' });
     const out = await makeStackApi(manifest, runtime).restart(['iam-api'] as ServiceId[]);
     expect(out.reapedForeign).toBeUndefined();
+  });
+});
+
+describe('StackApi.restartOnly — a per-service restart in a running slot', () => {
+  const STATE = '/tmp/sds-synthetic-s8';
+  const SECRET = { value: 'not-a-real-value', id: 'abc123def456', path: `${STATE}/sessions-read-secret` };
+
+  it('stops JUST the named service (group reap, narrowed) and relaunches JUST it — no vite-clear, no auto-pull, no reset, no seed', async () => {
+    const stopperCalls: { dir: string; only?: readonly string[] }[] = [];
+    const clear = vi.fn(async () => ({ removed: [] }));
+    const git = { fetch: vi.fn(), statusPorcelain: vi.fn(), branchShowCurrent: vi.fn() };
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async (dir, only) => {
+        stopperCalls.push({ dir, only });
+        return [{ id: 'ads-adm-api', pid: 202, outcome: 'term' }];
+      },
+      stateDir: STATE,
+      slot: 0,
+      viteClear: { clear },
+      gitRunner: git as never,
+      autoPull: 'auto',
+      repoDirExists: () => true,
+    });
+    const out = await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+
+    expect(stopperCalls).toEqual([{ dir: STATE, only: ['ads-adm-api'] }]);
+    expect(fakes.launches.map((s) => s.id)).toEqual(['ads-adm-api']);
+    expect(out.survivors).toEqual([]);
+    expect(out.up?.ok).toBe(true);
+    // Nothing shared was touched: no cache cleared, no checkout pulled (even at slot 0), nothing delegated.
+    expect(clear).not.toHaveBeenCalled();
+    expect(out.up?.autoPull).toBeUndefined();
+    expect(git.fetch).not.toHaveBeenCalled();
+    expect(fakes.stopped).toEqual([]);
+    expect(fakes.delegated).toEqual([]);
+  });
+
+  it('a reader restarted WITHOUT sessions-api still gets the slot’s EXISTING read secret — none is generated', async () => {
+    const generate = vi.fn(() => SECRET);
+    const existing = vi.fn(() => SECRET);
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      sessionsReadSecret: generate,
+      sessionsReadSecretExisting: existing,
+    });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+
+    const spec = fakes.launches[0]!;
+    expect(spec.env.SESSIONS_READ_SECRET).toBe(SECRET.value);
+    expect(spec.env.SAGA_STACK_SESSIONS_READ_SECRET_ID).toBe(SECRET.id);
+    expect(spec.adoptEnv).toContain('SAGA_STACK_SESSIONS_READ_SECRET_ID');
+    expect(existing).toHaveBeenCalledTimes(1);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('a slot with no read secret: the reader is relaunched without one, as it was', async () => {
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      sessionsReadSecret: () => SECRET,
+      sessionsReadSecretExisting: () => undefined,
+    });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect('SESSIONS_READ_SECRET' in fakes.launches[0]!.env).toBe(false);
+  });
+
+  it('a plain up of a reader alone is unchanged: no secret without sessions-api in the launch set', async () => {
+    const { runtime, fakes } = makeRuntime({ sessionsReadSecret: () => SECRET, sessionsReadSecretExisting: () => SECRET });
+    await makeStackApi(manifest, runtime).up(['ads-adm-api'] as ServiceId[]);
+    expect('SESSIONS_READ_SECRET' in fakes.launches[0]!.env).toBe(false);
+  });
+
+  it('the foreign sweep covers ONLY the named services’ ports at this slot', async () => {
+    const find = vi.fn(async () => []);
+    const reap = vi.fn(async () => []);
+    const { runtime } = makeRuntime({ serviceStopper: async () => [], stateDir: STATE, slot: 8, foreignProcs: { find, reap } });
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    const arg = (find.mock.calls[0] as unknown[])[0] as { stateDir: string; services: ServiceId[]; portOverrides: Record<string, number> };
+    expect(arg.services).toEqual(['ads-adm-api']);
+    expect(arg.stateDir).toBe(STATE);
+    expect(arg.portOverrides['ads-adm-api']).toBe(deriveInstance({ slot: 8 }).portOverrides['ads-adm-api']);
+    expect(reap).not.toHaveBeenCalled();
+  });
+
+  it('a survivor blocks the relaunch: nothing is launched over a process that still holds the port', async () => {
+    const { runtime, fakes } = makeRuntime({
+      serviceStopper: async () => [{ id: 'ads-adm-api', pid: 202, outcome: 'alive' }],
+      stateDir: STATE,
+    });
+    const out = await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(out.survivors).toEqual(['ads-adm-api']);
+    expect(out.up).toBeUndefined();
+    expect(fakes.launches).toEqual([]);
+
+    const foreign = { id: 'ads-adm-api', port: 5805, pid: 9, pgid: 9, command: 'node', killed: false };
+    const second = makeRuntime({
+      serviceStopper: async () => [],
+      stateDir: STATE,
+      foreignProcs: { find: async () => [foreign] as never, reap: async () => [foreign] as never },
+    });
+    const out2 = await makeStackApi(manifest, second.runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(out2.survivors).toEqual(['ads-adm-api']);
+    expect(second.fakes.launches).toEqual([]);
+  });
+
+  it('without a stopper seam it falls back to the launcher’s by-id stop — still only the named ids', async () => {
+    const { runtime, fakes } = makeRuntime();
+    await makeStackApi(manifest, runtime).restartOnly(['ads-adm-api'] as ServiceId[]);
+    expect(fakes.stopped).toEqual(['ads-adm-api']);
+    expect(fakes.launches.map((s) => s.id)).toEqual(['ads-adm-api']);
+  });
+});
+
+describe('StackApi.seed — the programs projection warm-up steps', () => {
+  const WARM_UP = ['programs-scope-edges-backfill', 'programs-school-mapping-snapshot'];
+  const ACTIVE = new Set<ServiceId>(['iam-api', 'programs-api', 'authz-api']);
+  const warmUpPlan = () => {
+    const plan = composeSeedPlan({ profile: 'roster' }, ACTIVE, new Set<ServiceId>());
+    return { offline: [], online: plan.online.filter((s) => WARM_UP.includes(s.id)), skipped: [] };
+  };
+
+  it('runs programs-api’s two backfills from ITS checkout, with the env programs-api gets in this slot plus the apply switch', async () => {
+    const slot = deriveInstance({ slot: 8 });
+    const launchContext = defaultLaunchContext({
+      repoRoots: REPO_ROOTS,
+      vendorDir: '/dev/vendor',
+      portOverrides: slot.portOverrides,
+      meshOffset: slot.meshOffset,
+    });
+    const { runtime, fakes } = makeRuntime({ launchContext, slot: 8, meshOffset: slot.meshOffset, repoDirExists: () => true });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+
+    expect(res).toMatchObject({ ok: true, ran: { offline: [], online: WARM_UP }, skipped: [] });
+    expect(res.warnings).toBeUndefined();
+    expect(fakes.runs.map((r) => [r.command, ...r.args].join(' '))).toEqual([
+      'node dist/prisma/backfill-scope-edges-cli.js',
+      'node dist/prisma/backfill-school-mapping-snapshot-cli.js --consumer-ready --allow-empty',
+    ]);
+    for (const run of fakes.runs) {
+      // programs-api's checkout (PROGRAM_HUB) — not the owner authz-api's repo.
+      expect(run.cwd).toBe(`${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api`);
+      // Slot 8's OWN programs database and broker: exactly what the service was launched with.
+      expect(run.env?.DATABASE_URL).toContain(`:${5432 + slot.meshOffset}/`);
+      expect(run.env?.DATABASE_URL).toContain('programs');
+      expect(run.env?.RABBITMQ_URL).toContain(`:${5672 + slot.meshOffset}`);
+      expect(run.env?.IAM_API_URL).toBe(`http://localhost:${slot.portOverrides['iam-api']}`);
+      expect(run.env?.BACKFILL_APPLY).toBe('true');
+      expect(run.env?.EXEC_ENV).toBe('development');
+      // Never the mock switch beside EXEC_ENV (programs-api's gate refuses to load): both keys empty.
+      expect(run.env?.SAGA_LOCAL_SERVICE_IDENTITY).toBe('');
+      expect(run.env?.SAGA_LOCAL_BIND_HOST).toBe('');
+      expect(run.env && 'ALLOW_PROD_BACKFILL' in run.env).toBe(false);
+    }
+  });
+
+  it('a checkout WITHOUT the script: the step is skipped with a message — nothing is run, nothing fails', async () => {
+    const missing = 'dist/prisma/backfill-school-mapping-snapshot-cli.js';
+    const { runtime, fakes } = makeRuntime({ repoDirExists: (p) => !p.endsWith(missing) });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+
+    expect(res.ok).toBe(true);
+    expect(res.ran.online).toEqual(['programs-scope-edges-backfill']);
+    expect(fakes.runs).toHaveLength(1);
+    expect(res.skipped).toEqual([
+      {
+        id: 'programs-school-mapping-snapshot',
+        service: 'authz-api',
+        reason: 'script-absent',
+        detail: `${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api/${missing} is not in the checkout (not built, or the checkout predates it) — step not run`,
+      },
+    ]);
+    expect(seedNoteLines(res)).toEqual([
+      `seed skipped: programs-school-mapping-snapshot — ${REPO_ROOTS.PROGRAM_HUB}/apps/node/programs-api/${missing} is not in the checkout (not built, or the checkout predates it) — step not run`,
+    ]);
+  });
+
+  it('a backfill that exits non-zero does not fail the seed, and is no longer silent', async () => {
+    const { runtime } = makeRuntime({
+      repoDirExists: () => true,
+      runner: { async run(spec: ScriptInvocation): Promise<RunResult> { return { code: spec.args.includes('--consumer-ready') ? 1 : 0 }; } },
+    });
+    const res = await makeStackApi(manifest, runtime).seed(warmUpPlan());
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toEqual([{ id: 'programs-school-mapping-snapshot', code: 1 }]);
+    expect(seedNoteLines(res)).toEqual(['⚠ seed step programs-school-mapping-snapshot exited 1 (non-fatal, continued)']);
+  });
+
+  it('idempotent by construction: a second run issues the same two commands and nothing else', async () => {
+    const { runtime, fakes } = makeRuntime({ repoDirExists: () => true });
+    const api = makeStackApi(manifest, runtime);
+    await api.seed(warmUpPlan());
+    await api.seed(warmUpPlan());
+    expect(fakes.runs).toHaveLength(4);
+    expect(fakes.runs.slice(2).map((r) => r.args)).toEqual(fakes.runs.slice(0, 2).map((r) => r.args));
+    // Snapshot re-emits only: no reset, truncate or seed command is among them.
+    expect(fakes.runs.every((r) => r.command === 'node' && /backfill-(scope-edges|school-mapping-snapshot)-cli\.js$/.test(r.args[0]!))).toBe(true);
   });
 });

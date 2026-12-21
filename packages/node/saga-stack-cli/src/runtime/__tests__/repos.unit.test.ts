@@ -21,6 +21,9 @@ describe('REPO_ENV_VAR', () => {
       qboard: 'QBOARD',
       rtsm: 'RTSM',
       fleek: 'FLEEK',
+      janus: 'JANUS',
+      wootmath: 'WOOTMATH',
+      vishnu: 'VISHNU',
     });
   });
 });

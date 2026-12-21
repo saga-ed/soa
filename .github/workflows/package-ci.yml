@@ -1,0 +1,662 @@
+name: Package CI
+
+# PR CI for publishable packages. Layered matrix:
+# 1. calculate-dependency-layers: groups @saga-ed workspace packages into dependency layers
+# 2. test-and-lint-layer-N: layers run in sequence, packages within a layer run in parallel
+# Publishing is manual: see publish-codeartifact.yml.
+
+on:
+  pull_request:
+    paths:
+      - "packages/**"
+      - "build-tools/**"
+      - "turbo.json"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/package-ci.yml"
+
+concurrency:
+  group: package-ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "9.0.0"
+  AWS_REGION: us-west-2
+  CODEARTIFACT_DOMAIN: saga
+  CODEARTIFACT_OWNER: "531314149529"
+
+permissions:
+  id-token: write # OIDC for CodeArtifact install auth
+  contents: read
+
+jobs:
+  detect-changes:
+    name: Detect Changed Packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed-packages: ${{ steps.get-changed-packages.outputs.packages }}
+      has-changes: ${{ steps.get-changed-packages.outputs.has-changes }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get changed packages using Turborepo
+        id: get-changed-packages
+        run: |
+          set -eo pipefail
+
+          # Every package, as a compact JSON array; PR CI tests all of them.
+          ALL_PACKAGES=$(find packages -name "package.json" -exec dirname {} \; | sed 's|packages/||' | jq -R -s -c 'split("\n")[:-1]')
+
+          CHANGED_PACKAGES="$ALL_PACKAGES"
+
+          echo "Changed packages: $CHANGED_PACKAGES"
+          echo "packages=$CHANGED_PACKAGES" >> $GITHUB_OUTPUT
+
+          # Check if we have any changes
+          if [ "$CHANGED_PACKAGES" != "[]" ] && [ "$CHANGED_PACKAGES" != '[""]' ]; then
+            echo "has-changes=true" >> $GITHUB_OUTPUT
+            echo "Found changes in packages"
+          else
+            echo "has-changes=false" >> $GITHUB_OUTPUT
+            echo "No package changes detected"
+          fi
+
+  calculate-dependency-layers:
+    name: Calculate Package Dependency Layers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has-changes == 'true'
+    outputs:
+      layer-0: ${{ steps.calc-layers.outputs.layer-0 }}
+      layer-1: ${{ steps.calc-layers.outputs.layer-1 }}
+      layer-2: ${{ steps.calc-layers.outputs.layer-2 }}
+      layer-3: ${{ steps.calc-layers.outputs.layer-3 }}
+      total-layers: ${{ steps.calc-layers.outputs.total-layers }}
+      package-map: ${{ steps.calc-layers.outputs.package-map }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Calculate dependency layers
+        id: calc-layers
+        run: |
+          set -e
+
+          CHANGED_PACKAGES='${{ needs.detect-changes.outputs.changed-packages }}'
+          echo "Calculating dependency layers for: $CHANGED_PACKAGES"
+
+            # Run the dependency analysis script
+            node .github/scripts/analyze-deps.mjs "$CHANGED_PACKAGES" >> $GITHUB_OUTPUT
+
+          # Debug output
+          echo "=== Dependency Layers ==="
+          cat $GITHUB_OUTPUT
+          echo "========================"
+
+  # Layer 0: Base packages with no workspace dependencies
+  test-and-lint-layer-0:
+    name: Test and Lint Layer 0 (Base Packages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: calculate-dependency-layers
+    if: needs.calculate-dependency-layers.outputs.layer-0 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.calculate-dependency-layers.outputs.layer-0) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get actual package name
+        id: pkg
+        run: |
+          PKG_NAME=$(node -p "require('./packages/${{ matrix.package }}/package.json').name")
+          echo "name=$PKG_NAME" >> $GITHUB_OUTPUT
+          echo "Package: $PKG_NAME"
+
+      - name: Sanitize package name for artifacts
+        id: safe-name
+        run: echo "name=$(echo '${{ matrix.package }}' | tr '/' '-')" >> $GITHUB_OUTPUT
+
+      - name: Run lint for affected packages
+        run: pnpm turbo run lint --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run type checking for affected packages
+        run: pnpm turbo run check-types --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Build affected packages (includes dependencies)
+        run: pnpm turbo run build --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run tests for affected packages
+        run: |
+          pnpm turbo run test --filter=${{ steps.pkg.outputs.name }}... -- --reporter=json --outputFile=$GITHUB_WORKSPACE/test-results-${{ steps.safe-name.outputs.name }}.json
+
+      - name: Upload test results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-${{ steps.safe-name.outputs.name }}
+          path: ${{ github.workspace }}/test-results-${{ steps.safe-name.outputs.name }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Layer 1: Packages that depend only on Layer 0
+  test-and-lint-layer-1:
+    name: Test and Lint Layer 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [calculate-dependency-layers, test-and-lint-layer-0]
+    if: needs.calculate-dependency-layers.outputs.layer-1 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.calculate-dependency-layers.outputs.layer-1) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get actual package name
+        id: pkg
+        run: |
+          PKG_NAME=$(node -p "require('./packages/${{ matrix.package }}/package.json').name")
+          echo "name=$PKG_NAME" >> $GITHUB_OUTPUT
+          echo "Package: $PKG_NAME"
+
+      - name: Sanitize package name for artifacts
+        id: safe-name
+        run: echo "name=$(echo '${{ matrix.package }}' | tr '/' '-')" >> $GITHUB_OUTPUT
+
+      - name: Run lint for affected packages
+        run: pnpm turbo run lint --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run type checking for affected packages
+        run: pnpm turbo run check-types --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Build affected packages (includes dependencies)
+        run: pnpm turbo run build --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run tests for affected packages
+        run: |
+          pnpm turbo run test --filter=${{ steps.pkg.outputs.name }}... -- --reporter=json --outputFile=$GITHUB_WORKSPACE/test-results-${{ steps.safe-name.outputs.name }}.json
+
+      - name: Upload test results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-${{ steps.safe-name.outputs.name }}
+          path: ${{ github.workspace }}/test-results-${{ steps.safe-name.outputs.name }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Layer 2: Packages that depend on Layer 0 and/or Layer 1
+  test-and-lint-layer-2:
+    name: Test and Lint Layer 2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [calculate-dependency-layers, test-and-lint-layer-1]
+    if: needs.calculate-dependency-layers.outputs.layer-2 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.calculate-dependency-layers.outputs.layer-2) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get actual package name
+        id: pkg
+        run: |
+          PKG_NAME=$(node -p "require('./packages/${{ matrix.package }}/package.json').name")
+          echo "name=$PKG_NAME" >> $GITHUB_OUTPUT
+          echo "Package: $PKG_NAME"
+
+      - name: Sanitize package name for artifacts
+        id: safe-name
+        run: echo "name=$(echo '${{ matrix.package }}' | tr '/' '-')" >> $GITHUB_OUTPUT
+
+      - name: Run lint for affected packages
+        run: pnpm turbo run lint --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run type checking for affected packages
+        run: pnpm turbo run check-types --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Build affected packages (includes dependencies)
+        run: pnpm turbo run build --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run tests for affected packages
+        run: |
+          pnpm turbo run test --filter=${{ steps.pkg.outputs.name }}... -- --reporter=json --outputFile=$GITHUB_WORKSPACE/test-results-${{ steps.safe-name.outputs.name }}.json
+
+      - name: Upload test results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-${{ steps.safe-name.outputs.name }}
+          path: ${{ github.workspace }}/test-results-${{ steps.safe-name.outputs.name }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Layer 3: Packages that depend on previous layers
+  test-and-lint-layer-3:
+    name: Test and Lint Layer 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [calculate-dependency-layers, test-and-lint-layer-2]
+    if: needs.calculate-dependency-layers.outputs.layer-3 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.calculate-dependency-layers.outputs.layer-3) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get actual package name
+        id: pkg
+        run: |
+          PKG_NAME=$(node -p "require('./packages/${{ matrix.package }}/package.json').name")
+          echo "name=$PKG_NAME" >> $GITHUB_OUTPUT
+          echo "Package: $PKG_NAME"
+
+      - name: Sanitize package name for artifacts
+        id: safe-name
+        run: echo "name=$(echo '${{ matrix.package }}' | tr '/' '-')" >> $GITHUB_OUTPUT
+
+      - name: Run lint for affected packages
+        run: pnpm turbo run lint --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run type checking for affected packages
+        run: pnpm turbo run check-types --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Build affected packages (includes dependencies)
+        run: pnpm turbo run build --filter=${{ steps.pkg.outputs.name }}...
+
+      - name: Run tests for affected packages
+        run: |
+          pnpm turbo run test --filter=${{ steps.pkg.outputs.name }}... -- --reporter=json --outputFile=$GITHUB_WORKSPACE/test-results-${{ steps.safe-name.outputs.name }}.json
+
+      - name: Upload test results
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-${{ steps.safe-name.outputs.name }}
+          path: ${{ github.workspace }}/test-results-${{ steps.safe-name.outputs.name }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # event-stats is currently layer 4, beyond the legacy layer matrix above.
+  event-stats-contract:
+    name: Event statistics contract and pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get CodeArtifact auth token
+        run: |
+          CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+            --domain ${{ env.CODEARTIFACT_DOMAIN }} \
+            --domain-owner ${{ env.CODEARTIFACT_OWNER }} \
+            --query authorizationToken \
+            --output text)
+          echo "::add-mask::$CODEARTIFACT_AUTH_TOKEN"
+          echo "CODEARTIFACT_AUTH_TOKEN=$CODEARTIFACT_AUTH_TOKEN" >> $GITHUB_ENV
+
+      - name: Configure CodeArtifact registry
+        run: |
+          pnpm config set //saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken $CODEARTIFACT_AUTH_TOKEN
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @saga-ed/soa-event-stats... --filter @saga-ed/saga-stack-cli... --filter @saga-ed/soa-event-integration-tests...
+
+      - name: Build event statistics and dependencies
+        run: pnpm --filter @saga-ed/soa-event-stats... run build
+
+      - name: Check event package types
+        run: pnpm --filter @saga-ed/soa-event-consumer --filter @saga-ed/soa-event-outbox --filter @saga-ed/soa-event-stats check-types
+
+      - name: Lint event statistics
+        run: pnpm --filter @saga-ed/soa-event-stats lint
+
+      - name: Test event boundaries and contract
+        run: pnpm --filter @saga-ed/soa-event-consumer --filter @saga-ed/soa-event-outbox --filter @saga-ed/soa-event-stats test
+
+      # Adopters may force Zod 3 (program-hub pnpm.overrides); the contract must load there too (gh_536 d8).
+      - name: Test event statistics contract under Zod 3
+        run: pnpm --filter @saga-ed/soa-event-stats test:zod3
+
+      - name: Test Postgres and RabbitMQ pipeline
+        run: pnpm --filter @saga-ed/soa-event-stats test:int
+
+      # Real-broker proof that a connection killed mid-batch never leaves a row marked published without an ack.
+      # Only this file: the rest of event-integration-tests spawns services and is not run in CI.
+      - name: Test outbox publisher confirms against a real broker
+        run: |
+          pnpm --filter @saga-ed/soa-event-integration-tests^... run build
+          pnpm --filter @saga-ed/soa-event-integration-tests exec vitest run --config vitest.int.config.ts src/__tests__/outbox-publisher-confirms.int.test.ts
+
+      # ss (saga-stack-cli) dist/runtime/mesh-view.js and dist/core/derive-instance.js are loaded
+      # at runtime by the saga-ed/vishnu checkout (VISHNU_SOA_ROOT), so keep building and testing them here.
+      - name: Build and test saga-stack-cli
+        run: |
+          pnpm --filter @saga-ed/saga-stack-cli build
+          pnpm --filter @saga-ed/saga-stack-cli test
+
+
+  # PR Test Summary - Posts test results as a PR comment
+  pr-test-summary:
+    name: PR Test Summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [test-and-lint-layer-0, test-and-lint-layer-1, test-and-lint-layer-2, test-and-lint-layer-3]
+    if: github.event_name == 'pull_request' && always()
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Download all test results
+        uses: actions/download-artifact@v5
+        with:
+          pattern: test-results-*
+          path: test-results
+          merge-multiple: true
+
+      - name: List downloaded artifacts
+        run: |
+          echo "Downloaded test results:"
+          ls -la test-results/ 2>/dev/null || echo "No test results directory"
+          find test-results -name "*.json" 2>/dev/null || echo "No JSON files found"
+
+      - name: Post PR Comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const script = require('./.github/scripts/post-test-summary.cjs');
+            await script({ github, context, core });

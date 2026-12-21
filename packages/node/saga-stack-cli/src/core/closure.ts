@@ -28,7 +28,7 @@
  * would wrongly resolve transcripts-api), so the gate dispatches per service id.
  */
 
-import { AUTHZ_IDS, PLAYBACK_IDS, STAFF_ADMIN_IDS } from './bundles.js';
+import { WOOTMATH_IDS, AUTHZ_IDS, JANUS_MOCK_IDS, PLAYBACK_IDS, STAFF_ADMIN_IDS, VISHNU_IDS } from './bundles.js';
 import { launchOrder } from './launch-order.js';
 import type { DbId, Manifest, MeshId, ServiceId } from './manifest/index.js';
 
@@ -44,12 +44,18 @@ export interface Closure {
 }
 
 export interface ClosureOpts {
+  /** Keep the optional Woot Math application services. */
+  withWootmath?: boolean;
   /** Keep `optional:true` playback services (transcripts/insights/chat). */
   withPlayback?: boolean;
   /** Keep the `optional:true` `authz-sync` service. */
   withAuthz?: boolean;
   /** Keep the `optional:true` staff-admin console pair (SPA + its BFF). */
   withStaffAdmin?: boolean;
+  /** Keep the `optional:true` `janus-mock-signer` service. */
+  withJanusMock?: boolean;
+  /** Keep the optional local synthetic mesh viewer. */
+  withVishnu?: boolean;
   /**
    * Whether to traverse `depKind: 'browser'` edges (default `true`).
    *
@@ -77,6 +83,7 @@ export function computeClosure(
   const withPlayback = opts.withPlayback ?? false;
   const withAuthz = opts.withAuthz ?? false;
   const withStaffAdmin = opts.withStaffAdmin ?? false;
+  const withJanusMock = opts.withJanusMock ?? false;
   const followBrowserEdges = opts.followBrowserEdges ?? true;
 
   // Each optional service is admitted by its OWN flag — never a blanket OR of
@@ -94,9 +101,12 @@ export function computeClosure(
   // closure (exit 0, no error) until someone noticed. An unmapped id now THROWS,
   // which surfaces at the first test that touches it rather than in the field.
   const admitsOptional = (id: ServiceId): boolean => {
+    if (WOOTMATH_IDS.includes(id)) return opts.withWootmath ?? false;
     if (PLAYBACK_IDS.includes(id)) return withPlayback;
     if (AUTHZ_IDS.includes(id)) return withAuthz;
     if (STAFF_ADMIN_IDS.includes(id)) return withStaffAdmin;
+    if (JANUS_MOCK_IDS.includes(id)) return withJanusMock;
+    if (VISHNU_IDS.includes(id)) return opts.withVishnu ?? false;
     throw new Error(
       `closure: optional service '${id}' has no opt-in flag — add it to a BUNDLES entry ` +
         `(and its *_IDS export), or it will silently resolve an empty closure.`,

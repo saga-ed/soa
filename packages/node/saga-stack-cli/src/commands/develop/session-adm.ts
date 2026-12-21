@@ -1,6 +1,6 @@
 /**
  * `saga-stack develop session-adm` — the live SESSION-attendance ADM demo as a
- * durable concierge (gh session-adm plan, claude/projects/ss-develop-session-adm-plan.md).
+ * durable concierge (gh session-adm plan, docs/history/ss-develop-session-adm/plan.md).
  *
  * Promotes saga-dash's `telemetry-demo-multi.sh` into the `develop` family: a
  * tutor (alex.tutor) + Alex's 3 pod-A students (ann.lee / cara.diaz / gina.park)
@@ -63,6 +63,7 @@
  *   node bin/dev.js develop session-adm --refresh-snapshot
  */
 
+import { TUNNEL_ATTACHED_NOTICE } from '../../core/service-identity.js';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import type { WorkspaceFlags } from '../../base-command.js';
@@ -178,6 +179,11 @@ export default class DevelopSessionAdm extends BaseCommand {
     return true;
   }
 
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
   async run(): Promise<void> {
     const { argv, flags } = await this.parse(DevelopSessionAdm);
     const passthrough = argv as string[];
@@ -254,6 +260,11 @@ export default class DevelopSessionAdm extends BaseCommand {
       coachWebFs: this.getCoachWebFs(),
       prober: this.getProber(),
       runner: this.getRunner(),
+      // qboard#967 / soa#605: the same read-secret store and tunnel state `stack up` wires.
+      slotSecretStore: this.getSlotSecretStore(),
+      tunnelAttached: this.tunnelAttached(profile.slot),
+      mockExposure: this.getMockExposureProbe(),
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       // Native-prep seams: R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed — required for a slot > 0 bring-up (mirrors connect).
       pgProbe: this.getPgProbe(),
@@ -267,6 +278,8 @@ export default class DevelopSessionAdm extends BaseCommand {
       this.runScript(plan, flags as WorkspaceFlags, { propagateExit: false });
 
     const { runtime } = buildStackContext(flags, seams, delegate, profile);
+    // soa#605: a tunnel this run did not ask for is attached — say the mock verifier is off.
+    if (runtime.launchContext.tunnelAttached && !runtime.tunnel) this.warn(TUNNEL_ATTACHED_NOTICE);
     const api = makeStackApi(serviceManifest, runtime);
 
     // ── 1. stack down (unless --reuse) — LOAD-BEARING (script step 1): an

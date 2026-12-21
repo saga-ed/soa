@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import type { EnvIdentity } from '@saga-ed/soa-env';
 import {
   mountReadinessRoutes,
   type ReadinessRouter,
@@ -141,5 +142,103 @@ describe('mountReadinessRoutes', () => {
     expect(body.status).toBe('not ready');
     // a throw lands as not-ready with detail 'error' (distinct from 'timeout')
     expect(body.checks.kms).toEqual({ ready: false, detail: 'error' });
+  });
+
+  // Superset guard, mirrors mountHealthRoutes' own: with no deploy env, the
+  // output is byte-identical to the pre-identity contract, so a repin is a
+  // no-op until a consumer actually deploys.
+  it('superset: with no deploy env, the output is unchanged from the pre-identity contract', async () => {
+    const { app, call } = fakeApp();
+    mountReadinessRoutes(app, { probes: { iamDb: async () => ok() } });
+    expect(await call('/health/live')).toEqual({ code: 200, body: { status: 'ok' } });
+    const { code, body } = await call('/health/ready');
+    expect(code).toBe(200);
+    expect(body).toEqual({ status: 'ready', checks: { iamDb: ok() } });
+  });
+});
+
+describe('build identity on the readiness pair', () => {
+  it('surfaces identity on both /health/live and /health/ready when the deploy env is present', async () => {
+    const { app, call } = fakeApp();
+    const env = {
+      DD_VERSION: 'abc123',
+      EXEC_ENV: 'prod',
+      OTEL_RESOURCE_ATTRIBUTES: 'deployment.identifier=green',
+    };
+    vi.stubGlobal('process', { env });
+    try {
+      mountReadinessRoutes(app, { probes: { iamDb: async () => ok() } });
+      const live = await call('/health/live');
+      expect(live.body).toEqual({
+        status: 'ok',
+        colour: 'green',
+        version: 'abc123',
+        environment: 'prod',
+      });
+      const ready = await call('/health/ready');
+      expect(ready.body).toMatchObject({ colour: 'green', version: 'abc123', environment: 'prod' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports identity on the not-ready (503) branch too, so a sick colour still identifies itself', async () => {
+    const { app, call } = fakeApp();
+    const env = { OTEL_RESOURCE_ATTRIBUTES: 'deployment.identifier=blue' };
+    vi.stubGlobal('process', { env });
+    try {
+      mountReadinessRoutes(app, { probes: { iamDb: async () => down() } });
+      const { code, body } = await call('/health/ready');
+      expect(code).toBe(503);
+      expect(body).toMatchObject({ status: 'not ready', colour: 'blue' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('identity option', () => {
+  const identity: EnvIdentity = {
+    profile: 'dev',
+    lane: 'mirror',
+    telemetryEnv: 'mirror',
+    account: { kind: 'dev', id: '396913734878' },
+    row: 'R2-lane',
+  };
+
+  it('threads identity into live, ready, not-ready, draining and deep bodies without account.id or row', async () => {
+    vi.stubGlobal('process', { env: {} });
+    try {
+      let draining = false;
+      const { app, call } = fakeApp();
+      mountReadinessRoutes(app, {
+        probes: { db: async () => ({ ready: false, detail: 'error' }) },
+        deepProbes: { db: async () => ({ ready: true, detail: 'ok' }) },
+        isDraining: () => draining,
+        identity,
+      });
+      const want = { profile: 'dev', lane: 'mirror', telemetryEnv: 'mirror', accountKind: 'dev' };
+      for (const path of ['/health/live', '/health/ready', '/health/deep']) {
+        const { body } = await call(path);
+        expect(body).toMatchObject(want);
+        expect(JSON.stringify(body)).not.toContain('396913734878');
+        expect(JSON.stringify(body)).not.toContain('R2-lane');
+      }
+      draining = true;
+      expect((await call('/health/ready')).body).toMatchObject({ status: 'draining', ...want });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('without identity the body has no identity fields', async () => {
+    vi.stubGlobal('process', { env: {} });
+    try {
+      const { app, call } = fakeApp();
+      mountReadinessRoutes(app, { probes: {} });
+      expect((await call('/health/live')).body).toEqual({ status: 'ok' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

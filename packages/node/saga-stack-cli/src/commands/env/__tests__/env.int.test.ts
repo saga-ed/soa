@@ -13,6 +13,7 @@
 
 import { Config } from '@oclif/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { STORES } from '../../../core/env/index.js';
 import { BaseCommand } from '../../../base-command.js';
 import type { EnvAws, EnvPsql, PortForwardHandle, PortForwardRequest } from '../../../runtime/index.js';
 import EnvConnect from '../connect.js';
@@ -106,6 +107,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -229,8 +231,12 @@ describe('env discover — SSM walk + jump host', () => {
     expect(text()).toContain('/shared/infra/dev/mongodb-hosts');
     expect(text()).not.toContain('app-alb-443-listener-arn');
     expect(text()).toContain('jump host: i-0abc');
-    expect(ec2NameTagFilters()).toEqual(['Name=tag:Name,Values=dev-shared-ecs-instance']);
+    expect(ec2NameTagFilters()).toEqual([
+      'Name=tag:Name,Values=dev-shared-ecs-instance',
+      'Name=tag:Name,Values=dev-db-jump-host',
+    ]);
     expect(text()).toContain('tag Name=dev-shared-ecs-instance');
+    expect(text()).toContain('db jump host: ✗ missing');
   });
 
   it('--env prod walks the PROD root and filters EC2 by the PROD jump-host tag', async () => {
@@ -251,7 +257,10 @@ describe('env discover — SSM walk + jump host', () => {
     await expect(EnvDiscover.run(['--env', 'prod'], config)).resolves.toBeUndefined();
 
     expect(text()).toContain('/shared/infra/prod/postgres-endpoint');
-    expect(ec2NameTagFilters()).toEqual(['Name=tag:Name,Values=prod-shared-ecs-instance']);
+    expect(ec2NameTagFilters()).toEqual([
+      'Name=tag:Name,Values=prod-shared-ecs-instance',
+      'Name=tag:Name,Values=prod-db-jump-host',
+    ]);
     expect(text()).toContain('jump host: i-0prodjump');
     expect(text()).toContain('tag Name=prod-shared-ecs-instance');
     // Prod declares ONE discovery root — dev's legacy roots must not leak in.
@@ -266,9 +275,9 @@ describe('env connect — task-definition resolution + tunnel', () => {
     if (args[1] === 'describe-services') {
       const cluster = args[args.indexOf('--cluster') + 1];
       const service = args[args.indexOf('--services') + 1];
-      if (service === 'rostering-iam-api-main' && cluster === 'dev-shared-arm') return 'arn:td/iam:251';
-      if (service === 'sds-ads-adm-api-main' && cluster === 'dev-shared') return 'arn:td/adsadm:26';
-      return null; // oclif --query yields null for a missing service
+      if (service === 'rostering-iam-api-main' && cluster === 'dev-shared-arm') return [[service, 'ACTIVE', 1, 1, 'arn:td/iam:251']];
+      if (service === 'sds-ads-adm-api-main' && cluster === 'dev-shared') return [[service, 'ACTIVE', 1, 1, 'arn:td/adsadm:26']];
+      return []; // no ACTIVE match
     }
     if (args[1] === 'describe-task-definition') {
       const td = args[args.indexOf('--task-definition') + 1];
@@ -301,7 +310,6 @@ describe('env connect — task-definition resolution + tunnel', () => {
     if (args[0] === 'servicediscovery') {
       return { Instances: [{ Attributes: { AWS_INSTANCE_IPV4: '10.3.0.9', AWS_INSTANCE_PORT: '5440' } }] };
     }
-    if (args[0] === 'ec2' && args.some((a) => a.includes('private-ip-address'))) return ['i-0dbhost'];
     if (args[0] === 'ec2') return args.includes('Name=tag:Name,Values=dev-shared-ecs-instance') ? ['i-0jump'] : [];
     if (args[1] === 'describe-instance-information') return ['i-0jump'];
     return null;
@@ -312,15 +320,15 @@ describe('env connect — task-definition resolution + tunnel', () => {
 
     await expect(EnvConnect.run(['iam', '--print-only'], config)).resolves.toBeUndefined();
 
-    expect(text()).toContain('service candidate dev-shared-arm/rostering-iam-api-main: arn:td/iam:251');
+    expect(text()).toContain('service candidate dev-shared-arm/rostering-iam-api-main: 1/1 running');
     expect(text()).toContain('rostering-iam-canonical.dbs-v2.local:5440/rostering-iam-canonical');
-    // .dbs-v2.local ⇒ the CloudMap route via the container's own host instance.
-    expect(text()).toContain('db-host i-0dbhost (CloudMap rostering-iam-canonical, local dial :5440)');
+    // .dbs-v2.local ⇒ CloudMap resolves the container; the jump host dials it.
+    expect(text()).toContain('jump host i-0jump → 10.3.0.9:5440 (CloudMap rostering-iam-canonical)');
     expect(text()).toContain('DATABASE_URL=postgres://postgres_admin:p%40ss@127.0.0.1:15432/rostering-iam-canonical');
     expect(portForwards).toHaveLength(0);
   });
 
-  it('resolves a split POSTGRES_* service (second cluster) and tunnels via the db-host with a local dial', async () => {
+  it('resolves a split POSTGRES_* service (second cluster) and tunnels via the jump host to the container', async () => {
     installEnvAws(awsForConnect);
 
     await expect(EnvConnect.run(['ads-adm', '--local-port', '15433'], config)).resolves.toBeUndefined();
@@ -328,8 +336,8 @@ describe('env connect — task-definition resolution + tunnel', () => {
     expect(text()).toContain('service candidate dev-shared-arm/sds-ads-adm-api-main: not found');
     expect(portForwards).toEqual([
       {
-        target: 'i-0dbhost',
-        host: '127.0.0.1',
+        target: 'i-0jump',
+        host: '10.3.0.9',
         remotePort: 5440, // the CloudMap-registered port wins over the env var
         localPort: 15433,
         region: 'us-west-2',
@@ -342,14 +350,15 @@ describe('env connect — task-definition resolution + tunnel', () => {
   it('a service deployed on neither cluster is a hard error naming both', async () => {
     installEnvAws((args) => (args[1] === 'describe-services' ? null : ['i-0jump']));
 
-    await expect(EnvConnect.run(['coach'], config)).rejects.toThrow(/not found in dev-shared-arm or dev-shared/);
+    await expect(EnvConnect.run(['coach'], config)).rejects.toThrow(/no ACTIVE ECS service among coach-coach-api-main, coach-coach-api-blue, coach-coach-api-green in dev-shared-arm or dev-shared/);
     expect(portForwards).toHaveLength(0);
   });
 
-  it('--host skips task-def resolution but still routes .dbs-v2.local via CloudMap', async () => {
+  it('--host skips task-def resolution but still resolves .dbs-v2.local via CloudMap', async () => {
     installEnvAws((args) => {
       if (args[0] === 'servicediscovery') return { Instances: [{ Attributes: { AWS_INSTANCE_IPV4: '10.3.0.9' } }] };
-      if (args[0] === 'ec2' && args.some((a) => a.includes('private-ip-address'))) return ['i-0dbhost'];
+      if (args[0] === 'ec2') return args.includes('Name=tag:Name,Values=dev-shared-ecs-instance') ? ['i-0jump'] : [];
+      if (args[1] === 'describe-instance-information') return ['i-0jump'];
       throw new Error(`unexpected aws call: ${args.join(' ')}`);
     });
 
@@ -357,7 +366,7 @@ describe('env connect — task-definition resolution + tunnel', () => {
       EnvConnect.run(['iam', '--host', 'x.dbs-v2.local', '--remote-port', '5440', '--database', 'iamdb', '--print-only'], config),
     ).resolves.toBeUndefined();
     expect(text()).toContain('x.dbs-v2.local:5440/iamdb (--host)');
-    expect(text()).toContain('db-host i-0dbhost (CloudMap x, local dial :5440)');
+    expect(text()).toContain('jump host i-0jump → 10.3.0.9:5440 (CloudMap x)');
   });
 
   it('a non-CloudMap host (shared RDS) routes via the shared jump host', async () => {
@@ -371,7 +380,10 @@ describe('env connect — task-definition resolution + tunnel', () => {
       EnvConnect.run(['coach', '--host', 'shared.rds.amazonaws.com', '--database', 'coach', '--print-only'], config),
     ).resolves.toBeUndefined();
     expect(text()).toContain('route:     jump host i-0jump');
-    expect(ec2NameTagFilters()).toEqual(['Name=tag:Name,Values=dev-shared-ecs-instance']);
+    expect(ec2NameTagFilters()).toEqual([
+      'Name=tag:Name,Values=dev-db-jump-host',
+      'Name=tag:Name,Values=dev-shared-ecs-instance',
+    ]);
   });
 });
 
@@ -388,7 +400,7 @@ describe('env connect --env prod — the RDS data-plane style (I#375)', () => {
     if (args[1] === 'describe-services') {
       const cluster = args[args.indexOf('--cluster') + 1];
       const service = args[args.indexOf('--services') + 1];
-      return cluster === 'prod-shared' && service === 'rostering-iam-api-main' ? 'arn:td/prod-iam:9' : null;
+      return cluster === 'prod-shared' && service === 'rostering-iam-api-main' ? [[service, 'ACTIVE', 1, 1, 'arn:td/prod-iam:9']] : [];
     }
     if (args[1] === 'describe-task-definition') {
       return [
@@ -423,18 +435,23 @@ describe('env connect --env prod — the RDS data-plane style (I#375)', () => {
 
     expect(text()).toContain('this is PRODUCTION');
     expect(text()).toContain('Resolving only (--print-only)');
-    // The task def still supplies database + user…
-    expect(text()).toContain('service candidate prod-shared/rostering-iam-api-main: arn:td/prod-iam:9');
-    // …but the ADDRESS comes from SSM, and the substitution is stated, not silent.
-    expect(text()).toContain(`endpoint:  ${RDS}:5432`);
-    expect(text()).toContain('SSM /shared/infra/prod/postgres-endpoint; task def named iam.dbs.internal:5432');
-    expect(text()).toContain(`target:    ${RDS}:5432/iam`);
+    // The ECS service only proves the store is deployed; database + user come
+    // from the registry and the ADDRESS from SSM.
+    expect(text()).toContain('service candidate prod-shared/rostering-iam-api-main: 1/1 running');
+    expect(text()).toContain(`endpoint:  ${RDS}:5432 (SSM /shared/infra/prod/postgres-endpoint)`);
+    expect(text()).toContain(`target:    ${RDS}:5432/iam_db`);
     // Straight from the PROD jump host — no CloudMap, no 127.0.0.1 dial. The
     // tag is the registry's, not dev's constant (which matches nothing here).
     expect(text()).toContain('route:     jump host i-0prodjump');
-    expect(ec2NameTagFilters()).toEqual(['Name=tag:Name,Values=prod-shared-ecs-instance']);
-    expect(text()).not.toContain('db-host');
-    expect(text()).toContain('DATABASE_URL=postgres://iam_app:pw@127.0.0.1:15432/iam');
+    expect(ec2NameTagFilters()).toEqual([
+      'Name=tag:Name,Values=prod-db-jump-host',
+      'Name=tag:Name,Values=prod-shared-ecs-instance',
+    ]);
+    expect(text()).toContain('falling back to Name=prod-shared-ecs-instance');
+    expect(text()).not.toContain('CloudMap');
+    // Never the service's own credentials, even though its task def carries a DATABASE_URL.
+    expect(text()).toContain('DATABASE_URL=postgres://iam_api_ro@127.0.0.1:15432/iam_db?sslmode=require');
+    expect(awsCalls.some((c) => c.args[0] === 'secretsmanager' || c.args[1] === 'describe-task-definition')).toBe(false);
     expect(portForwards).toHaveLength(0);
     // The endpoint is NEVER a registry literal — it was read at run time.
     const reads = awsCalls.filter((c) => c.args[1] === 'get-parameter').map((c) => c.args[c.args.indexOf('--name') + 1]);
@@ -500,7 +517,8 @@ describe('env connect --env dev — the db-host style is untouched by the prod w
     // showing up would mean the style branch leaked into the dev path.
     installEnvAws((args) => {
       if (args[0] === 'servicediscovery') return { Instances: [{ Attributes: { AWS_INSTANCE_IPV4: '10.3.0.9' } }] };
-      if (args[0] === 'ec2') return ['i-0dbhost'];
+      if (args[0] === 'ec2') return args.includes('Name=tag:Name,Values=dev-shared-ecs-instance') ? ['i-0jump'] : [];
+      if (args[1] === 'describe-instance-information') return ['i-0jump'];
       return null;
     });
 
@@ -511,7 +529,401 @@ describe('env connect --env dev — the db-host style is untouched by the prod w
     expect(awsCalls.some((c) => c.args[1] === 'get-parameter')).toBe(false);
     expect(awsCalls.some((c) => c.args.includes('Arn'))).toBe(false);
     expect(text()).not.toContain('this is PRODUCTION');
-    expect(text()).toContain('db-host i-0dbhost (CloudMap x, local dial :5440)');
+    expect(text()).toContain('jump host i-0jump → 10.3.0.9:5440 (CloudMap x)');
+  });
+});
+
+const realSetTimeout = globalThis.setTimeout;
+
+describe('env connect — dedicated db jump host', { timeout: 30_000 }, () => {
+  const RDS = 'prod-shared-pg.cluster-abc123.us-west-2.rds.amazonaws.com';
+  let state = 'running';
+  let online = true;
+  let onlineAfterStart = true;
+
+  const awsWithDbJump = (args: string[]): unknown => {
+    if (args[1] === 'describe-services') return [['rostering-iam-api-main', 'ACTIVE', 1, 1, 'arn:td/prod-iam:9']];
+    if (args[1] === 'describe-task-definition') {
+      return [{ name: 'iam-api', secrets: [{ name: 'DATABASE_URL', valueFrom: 'arn:aws:secretsmanager:x:secret:db' }] }];
+    }
+    if (args[0] === 'secretsmanager') return 'postgresql://iam_app:pw@iam.dbs.internal:5432/iam';
+    if (args[1] === 'get-parameter') return args[args.indexOf('--name') + 1].endsWith('endpoint') ? RDS : '5432';
+    if (args[1] === 'start-instances') {
+      state = 'running';
+      online = onlineAfterStart;
+      return 'i-0dbjump';
+    }
+    if (args[0] === 'ec2') {
+      return args.includes('Name=tag:Name,Values=prod-db-jump-host') || args.includes('Name=tag:Name,Values=custom-jump')
+        ? [['i-0dbjump', state]]
+        : args.includes('Name=tag:Name,Values=prod-shared-ecs-instance')
+          ? [['i-0shared', 'running']]
+          : [];
+    }
+    if (args[1] === 'describe-instance-information') {
+      const ids = args[args.indexOf('--filters') + 1];
+      if (ids.includes('i-0shared')) return ['i-0shared'];
+      return online ? ['i-0dbjump'] : [];
+    }
+    return null;
+  };
+  const runWithTimers = async (argv: string[]): Promise<void> => {
+    vi.useFakeTimers();
+    try {
+      const run = EnvConnect.run(argv, config);
+      let done = false;
+      const settled = run.then(() => undefined, (e: unknown) => e).finally(() => (done = true));
+      // Advance fake time only while the command waits on a fake timer; otherwise yield real
+      // time, so real async before the first poll can't exhaust the advances and hang the test.
+      while (!done) {
+        if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(5_000);
+        else await new Promise<void>((r) => realSetTimeout(r, 1));
+      }
+      const err = await settled;
+      if (err !== undefined) throw err;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const startCalls = (): string[][] => awsCalls.filter((c) => c.args[1] === 'start-instances').map((c) => c.args);
+
+  beforeEach(() => {
+    callerAccount = PROD_ACCOUNT;
+    state = 'running';
+    online = true;
+    onlineAfterStart = true;
+    installEnvAws(awsWithDbJump);
+  });
+
+  it('prod connect uses prod-db-jump-host when running + Online', async () => {
+    await EnvConnect.run(['iam', '--env', 'prod'], config);
+    expect(portForwards[0]?.target).toBe('i-0dbjump');
+    expect(text()).toContain('route:     db jump host i-0dbjump');
+    expect(startCalls()).toHaveLength(0);
+  });
+
+  it('a stopped host is started, awaited until Online, then used for the tunnel', async () => {
+    state = 'stopped';
+    online = false;
+    await runWithTimers(['iam', '--env', 'prod']);
+    expect(startCalls()).toEqual([['ec2', 'start-instances', '--instance-ids', 'i-0dbjump', '--query', 'StartingInstances[0].InstanceId']]);
+    expect(text()).toContain('starting db jump host i-0dbjump (idle-stopped)');
+    expect(portForwards[0]?.target).toBe('i-0dbjump');
+  });
+
+  it('--print-only with a stopped host does NOT start it', async () => {
+    state = 'stopped';
+    online = false;
+    await EnvConnect.run(['iam', '--env', 'prod', '--print-only'], config);
+    expect(startCalls()).toHaveLength(0);
+    expect(text()).toContain('db jump host i-0dbjump (stopped — will be started/awaited on connect)');
+    expect(portForwards).toHaveLength(0);
+  });
+
+  it('no db jump host at all falls back to the shared-ecs tag', async () => {
+    installEnvAws((args) =>
+      args[0] === 'ec2' && args.includes('Name=tag:Name,Values=prod-db-jump-host') ? [] : awsWithDbJump(args),
+    );
+    await EnvConnect.run(['iam', '--env', 'prod'], config);
+    expect(text()).toContain('falling back to Name=prod-shared-ecs-instance');
+    expect(portForwards[0]?.target).toBe('i-0shared');
+  });
+
+  it('--jump-host overrides the tag (and starts it if stopped)', async () => {
+    state = 'stopped';
+    online = false;
+    await runWithTimers(['iam', '--env', 'prod', '--jump-host', 'custom-jump']);
+    expect([...new Set(ec2NameTagFilters())]).toEqual(['Name=tag:Name,Values=custom-jump']);
+    expect(startCalls()).toHaveLength(1);
+    expect(portForwards[0]?.target).toBe('i-0dbjump');
+  });
+
+  it('--jump-host naming a missing tag is an error naming it, with no fallback', async () => {
+    await expect(EnvConnect.run(['iam', '--env', 'prod', '--jump-host', 'nope'], config)).rejects.toThrow(
+      /Name=nope \(--jump-host\)/,
+    );
+    expect(portForwards).toHaveLength(0);
+  });
+
+  it('never-Online after start times out with an actionable error', async () => {
+    state = 'stopped';
+    online = false;
+    onlineAfterStart = false;
+    await expect(runWithTimers(['iam', '--env', 'prod'])).rejects.toThrow(/i-0dbjump.*still running after 180s/s);
+    expect(portForwards).toHaveLength(0);
+  }, 30_000);
+});
+
+describe('env connect — shared infra --remote-port', () => {
+  const BROKER = 'b-abc.mq.us-west-2.on.aws';
+  const awsShared = (args: string[]): unknown => {
+    if (args[1] === 'get-parameter') {
+      const name = args[args.indexOf('--name') + 1];
+      if (name === '/prod/shared/rabbitmq-broker-id') return 'b-abc';
+      if (name === '/shared/infra/prod/mongodb-hosts') return 'm0.internal:27017,m1.internal:27017';
+      return 'PEM';
+    }
+    if (args[0] === 'ec2') return args.includes('Name=tag:Name,Values=prod-db-jump-host') ? [['i-0dbjump', 'running']] : [];
+    if (args[1] === 'describe-instance-information') return ['i-0dbjump'];
+    return null;
+  };
+  const jsonOut = (): Record<string, unknown> => JSON.parse(out.find((l) => l.trim().startsWith('{')) ?? '{}');
+
+  beforeEach(() => {
+    callerAccount = PROD_ACCOUNT;
+    installEnvAws(awsShared);
+  });
+
+  it('rabbitmq defaults to the management API on 443', async () => {
+    await EnvConnect.run(['rabbitmq', '--env', 'prod', '--print-only', '--output-json'], config);
+    expect(jsonOut()).toMatchObject({ host: BROKER, port: 443 });
+    expect(jsonOut()).not.toHaveProperty('tlsServerName');
+  });
+
+  it('rabbitmq --remote-port 5671 tunnels AMQPS, with AMQPS next steps', async () => {
+    await EnvConnect.run(['rabbitmq', '--env', 'prod', '--print-only', '--output-json', '--remote-port', '5671'], config);
+    expect(jsonOut()).toMatchObject({
+      host: BROKER,
+      port: 5671,
+      urlTemplate: 'amqps://saga_ro:${MQ_PW}@127.0.0.1:15671/',
+      tlsServerName: BROKER,
+    });
+
+    out = [];
+    await EnvConnect.run(['rabbitmq', '--env', 'prod', '--remote-port', '5671'], config);
+    expect(portForwards[0]).toMatchObject({ target: 'i-0dbjump', host: BROKER, remotePort: 5671, localPort: 15671 });
+    expect(text()).toContain(`server_hostname="${BROKER}"`);
+    expect(text()).not.toContain('/api/overview');
+  });
+
+  it('rabbitmq refuses a non-broker --remote-port instead of ignoring it', async () => {
+    await expect(EnvConnect.run(['rabbitmq', '--env', 'prod', '--print-only', '--remote-port', '5672'], config)).rejects.toThrow(
+      /--remote-port 5672 is not a broker port/,
+    );
+    expect(portForwards).toHaveLength(0);
+  });
+
+  it('mongo refuses --remote-port (the member list picks the port)', async () => {
+    await expect(EnvConnect.run(['mongo', '--env', 'prod', '--print-only', '--remote-port', '27017'], config)).rejects.toThrow(
+      /--remote-port does not apply to mongo/,
+    );
+  });
+
+  it('a postgres store refuses --remote-port without --host', async () => {
+    await expect(EnvConnect.run(['iam', '--env', 'prod', '--print-only', '--remote-port', '6543'], config)).rejects.toThrow(
+      /--remote-port needs --host/,
+    );
+  });
+
+  it('rabbitmq refuses --host instead of tunnelling to the registry broker', async () => {
+    await expect(
+      EnvConnect.run(['rabbitmq', '--env', 'prod', '--host', 'b-other.mq.us-west-2.on.aws', '--remote-port', '5671'], config),
+    ).rejects.toThrow(/--host does not apply to rabbitmq/);
+    expect(portForwards).toHaveLength(0);
+  });
+
+  it('flag errors fire before any AWS call (no sts, no PRODUCTION banner)', async () => {
+    await expect(EnvConnect.run(['mongo', '--env', 'prod', '--remote-port', '27017'], config)).rejects.toThrow(/does not apply to mongo/);
+    expect(awsCalls).toHaveLength(0);
+    expect(text()).not.toContain('PRODUCTION');
+  });
+});
+
+describe('env connect — blue/green service selection', () => {
+  const awsWith = (rows: [string, number][]) => (args: string[]): unknown => {
+    if (args[1] === 'describe-services') {
+      const asked = args.slice(args.indexOf('--services') + 1, args.indexOf('--query'));
+      return rows
+        .filter(([n]) => asked.includes(n))
+        .map(([n, run]) => [n, 'ACTIVE', run, 1, `arn:td/${n}:1`]);
+    }
+    if (args[1] === 'describe-task-definition') {
+      return [{ name: 'c', secrets: [{ name: 'DATABASE_URL', valueFrom: 'arn:aws:secretsmanager:x:secret:db' }] }];
+    }
+    if (args[0] === 'secretsmanager') return 'postgresql://u:pw@h.dbs.internal:5432/d';
+    if (args[1] === 'get-parameter') return args[args.indexOf('--name') + 1].endsWith('endpoint') ? 'rds.example' : '5432';
+    if (args[0] === 'ec2') return [['i-0dbjump', 'running']];
+    if (args[1] === 'describe-instance-information') return ['i-0dbjump'];
+    return null;
+  };
+  const tdCalls = (): string[] => awsCalls.filter((c) => c.args[1] === 'describe-task-definition').map((c) => c.args[c.args.indexOf('--task-definition') + 1]!);
+  const chosen = (): string | undefined => /service chosen: (\S+)/.exec(text())?.[1];
+
+  beforeEach(() => {
+    callerAccount = PROD_ACCOUNT;
+  });
+
+  it('prod: blue running, green at 0 -> blue; one describe call per cluster', async () => {
+    installEnvAws(awsWith([['coach-coach-api-blue', 1], ['coach-coach-api-green', 0]]));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config);
+    expect(chosen()).toBe('prod-shared/coach-coach-api-blue');
+    expect(tdCalls()).toEqual([]);
+    expect(text()).toContain('coach-coach-api-blue (only running service)');
+    expect(text()).toContain('prod-shared/coach-coach-api-green: 0/1 running');
+    expect(awsCalls.filter((c) => c.args[1] === 'describe-services')).toHaveLength(1);
+  });
+
+  it('both running -> deterministic (blue before green), and says both are live', async () => {
+    installEnvAws(awsWith([['coach-coach-api-green', 1], ['coach-coach-api-blue', 1]]));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config);
+    expect(chosen()).toBe('prod-shared/coach-coach-api-blue');
+    expect(text()).toContain('all live');
+  });
+
+  it('dev: -main running is chosen exactly as before', async () => {
+    callerAccount = DEV_ACCOUNT;
+    installEnvAws(awsWith([['coach-coach-api-main', 1]]));
+    await EnvConnect.run(['coach', '--print-only'], config);
+    expect(tdCalls()).toEqual(['arn:td/coach-coach-api-main:1']);
+  });
+
+  it('stopped -main but running blue -> blue', async () => {
+    installEnvAws(awsWith([['coach-coach-api-main', 0], ['coach-coach-api-blue', 1]]));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config);
+    expect(chosen()).toBe('prod-shared/coach-coach-api-blue');
+  });
+
+  it('nothing running -> first ACTIVE in order, with a warning', async () => {
+    installEnvAws(awsWith([['coach-coach-api-green', 0]]));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config);
+    expect(chosen()).toBe('prod-shared/coach-coach-api-green');
+    expect(text()).toContain('none running');
+  });
+
+  it('nothing found -> error naming every candidate', async () => {
+    installEnvAws(awsWith([]));
+    await expect(EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config)).rejects.toThrow(
+      /coach-coach-api-main, coach-coach-api-blue, coach-coach-api-green in prod-shared/,
+    );
+  });
+});
+
+describe('env connect --env prod — IAM-auth fallback (task def has no DB config)', () => {
+  const RDS = 'prod-shared-pg.cluster-abc123.us-west-2.rds.amazonaws.com';
+  const awsNoDbConfig = (containers: unknown[]) => (args: string[]): unknown => {
+    if (args[1] === 'describe-services') return [[args[args.indexOf('--services') + 1], 'ACTIVE', 1, 1, 'arn:td/x:1']];
+    if (args[1] === 'describe-task-definition') return containers;
+    if (args[0] === 'secretsmanager') return 'split-pw';
+    if (args[1] === 'get-parameter') return args[args.indexOf('--name') + 1].endsWith('endpoint') ? RDS : '5432';
+    if (args[0] === 'ec2') return [['i-0dbjump', 'running']];
+    if (args[1] === 'describe-instance-information') return ['i-0dbjump'];
+    return null;
+  };
+  const noConfig = [{ name: 'api', secrets: [{ name: 'RABBITMQ_URL', valueFrom: 'arn:x' }], environment: [{ name: 'MONGO_HOST', value: 'm' }] }];
+
+  beforeEach(() => {
+    callerAccount = PROD_ACCOUNT;
+  });
+
+  it('coach: registry database, <db>_ro user, sslmode + token hint, and NO instance start', async () => {
+    installEnvAws(awsNoDbConfig(noConfig));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only', '--profile', 'saga-runtime-prod'], config);
+    expect(text()).toContain(`target:    ${RDS}:5432/coach_api (store registry (IAM auth) + SSM /shared/infra/prod/postgres-endpoint)`);
+    expect(text()).toContain('DATABASE_URL=postgres://coach_api_ro@127.0.0.1:15432/coach_api?sslmode=require');
+    expect(text()).toContain(
+      `PGPASSWORD="$(aws rds generate-db-auth-token --hostname ${RDS} --port 5432 --username coach_api_ro --region us-west-2 --profile saga-runtime-prod)" psql 'postgres://coach_api_ro@127.0.0.1:15432/coach_api?sslmode=require'`,
+    );
+    expect(awsCalls.some((c) => c.args[1] === 'start-instances')).toBe(false);
+    expect(awsCalls.some((c) => c.args[1] === 'generate-db-auth-token')).toBe(false);
+  });
+
+  it('iam: read-only role is iam_api_ro (store override), not iam_db_ro', async () => {
+    installEnvAws(awsNoDbConfig(noConfig));
+    await EnvConnect.run(['iam', '--env', 'prod', '--print-only'], config);
+    expect(text()).toContain('DATABASE_URL=postgres://iam_api_ro@127.0.0.1:15432/iam_db?sslmode=require');
+  });
+
+  it('--username overrides the default role; no --profile -> none in the hint', async () => {
+    installEnvAws(awsNoDbConfig(noConfig));
+    await EnvConnect.run(['coach', '--env', 'prod', '--print-only', '--username', 'me_ro'], config);
+    expect(text()).toContain('--username me_ro --region us-west-2)" psql');
+  });
+
+  it('ads-adm with POSTGRES_* env + password still gets <db>_ro over IAM auth, never the task-def credential', async () => {
+    installEnvAws(
+      awsNoDbConfig([
+        {
+          name: 'api',
+          environment: [
+            { name: 'POSTGRES_HOST', value: 'h.internal' },
+            { name: 'POSTGRES_DATABASE', value: 'ads_adm' },
+            { name: 'POSTGRES_USERNAME', value: 'ads_user' },
+          ],
+          secrets: [{ name: 'POSTGRES_PASSWORD', valueFrom: 'arn:aws:secretsmanager:x:secret:p' }],
+        },
+      ]),
+    );
+    await EnvConnect.run(['ads-adm', '--env', 'prod', '--print-only'], config);
+    expect(text()).toContain('DATABASE_URL=postgres://ads_adm_ro@127.0.0.1:15432/ads_adm?sslmode=require');
+    expect(text()).not.toContain('split-pw');
+    expect(awsCalls.some((c) => c.args[0] === 'secretsmanager' || c.args[1] === 'describe-task-definition')).toBe(false);
+  });
+
+  it('a store with no prod read-only role refuses before touching AWS secrets', async () => {
+    installEnvAws(awsNoDbConfig(noConfig));
+    await expect(EnvConnect.run(['sis', '--env', 'prod', '--print-only'], config)).rejects.toThrow(/no read-only role on 'prod'/);
+    expect(awsCalls.some((c) => c.args[0] === 'secretsmanager' || c.args[0] === 'ecs')).toBe(false);
+  });
+
+  it('dev: a per-store env prefix picks the second database in a shared task (surveys in ads-adm)', async () => {
+    callerAccount = DEV_ACCOUNT;
+    installEnvAws(
+      awsNoDbConfig([
+        {
+          name: 'api',
+          environment: [
+            { name: 'POSTGRES_HOST', value: 'ads-adm-postgres.internal' },
+            { name: 'POSTGRES_DATABASE', value: 'ads_adm' },
+            { name: 'SURVEYS_POSTGRES_HOST', value: 'surveys-api-postgres.internal' },
+            { name: 'SURVEYS_POSTGRES_PORT', value: '5473' },
+            { name: 'SURVEYS_POSTGRES_DATABASE', value: 'surveys_api' },
+            { name: 'SURVEYS_POSTGRES_USERNAME', value: 'surveys_api_app' },
+          ],
+          secrets: [{ name: 'SURVEYS_POSTGRES_PASSWORD', valueFrom: 'arn:aws:secretsmanager:x:secret:s' }],
+        },
+      ]),
+    );
+    await EnvConnect.run(['surveys', '--print-only'], config);
+    expect(text()).toContain('target:    surveys-api-postgres.internal:5473/surveys_api');
+    expect(text()).toContain('DATABASE_URL=postgres://surveys_api_app:split-pw@127.0.0.1:15432/surveys_api');
+  });
+
+  it('dev: a per-store URL secret name (authz uses AUTHZ_DATABASE_URL)', async () => {
+    callerAccount = DEV_ACCOUNT;
+    installEnvAws((args) => {
+      if (args[1] === 'describe-task-definition') {
+        return [
+          {
+            name: 'authz-api',
+            secrets: [
+              { name: 'DATABASE_URL', valueFrom: 'arn:aws:secretsmanager:x:secret:wrong' },
+              { name: 'AUTHZ_DATABASE_URL', valueFrom: 'arn:aws:secretsmanager:x:secret:authz' },
+            ],
+          },
+        ];
+      }
+      if (args[0] === 'secretsmanager') {
+        return args[args.indexOf('--secret-id') + 1]!.endsWith(':authz')
+          ? 'postgresql://postgres_admin:pw@authz.internal:5472/authz'
+          : 'postgresql://wrong:pw@wrong.internal:5432/wrong';
+      }
+      return awsNoDbConfig(noConfig)(args);
+    });
+    await EnvConnect.run(['authz', '--print-only'], config);
+    expect(text()).toContain('target:    authz.internal:5472/authz');
+  });
+
+  it('a store without rdsDatabase and no DB config is an actionable error', async () => {
+    installEnvAws(awsNoDbConfig(noConfig));
+    const spy = vi.spyOn(STORES.find((x) => x.key === 'coach')!, 'rdsDatabase', 'get').mockReturnValue(undefined);
+    await expect(EnvConnect.run(['coach', '--env', 'prod', '--print-only'], config)).rejects.toThrow(/no rdsDatabase/);
+    spy.mockRestore();
+  });
+
+  it('dev keeps the strict task-def error when there is no DB config', async () => {
+    callerAccount = DEV_ACCOUNT;
+    installEnvAws(awsNoDbConfig(noConfig));
+    await expect(EnvConnect.run(['coach', '--print-only'], config)).rejects.toThrow(/carries neither a DATABASE_URL/);
   });
 });
 

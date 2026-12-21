@@ -56,6 +56,9 @@ export const REPO_DEFAULT_DIR: Record<RepoKey, string> = {
   QBOARD: 'qboard',
   RTSM: 'rtsm',
   FLEEK: 'fleek',
+  JANUS: 'janus',
+  WOOTMATH: 'wootmath-adaptive-practice',
+  VISHNU: 'vishnu',
 };
 
 /** The sibling-repo workspace root: `--dev` → `$DEV` → `$HOME/dev`. */

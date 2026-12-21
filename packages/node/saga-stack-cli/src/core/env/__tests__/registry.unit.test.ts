@@ -28,8 +28,10 @@ describe('registry — the built-in envs, pinned field for field', () => {
       ssmDiscoveryRoots: ['/shared/infra/dev', '/dev'],
       ledgerTable: 'dev-platform-control-plane-environments-dev',
       jumpHostNameTag: 'dev-shared-ecs-instance',
+      dbJumpHostNameTag: 'dev-db-jump-host',
       ecsClusters: ['dev-shared-arm', 'dev-shared'],
       dbHostNamespace: 'dbs-v2.local',
+      rabbitmqParams: { brokerIdParam: '/dev/shared/rabbitmq-broker-id', readOnlySecret: 'shared-dev-mq-readonly' },
       description:
         'Shared dev fleet (*.wootdev.com) — CI-deployed on merge to main; data accumulates (no reset).',
     });
@@ -67,12 +69,19 @@ describe('registry — the built-in envs, pinned field for field', () => {
       awsAccountId: '531314149529',
       ssmDiscoveryRoots: ['/shared/infra/prod'],
       jumpHostNameTag: 'prod-shared-ecs-instance',
+      dbJumpHostNameTag: 'prod-db-jump-host',
       ecsClusters: ['prod-shared'],
       // Parameter NAMES, not the endpoint value — the address is read live.
       postgresEndpointParams: {
         endpoint: '/shared/infra/prod/postgres-endpoint',
         port: '/shared/infra/prod/postgres-port',
       },
+      mongoParams: {
+        hosts: '/shared/infra/prod/mongodb-hosts',
+        caCertParam: '/prod/mongodb-shared/ca-cert-pem',
+        readOnlySecret: 'prod/mongodb-shared/readonly-password',
+      },
+      rabbitmqParams: { brokerIdParam: '/prod/shared/rabbitmq-broker-id', readOnlySecret: 'shared-prod-mq-readonly' },
       productionDataPlane: true,
       resetForbidden: true,
       description:

@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { contractFilePath, makeRealLauncher, pidFilePath, stopServices } from '../launcher.js';
+import { contractFilePath, downCommand, makeRealLauncher, pidFilePath, stopServices } from '../launcher.js';
 
 // Mock node:child_process so the DEFAULT SpawnFn's options can be pinned (the
 // injectable `deps.spawn` seam sits ABOVE the `detached: true` flag, so only a
@@ -278,6 +278,21 @@ describe('makeRealLauncher.launch adopt-contract guard (soa#305)', () => {
 
     expect(res.ok).toBe(false);
     expect(res.reason).toContain('iam.saga.org');
+  });
+
+  it('a refused adoption says exactly what to run (the one-time refusal after upgrading ss)', async () => {
+    for (const [dir, cmd] of [
+      ['/tmp/sds-synthetic', 'ss stack down'],
+      ['/tmp/sds-synthetic-s3', 'ss stack down --slot 3'],
+      ['/tmp/test-state', 'ss stack down --state-dir /tmp/test-state'],
+    ] as const) {
+      const { prober } = seqProber([true]);
+      const res = await makeRealLauncher({ stateDir: dir, prober, readContract: () => null }).launch(GUARDED);
+      expect(res.ok).toBe(false);
+      expect(res.reason).toContain(`Run \`${cmd}\`, then re-run this command`);
+      expect(res.reason).toContain('Right after upgrading ss');
+    }
+    expect(downCommand('/tmp/sds-synthetic-s12/')).toBe('ss stack down --slot 12');
   });
 
   it('adopts when the recorded fingerprint MATCHES what we would stamp', async () => {
@@ -670,6 +685,33 @@ describe('stopServices(stateDir) — native slot-safe teardown', () => {
       { id: 'iam-api', pid: 200, outcome: 'term' },
       { id: 'programs-api', pid: 201, outcome: 'term' },
     ]);
+  });
+
+  it('`only`: stops JUST the named services — every other pidfile in the dir is not read, signalled or removed', async () => {
+    const { deps, signals, removed, alive } = stopHarness({
+      [S0]: { 'ads-adm-api': 100 },
+      [S1]: { 'iam-api': 200, 'programs-api': 201, 'ads-adm-api': 202, 'sessions-api': 203 },
+    });
+    const read: string[] = [];
+    const readPid = deps.readPid!;
+    deps.readPid = (path) => {
+      read.push(path);
+      return readPid(path);
+    };
+
+    const res = await stopServices(S1, { ...deps, only: ['ads-adm-api'] });
+
+    expect(signals).toEqual([{ pid: -202, signal: 'SIGTERM' }]);
+    expect(removed).toEqual([pidFilePath(S1, 'ads-adm-api')]);
+    expect(read).toEqual([pidFilePath(S1, 'ads-adm-api')]);
+    expect(res).toEqual([{ id: 'ads-adm-api', pid: 202, outcome: 'term' }]);
+    // The slot's other services, and slot 0's same-named one, are still running.
+    expect([...alive].sort()).toEqual([100, 200, 201, 203]);
+
+    // A named service with no pidfile is simply absent from the result; an empty list stops nothing.
+    expect(await stopServices(S1, { ...deps, only: ['rtsm-api'] })).toEqual([]);
+    expect(await stopServices(S1, { ...deps, only: [] })).toEqual([]);
+    expect(signals).toHaveLength(1);
   });
 
   it('escalates to a GROUP SIGKILL when a process outlives the grace window', async () => {

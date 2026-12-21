@@ -59,7 +59,12 @@ describe('composeSeedPlan — gate 2: snapshot-skip (service granularity)', () =
     expect(ids(plan.offline)).toEqual(['iam-registry', 'iam-dev-user', 'iam', 'sessions']);
     // soa#402: online — needs iam-api + authz-api up to relay/consume iam.* events.
     expect(ids(plan.online)).toEqual(['authz-projection-backfill']);
-    expect(plan.skipped).toEqual([]);
+    // programs-api is not in this stack: its projection warm-up has nothing to run against.
+    expect(plan.skipped.map((s) => `${s.id}:${s.reason}`)).toEqual([
+      'programs-scope-edges-backfill:service-inactive',
+      'programs-school-mapping-snapshot:service-inactive',
+    ]);
+    expect(plan.skipped[0]!.detail).toBe('programs-api is not in the active stack');
   });
 
   // The DB-level "skip only when ALL of a service's DBs restored (iam owns two —
@@ -131,8 +136,77 @@ describe('composeSeedPlan — gate 3: offline / online partition', () => {
     ]);
     // soa#402: the backfill leads the online set — it must warm authz-api's
     // projection before qtf-demo's reads traverse sessions-api's authz gate.
-    expect(ids(plan.online)).toEqual(['authz-projection-backfill', 'qtf-demo', 'content']);
+    // The programs projection warm-up follows: online (programs-api AND authz-api
+    // must be up), scope edges before the school-mapping snapshot.
+    expect(ids(plan.online)).toEqual([
+      'authz-projection-backfill',
+      'qtf-demo',
+      'programs-scope-edges-backfill',
+      'programs-school-mapping-snapshot',
+      'content',
+    ]);
     expect(plan.skipped).toEqual([]);
+  });
+});
+
+describe('composeSeedPlan — the programs projection warm-up', () => {
+  const warmUp = ['programs-scope-edges-backfill', 'programs-school-mapping-snapshot'];
+
+  it('is in BOTH profiles, online, whenever programs-api and authz-api are both in the stack', () => {
+    for (const profile of ['roster', 'full'] as const) {
+      const plan = composeSeedPlan({ profile }, set('iam-api', 'sessions-api', 'programs-api', 'authz-api'), set());
+      expect(ids(plan.online).filter((id) => warmUp.includes(id)), profile).toEqual(warmUp);
+      expect(ids(plan.offline).filter((id) => warmUp.includes(id)), profile).toEqual([]);
+    }
+  });
+
+  it('runs programs-api’s own backfills, with its launch env, the apply switch and their file requirement', () => {
+    const plan = composeSeedPlan({ profile: 'full' }, set('iam-api', 'programs-api', 'authz-api'), set());
+    const [edges, mapping] = plan.online.filter((s) => warmUp.includes(s.id));
+    expect(edges).toMatchObject({
+      service: 'authz-api',
+      cwd: 'apps/node/programs-api',
+      cwdService: 'programs-api',
+      command: ['node', 'dist/prisma/backfill-scope-edges-cli.js'],
+      env: { kind: 'service-launch', service: 'programs-api', vars: { BACKFILL_APPLY: 'true', EXEC_ENV: 'development' } },
+      requiresServiceUp: ['programs-api', 'authz-api'],
+      requiresFiles: ['dist/prisma/backfill-scope-edges-cli.js'],
+      failureMode: 'warn',
+    });
+    expect(mapping!.command).toEqual(['node', 'dist/prisma/backfill-school-mapping-snapshot-cli.js', '--consumer-ready', '--allow-empty']);
+    expect(mapping!.requiresFiles).toEqual(['dist/prisma/backfill-school-mapping-snapshot-cli.js']);
+  });
+
+  it('is skipped, with the reason, when either service is not in the stack — never planned against a missing one', () => {
+    // authz-api (the owner) absent.
+    const noAuthz = composeSeedPlan({ profile: 'full' }, set('iam-api', 'programs-api'), set());
+    expect(ids(noAuthz.online).filter((id) => warmUp.includes(id))).toEqual([]);
+    expect(noAuthz.skipped.filter((s) => warmUp.includes(s.id)).map((s) => s.detail)).toEqual([
+      'authz-api is not in the active stack',
+      'authz-api is not in the active stack',
+    ]);
+    // programs-api absent.
+    const noPrograms = composeSeedPlan({ profile: 'roster' }, set('iam-api', 'authz-api'), set());
+    expect(ids(noPrograms.online)).toEqual(['authz-projection-backfill']);
+    expect(noPrograms.skipped.filter((s) => warmUp.includes(s.id)).map((s) => s.detail)).toEqual([
+      'programs-api is not in the active stack',
+      'programs-api is not in the active stack',
+    ]);
+  });
+
+  it('a restored authz-api (a warm projection came with the snapshot) skips it', () => {
+    const plan = composeSeedPlan({ profile: 'full' }, set('iam-api', 'programs-api', 'authz-api'), set('authz-api'));
+    expect(plan.skipped.filter((s) => warmUp.includes(s.id)).map((s) => s.reason)).toEqual(['service-restored', 'service-restored']);
+  });
+
+  it('a dataset stamped on another step leaves the service-launch env intact', () => {
+    const plan = composeSeedPlan(
+      { profile: 'full', datasets: [{ system: 'authz-api', dataset: 'x' }] },
+      set('iam-api', 'programs-api', 'authz-api'),
+      set(),
+    );
+    const edges = plan.online.find((s) => s.id === 'programs-scope-edges-backfill')!;
+    expect(edges.env).toMatchObject({ kind: 'service-launch', service: 'programs-api' });
   });
 });
 
@@ -193,7 +267,9 @@ describe('composeSeedPlan — selection refinements', () => {
     const plan = composeSeedPlan(sel, set('iam-api', 'sessions-api', 'authz-api'), set());
     expect(ids(plan.offline)).toEqual(['iam-registry', 'iam-dev-user', 'iam']);
     expect(ids(plan.online)).toEqual(['authz-projection-backfill']);
-    expect(plan.skipped).toEqual([]); // excluded ≠ skipped (never requested)
+    // excluded ≠ skipped (never requested); the only notes are for the absent programs-api.
+    expect(plan.skipped.map((s) => s.id)).not.toContain('sessions');
+    expect(plan.skipped.every((s) => s.reason === 'service-inactive' && s.detail.startsWith('programs-api'))).toBe(true);
   });
 });
 

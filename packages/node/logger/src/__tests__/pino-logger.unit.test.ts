@@ -7,6 +7,8 @@ import {
   redact,
   traceCorrelationMixin,
   resolveDeploymentBindings,
+  resolveVersionBinding,
+  resetLegacyFallbackWarning,
 } from '../pino-logger.js';
 import { PinoLoggerConfig } from '../pino-logger-schema.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
@@ -302,6 +304,38 @@ describe('PinoLogger', () => {
       }
     });
 
+    it('stamps version on every log line via pino `base` (DD_VERSION → logs)', () => {
+      // Traces get service.version from the tracer reading DD_VERSION; logs
+      // travel through the datadog-forwarder, which never sees container env.
+      // Seeding `version` (Datadog's reserved unified-service-tagging
+      // attribute) into `base` is what makes the version facet exist on logs.
+      const s = sink();
+      const logger = pino(
+        {
+          base: {
+            ...resolveDeploymentBindings('deployment.identifier=green'),
+            ...resolveVersionBinding('5da46b61d05d5f907df99f92f50ab7c5074c7980'),
+          },
+        },
+        s.stream,
+      );
+      logger.info('first');
+      logger.info({ userId: 'u1' }, 'second');
+
+      const lines = s.text.trim().split('\n').map(l => JSON.parse(l));
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(line.version).toBe('5da46b61d05d5f907df99f92f50ab7c5074c7980');
+        expect(line.deployment).toEqual({ identifier: 'green' });
+      }
+    });
+
+    it('resolveVersionBinding emits no placeholder key when DD_VERSION is unset or empty (degrade-safe)', () => {
+      expect(resolveVersionBinding(undefined)).toEqual({});
+      expect(resolveVersionBinding('')).toEqual({});
+      expect(resolveVersionBinding('abc123')).toEqual({ version: 'abc123' });
+    });
+
     it('does not collide with PII redaction (deployment keys are never redacted)', () => {
       const s = sink();
       const logger = pino(
@@ -332,5 +366,61 @@ describe('PinoLogger', () => {
         else process.env.OTEL_RESOURCE_ATTRIBUTES = prev;
       }
     });
+  });
+});
+
+describe('PinoLogger logFormat capability (soa#515)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pinoFn: any = (pino as any).default ?? pino;
+  const cfg = (extra: Partial<PinoLoggerConfig>): PinoLoggerConfig => ({
+    configType: 'PINO_LOGGER',
+    level: 'info',
+    isExpressContext: true,
+    ...extra,
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env.NODE_ENV;
+    resetLegacyFallbackWarning();
+  });
+
+  it("logFormat 'json' + Express uses the main-thread destination even when NODE_ENV=development", () => {
+    process.env.NODE_ENV = 'development';
+    const dest = vi.spyOn(pinoFn, 'destination');
+    const warn = vi.spyOn(process, 'emitWarning');
+    new PinoLogger(cfg({ logFormat: 'json' }));
+    expect(dest).toHaveBeenCalledWith({ dest: 1, sync: false });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("logFormat 'pretty' + Express skips the destination path even when NODE_ENV=production", () => {
+    process.env.NODE_ENV = 'production';
+    const dest = vi.spyOn(pinoFn, 'destination');
+    const warn = vi.spyOn(process, 'emitWarning');
+    expect(() => new PinoLogger(cfg({ logFormat: 'pretty' }))).not.toThrow();
+    expect(dest).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("logFormat 'json' without Express context constructs without the destination path", () => {
+    process.env.NODE_ENV = 'local';
+    const dest = vi.spyOn(pinoFn, 'destination');
+    expect(() => new PinoLogger(cfg({ logFormat: 'json', isExpressContext: false }))).not.toThrow();
+    expect(dest).not.toHaveBeenCalled();
+  });
+
+  it('without logFormat keeps NODE_ENV behaviour and warns exactly once', () => {
+    process.env.NODE_ENV = 'production';
+    const dest = vi.spyOn(pinoFn, 'destination');
+    const warn = vi.spyOn(process, 'emitWarning');
+    new PinoLogger(cfg({}));
+    new PinoLogger(cfg({}));
+    expect(dest).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('soa#515'),
+      { type: 'DeprecationWarning', code: 'SOA_ENV_FALLBACK_LOGGER' },
+    );
   });
 });

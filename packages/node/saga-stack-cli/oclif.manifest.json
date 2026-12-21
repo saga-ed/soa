@@ -41,6 +41,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -161,6 +168,20 @@
           "description": "point THIS run's flow browsers at the vms tunnel hosts (https://<label>.<moniker>.<VMS_BASE>) instead of localhost, so a REMOTE peer can reach the same stack. Resolves the moniker via the vendored tunnel.sh (same machinery as `stack up --tunnel`). Services ALREADY UP are reused untouched; any service this run must launch itself comes up WITH the tunnel browser-env overlay (soa#322). It does NOT start frpc — run `ss stack up --tunnel` first for the tunnel itself. Slot-0 only.",
           "name": "tunnel",
           "type": "boolean"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -228,6 +249,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -357,6 +385,20 @@
           "description": "point THIS run’s Connect browsers at the vms tunnel hosts (https://<label>.<moniker>.<VMS_BASE>) instead of localhost, so a REMOTE peer can reach the same room. Resolves the moniker via the vendored tunnel.sh (same machinery as `stack up --tunnel`). Services ALREADY UP are reused untouched; any service this run must launch itself comes up WITH the tunnel browser-env overlay (soa#322). It does NOT start frpc or fetch LiveKit creds — run `ss stack up --tunnel` first for the tunnel itself (and real A/V). Slot-0 only.",
           "name": "tunnel",
           "type": "boolean"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -426,6 +468,13 @@
           "description": "hold the demo open for a presenter (DEMO_HOLD=1): a 20s pre-join pause (open the admin dash now), then after dosage lands every window stays open via the Playwright Inspector — close one student window to freeze its counter, Resume (▶) to end. --no-hold drops the pauses for a CI-ish straight-through run (the auto-opened admin browser is closed at the end instead of holding the terminal).",
           "name": "hold",
           "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
         },
         "output-json": {
           "allowNo": false,
@@ -542,6 +591,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -590,6 +653,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -680,6 +750,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -775,6 +859,13 @@
           "description": "Plan 13: after the run goes green, mint the dev-persona cookie jar and open a logged-in browser at the SPA (slot-offset URL), print a held-state summary, and exit 0 — the stack stays up. Best-effort browser (a headless host warns, never errors).",
           "name": "hold",
           "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
         },
         "lane": {
           "default": "stack",
@@ -922,6 +1013,20 @@
           "description": "point the Playwright browser at the vms tunnel hosts (https://<label>.<moniker>.<VMS_BASE>) instead of localhost, so a REMOTE peer can drive this slot-0 stack. Resolves the moniker via the vendored tunnel.sh (same machinery as `stack up --tunnel`); writes the dash tunnel config; exports PLAYWRIGHT_TUNNEL_TIMEOUT_MS for the SPA config. Slot-0 only (hard-errors at --slot > 0 / --set).",
           "name": "tunnel",
           "type": "boolean"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -978,6 +1083,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "flow",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "open": {
@@ -1068,6 +1180,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -1090,19 +1216,24 @@
       "aliases": [],
       "args": {
         "store": {
-          "description": "store key (iam | programs | scheduling | sessions | ads-adm | coach)",
+          "description": "store key (iam | programs | scheduling | sessions | ads-adm | coach | authz | authz-sync | sis | content | surveys | chat | insights | ledger | transcripts | mongo | rabbitmq)",
           "name": "store",
           "required": true
         }
       },
-      "description": "Open an SSM port-forward to a shared environment's Postgres, resolved from the service's live ECS task definition, and print a ready DATABASE_URL. Holds until Ctrl-C; --print-only resolves without connecting.",
+      "description": "Open an SSM port-forward to a shared environment's Postgres (resolved from the service's live ECS task definition, printing a ready DATABASE_URL) or to its shared MongoDB / RabbitMQ with read-only credentials. Holds until Ctrl-C; --print-only resolves without connecting.",
       "enableJsonFlag": false,
       "examples": [
         "<%= config.bin %> <%= command.id %> iam --env dev --profile dev_admin",
         "<%= config.bin %> <%= command.id %> programs --env dev --local-port 15433",
         "<%= config.bin %> <%= command.id %> iam --host mydb.dbs-v2.local --remote-port 5440 --database rostering-iam-canonical --print-only",
         "<%= config.bin %> <%= command.id %> iam --env prod --print-only",
-        "<%= config.bin %> <%= command.id %> iam --env prod --local-port 15442"
+        "<%= config.bin %> <%= command.id %> iam --env prod --local-port 15442",
+        "<%= config.bin %> <%= command.id %> iam --env prod --jump-host prod-db-jump-host",
+        "<%= config.bin %> <%= command.id %> mongo --env prod --print-only",
+        "<%= config.bin %> <%= command.id %> mongo --env prod --member 1",
+        "<%= config.bin %> <%= command.id %> rabbitmq --env dev",
+        "<%= config.bin %> <%= command.id %> rabbitmq --env prod --remote-port 5671 --print-only"
       ],
       "flags": {
         "coach": {
@@ -1149,12 +1280,33 @@
           "name": "host",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "jump-host": {
+          "description": "EC2 Name tag of the SSM jump host (overrides the env's db jump host; started if stopped).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "jump-host",
+          "type": "option"
+        },
         "local-port": {
-          "default": 15432,
-          "description": "local end of the tunnel",
+          "description": "local end of the tunnel (default: postgres 15432, mongo 27018, rabbitmq 15443, rabbitmq AMQPS 15671)",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "local-port",
+          "type": "option"
+        },
+        "member": {
+          "default": 0,
+          "description": "mongo only: 0-based replica-set member to tunnel to (the full list is logged).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "member",
           "type": "option"
         },
         "output-json": {
@@ -1197,8 +1349,7 @@
           "type": "option"
         },
         "remote-port": {
-          "default": 5432,
-          "description": "remote DB port (with --host)",
+          "description": "remote port: postgres with --host (default 5432); rabbitmq 443 (management API, default) | 5671 (AMQPS); not for mongo.",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "remote-port",
@@ -1267,6 +1418,20 @@
           "multiple": false,
           "name": "username",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -1333,6 +1498,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -1421,6 +1593,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -1472,6 +1658,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -1560,6 +1753,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -1624,6 +1831,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "org": {
@@ -1744,6 +1958,20 @@
           "name": "url",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        },
         "yes": {
           "allowNo": false,
           "description": "non-interactive: skip the destructive-action prompt (CI / agents).",
@@ -1798,6 +2026,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "offline": {
@@ -1898,10 +2133,24 @@
           "type": "option"
         },
         "url": {
-          "description": "store connection as <store>=<connString> (repeatable; store keys: iam, programs, scheduling, sessions, ads-adm, coach)",
+          "description": "store connection as <store>=<connString> (repeatable; store keys: iam, programs, scheduling, sessions, ads-adm, coach, authz, authz-sync, sis, content, surveys, chat, insights, ledger, transcripts)",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "url",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -1968,6 +2217,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "org": {
@@ -2080,6 +2336,20 @@
           "multiple": true,
           "name": "url",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -2098,19 +2368,15 @@
       "slotClaimWritten": false,
       "strict": true
     },
-    "set:check": {
+    "mesh:build": {
       "aliases": [],
-      "args": {
-        "name": {
-          "description": "set name (see `set list`)",
-          "name": "name",
-          "required": true
-        }
-      },
-      "description": "Validate a worktree set: paths, buildable-vs-prebuilt, branch drift (warn), primary-checkout posture, cross-set build collisions. Exit 1 on violations.",
+      "args": {},
+      "description": "Build the service-mesh manifest (mesh.json, mesh-gaps.json, mesh.md) for a stack or slot as a local build artifact, by running the mesh discovery tool against the checkouts ss resolves (the branches under test). Writes <state-dir>/mesh/ unless --out. Never clones, installs or publishes anything.",
       "enableJsonFlag": false,
       "examples": [
-        "<%= config.bin %> <%= command.id %> journey-fix"
+        "<%= config.bin %> <%= command.id %> --slot 3",
+        "<%= config.bin %> <%= command.id %> --set my-set --strict",
+        "<%= config.bin %> <%= command.id %> --out /tmp/my-mesh --dry-run"
       ],
       "flags": {
         "coach": {
@@ -2128,11 +2394,38 @@
           "noCacheDefault": true,
           "type": "option"
         },
+        "dry-run": {
+          "allowNo": false,
+          "description": "print the tool location, the checkouts and the exact tool command; check and run nothing",
+          "name": "dry-run",
+          "type": "boolean"
+        },
         "fleek": {
           "description": "override path to the fleek repo checkout",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "mesh-tools": {
+          "description": "path to the checkout that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else the conventional sibling checkout under <dev>)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "mesh-tools",
+          "type": "option"
+        },
+        "out": {
+          "description": "write the artifact here instead of <state-dir>/mesh (the slot state dir: /tmp/sds-synthetic[-s<N>])",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
           "type": "option"
         },
         "output-json": {
@@ -2216,6 +2509,775 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "strict": {
+          "allowNo": false,
+          "description": "pass --strict to the tool: every finding is an error, a missing repository fails, and a build with findings writes only <out>/rejected/. Without it ss passes --allow-partial (absent or out-of-step repositories are skipped, listed, and the manifest says coverage partial)",
+          "name": "strict",
+          "type": "boolean"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "mesh:build",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "mesh",
+        "build.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": true
+    },
+    "mesh:closure": {
+      "aliases": [],
+      "args": {
+        "target": {
+          "description": "a system to close over: an ss service name or a manifest member id (or alias); several may be given",
+          "name": "target",
+          "required": true
+        }
+      },
+      "description": "Print what the named systems need to run, according to the service-mesh manifest `ss mesh build` wrote: the members in start order with one line of why each, skipped conditional links, cuts, jobs and infrastructure, and how it compares with ss's own closure. Read-only: starts nothing, touches no stack, writes nothing.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> example-web --slot 3",
+        "<%= config.bin %> <%= command.id %> example-web --via example-api --explain",
+        "<%= config.bin %> <%= command.id %> example-web --without example-worker",
+        "<%= config.bin %> <%= command.id %> example-api --isolate --output-json",
+        "<%= config.bin %> <%= command.id %> example-api --manifest /tmp/my-mesh/mesh.json --include-conditional"
+      ],
+      "flags": {
+        "browser": {
+          "allowNo": true,
+          "description": "follow browser links out of a front-end target (and pages its browser reaches); --no-browser never follows them",
+          "name": "browser",
+          "type": "boolean"
+        },
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "explain": {
+          "allowNo": false,
+          "description": "also print every edge followed (and every edge a cut removed)",
+          "name": "explain",
+          "type": "boolean"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "gaps": {
+          "description": "the mesh tool's gaps file (default: mesh-gaps.json beside the manifest). Missing, unreadable or malformed: read as absent, never an error",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "gaps",
+          "type": "option"
+        },
+        "include-all-envs": {
+          "allowNo": false,
+          "description": "also follow links whose manifest `envs` lacks dev (skipped by default and always listed); a link with no `envs` is in every environment and always followed",
+          "name": "include-all-envs",
+          "type": "boolean"
+        },
+        "include-conditional": {
+          "allowNo": false,
+          "description": "follow links the manifest marks conditional (they exist only when a setting is on); skipped by default and always listed",
+          "name": "include-conditional",
+          "type": "boolean"
+        },
+        "isolate": {
+          "allowNo": false,
+          "description": "the targets alone: list every edge out of them as needing a mock or a running peer",
+          "exclusive": [
+            "via",
+            "without"
+          ],
+          "name": "isolate",
+          "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "manifest": {
+          "description": "a mesh.json file to read instead of the slot artifact",
+          "exclusive": [
+            "out"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "manifest",
+          "type": "option"
+        },
+        "out": {
+          "description": "the artifact dir to read mesh.json from instead of <state-dir>/mesh",
+          "exclusive": [
+            "manifest"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "via": {
+          "description": "keep only what passes through these systems: a target, a via system, a member on a path from a target to one, or a member reachable from one (repeatable, or comma-separated)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "via",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "without": {
+          "description": "drop these systems and everything reachable only through them; each dropped member is listed against the system that drops it (repeatable, or comma-separated)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "without",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "mesh:closure",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "mesh",
+        "closure.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": false
+    },
+    "mesh:diff": {
+      "aliases": [],
+      "args": {},
+      "description": "Report how ss's hand-written topology (services, links, jobs, identity targets) differs from the service-mesh manifest `ss mesh build` wrote. Read-only: never runs the mesh tool, writes nothing, changes no list.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> --slot 3",
+        "<%= config.bin %> <%= command.id %> --manifest /tmp/my-mesh/mesh.json --all",
+        "<%= config.bin %> <%= command.id %> --output-json --exit-code",
+        "<%= config.bin %> <%= command.id %> --manifest ./mesh.json --gaps ./mesh-gaps.json"
+      ],
+      "flags": {
+        "all": {
+          "allowNo": false,
+          "description": "list every item, including matches, known-local items and manifest-only items outside the stack",
+          "name": "all",
+          "type": "boolean"
+        },
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "exit-code": {
+          "allowNo": false,
+          "description": "exit 18 when there is within-stack drift (ss-only, kind mismatch, manifest-only in the stack); unknown and known-local items do not count",
+          "name": "exit-code",
+          "type": "boolean"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "gaps": {
+          "description": "the mesh tool's gaps file (default: mesh-gaps.json beside the manifest); items its known_not_described list names are known-local, not drift. Missing, unreadable or malformed: read as absent, never an error",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "gaps",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "manifest": {
+          "description": "a mesh.json file to compare against instead of the slot artifact",
+          "exclusive": [
+            "out"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "manifest",
+          "type": "option"
+        },
+        "out": {
+          "description": "the artifact dir to read mesh.json from instead of <state-dir>/mesh",
+          "exclusive": [
+            "manifest"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "mesh:diff",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "mesh",
+        "diff.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": true
+    },
+    "mesh:status": {
+      "aliases": [],
+      "args": {},
+      "description": "Show where a stack's or slot's service-mesh manifest artifact is, when it was built, from which checkouts, and whether any checkout has moved since (read-only).",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> --slot 3",
+        "<%= config.bin %> <%= command.id %> --out /tmp/my-mesh --output-json"
+      ],
+      "flags": {
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "out": {
+          "description": "the artifact dir to report on instead of <state-dir>/mesh",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "mesh:status",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "mesh",
+        "status.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": true
+    },
+    "set:check": {
+      "aliases": [],
+      "args": {
+        "name": {
+          "description": "set name (see `set list`)",
+          "name": "name",
+          "required": true
+        }
+      },
+      "description": "Validate a worktree set: paths, buildable-vs-prebuilt, branch drift (warn), primary-checkout posture, cross-set build collisions. Exit 1 on violations.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> journey-fix"
+      ],
+      "flags": {
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -2293,6 +3355,13 @@
           "name": "install",
           "type": "boolean"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "note": {
           "description": "optional note stored on the set",
           "hasDynamicHelp": false,
@@ -2348,7 +3417,10 @@
             "sds",
             "qboard",
             "rtsm",
-            "fleek"
+            "fleek",
+            "janus",
+            "wootmath",
+            "vishnu"
           ],
           "required": true,
           "type": "option"
@@ -2409,6 +3481,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -2457,6 +3543,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -2540,6 +3633,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -2609,6 +3716,13 @@
           "name": "force",
           "type": "boolean"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -2690,6 +3804,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         },
         "yes": {
@@ -2758,6 +3886,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -2840,6 +3975,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -2889,6 +4038,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "no-refresh": {
@@ -2992,6 +4148,20 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        },
         "yes": {
           "allowNo": false,
           "description": "non-interactive auto-confirm: clone any missing sibling repos WITHOUT a TTY prompt (for CI / background agents).",
@@ -3045,6 +4215,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -3129,6 +4306,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -3192,6 +4383,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -3301,6 +4499,20 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        },
         "yes": {
           "allowNo": false,
           "description": "non-interactive: skip the destructive-action prompt AND auto-clone missing repos (CI / agents).",
@@ -3354,6 +4566,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "mesh": {
@@ -3444,6 +4663,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -3471,7 +4704,6 @@
         "<%= config.bin %> <%= command.id %> --slot 2",
         "<%= config.bin %> <%= command.id %> --slot 2 --execute",
         "<%= config.bin %> <%= command.id %> --slot 2 --db coach_api,iam_db --execute --yes",
-        "<%= config.bin %> <%= command.id %> --slot 2 --source scrubbed --execute --yes",
         "<%= config.bin %> <%= command.id %> --set my-set --execute --yes --keep-previous"
       ],
       "flags": {
@@ -3488,6 +4720,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "coach",
+          "type": "option"
+        },
+        "confirm-raw-student-data": {
+          "description": "required with --source real --execute: the exact phrase \"copy raw student data\", confirming you intend to copy raw student data from real districts onto this machine. Ignored for --source scrubbed.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "confirm-raw-student-data",
           "type": "option"
         },
         "db": {
@@ -3516,6 +4755,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "jump-host": {
@@ -3623,8 +4869,8 @@
           "type": "option"
         },
         "source": {
-          "default": "real",
-          "description": "which copy of the two SCRUBBED databases (iam_db, iam_pii_db) to land. 'real' (DEFAULT) lands the unscrambled tables — prod is PRE-RELEASE and every user in it is a Saga employee, so there is no real end-user PII today, and the scramble makes a poor reporting fixture (a known district cannot be found by display_name or source_id at all). 'scrubbed' lands the scrambled view materialised into a real writable table instead. NOTE: only the rostering project is scrubbed upstream — every OTHER database is raw prod data in BOTH modes, so --source scrubbed does NOT make a hydrate free of prod data. This default FLIPS at public release, when prod holds real end-user data.",
+          "default": "scrubbed",
+          "description": "which copy of each scrubbed database to land. 'scrubbed' (DEFAULT) materialises the mirror's scrambled views into real writable tables; no row of a *_real table is copied. 'real' lands the *_real tables, which are RAW STUDENT DATA from real districts, on this machine. Do not use it without an explicit reason to handle that data. An executing --source real run REFUSES unless --confirm-raw-student-data carries the exact phrase \"copy raw student data\" (or it is typed at the prompt, interactively without --yes); --yes alone does not satisfy it.",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "source",
@@ -3639,6 +4885,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         },
         "yes": {
@@ -3660,6 +4920,159 @@
         "commands",
         "stack",
         "hydrate.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": true
+    },
+    "stack:jobs": {
+      "aliases": [],
+      "args": {},
+      "description": "List the jobs `stack run-job` can run in a slot, with their arguments and whether the services each needs are healthy (read-only).",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %>",
+        "<%= config.bin %> <%= command.id %> --slot 8 --output-json"
+      ],
+      "flags": {
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "stack:jobs",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "stack",
+        "jobs.js"
       ],
       "slotClaimWritten": false,
       "strict": true
@@ -3736,6 +5149,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -3827,6 +5247,20 @@
           "multiple": false,
           "name": "url",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -3903,6 +5337,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -4008,6 +5449,20 @@
           "multiple": false,
           "name": "ttl-hours",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -4025,6 +5480,202 @@
       ],
       "slotClaimWritten": false,
       "strict": false
+    },
+    "stack:profile": {
+      "aliases": [],
+      "args": {
+        "service": {
+          "description": "service to profile (a backend; frontends run a Vite dev server and are not profilable)",
+          "name": "service",
+          "options": [
+            "iam-api",
+            "sis-api",
+            "authz-api",
+            "programs-api",
+            "scheduling-api",
+            "sessions-api",
+            "content-api",
+            "ads-adm-api",
+            "connect-api",
+            "rtsm-api",
+            "coach-api",
+            "transcripts-api",
+            "insights-api",
+            "chat-api",
+            "authz-sync",
+            "staff-admin-bff",
+            "janus-mock-signer",
+            "ap-api"
+          ],
+          "required": true
+        }
+      },
+      "description": "Capture a CPU profile from a running service by attaching to it (SIGUSR1 + Chrome DevTools Protocol). Writes a .cpuprofile openable in Chrome DevTools or VS Code. Does not restart or modify the service.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> iam-api",
+        "<%= config.bin %> <%= command.id %> sessions-api --duration 30s",
+        "<%= config.bin %> <%= command.id %> coach-api --out /tmp/coach.cpuprofile",
+        "<%= config.bin %> <%= command.id %> iam-api --slot 2 --output-json"
+      ],
+      "flags": {
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "duration": {
+          "default": "15s",
+          "description": "how long to sample for (e.g. 500ms, 30s, 2m); default 15s",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "duration",
+          "type": "option"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "out": {
+          "description": "artifact path; defaults to <state-dir>/<service>-<timestamp>.cpuprofile",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "out",
+          "type": "option"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "stack:profile",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "stack",
+        "profile.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": true
     },
     "stack:reset": {
       "aliases": [],
@@ -4058,6 +5709,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "output-json": {
           "allowNo": false,
           "description": "emit structured JSON on stdout instead of human-readable text",
@@ -4141,20 +5799,37 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) whose DBs join the reset set — sugar shared with `stack up`. `--with playback` also truncates the opt-in playback DBs (transcripts, insights, chat = the old --with-playback); `--with authz` also truncates the opt-in authz DBs (openfga, authz_sync_local); every other bundle's DBs are already reset by default. Repeatable: --with playback --with authz.",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -4177,10 +5852,12 @@
     "stack:restart": {
       "aliases": [],
       "args": {},
-      "description": "Cleanly bounce the stack NATIVELY (down → clear vite caches → up; no data wipe).",
+      "description": "Cleanly bounce the stack NATIVELY (down → clear vite caches → up; no data wipe; slot 0). With --only <service>: stop and relaunch just that service in any slot, leaving the others and all data alone.",
       "enableJsonFlag": false,
       "examples": [
-        "<%= config.bin %> <%= command.id %>"
+        "<%= config.bin %> <%= command.id %>",
+        "<%= config.bin %> <%= command.id %> --slot 8 --only ads-adm-api",
+        "<%= config.bin %> <%= command.id %> --slot 8 --only sessions-api,ads-adm-api --dry-run"
       ],
       "flags": {
         "coach": {
@@ -4198,11 +5875,31 @@
           "noCacheDefault": true,
           "type": "option"
         },
+        "dry-run": {
+          "allowNo": false,
+          "description": "with --only: print what would be stopped and relaunched, and from which checkout; change nothing",
+          "name": "dry-run",
+          "type": "boolean"
+        },
         "fleek": {
           "description": "override path to the fleek repo checkout",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "only": {
+          "description": "restart JUST these services (comma-separated ids), in any slot: stop each, relaunch it with the env the slot gives it. No other service is stopped or started; no seed, reset, cache clear or pull happens (the service's own launch prep and migrations run as on any launch). `--slot N` resolves the set bound to slot N.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "only",
           "type": "option"
         },
         "output-json": {
@@ -4287,6 +5984,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -4304,6 +6015,193 @@
       ],
       "slotClaimWritten": false,
       "strict": true
+    },
+    "stack:run-job": {
+      "aliases": [],
+      "args": {
+        "service": {
+          "description": "the service the job belongs to (see `stack jobs`)",
+          "name": "service",
+          "required": true
+        },
+        "job": {
+          "description": "the job id (see `stack jobs`)",
+          "name": "job",
+          "required": true
+        }
+      },
+      "description": "Run one of a service's jobs once, in the foreground, in a slot that is already up — same env and checkout as the service; exits with the job's exit code. Never starts services.",
+      "enableJsonFlag": false,
+      "examples": [
+        "<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep-plan --slot 8",
+        "<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep --slot 8",
+        "<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep --slot 8 --dry-run",
+        "<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep --slot 8 --every 15m",
+        "<%= config.bin %> <%= command.id %> ads-adm-api attendance-sweep --slot 8 -- --orphan-since 2026-11-01"
+      ],
+      "flags": {
+        "coach": {
+          "description": "override path to the coach repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "coach",
+          "type": "option"
+        },
+        "dev": {
+          "description": "sibling-repo workspace root (where the saga repos are checked out)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "dev",
+          "noCacheDefault": true,
+          "type": "option"
+        },
+        "dry-run": {
+          "allowNo": false,
+          "description": "print the resolved command, checkout and env KEY NAMES (no values; secret-backed keys are marked) and exit without checking health or running anything",
+          "name": "dry-run",
+          "type": "boolean"
+        },
+        "every": {
+          "description": "repeat in the foreground until interrupted, e.g. 15m (units s, m, h). One run at a time: the next starts only after the previous has exited. Nothing is scheduled or persisted.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "every",
+          "type": "option"
+        },
+        "fleek": {
+          "description": "override path to the fleek repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
+        "json": {
+          "allowNo": false,
+          "description": "same as --output-json. On a real run the job's own stdout is sent to stderr so stdout carries the JSON alone.",
+          "name": "json",
+          "type": "boolean"
+        },
+        "output-json": {
+          "allowNo": false,
+          "description": "emit structured JSON on stdout instead of human-readable text",
+          "name": "output-json",
+          "type": "boolean"
+        },
+        "porcelain": {
+          "allowNo": false,
+          "description": "machine-readable output; no color, minimal noise",
+          "name": "porcelain",
+          "type": "boolean"
+        },
+        "program-hub": {
+          "description": "override path to the program-hub repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "program-hub",
+          "type": "option"
+        },
+        "qboard": {
+          "description": "override path to the qboard repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "qboard",
+          "type": "option"
+        },
+        "rostering": {
+          "description": "override path to the rostering repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rostering",
+          "type": "option"
+        },
+        "rtsm": {
+          "description": "override path to the rtsm repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "rtsm",
+          "type": "option"
+        },
+        "saga-dash": {
+          "description": "override path to the saga-dash repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "saga-dash",
+          "type": "option"
+        },
+        "sds": {
+          "description": "override path to the sds (student-data-system) repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "sds",
+          "type": "option"
+        },
+        "set": {
+          "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "set",
+          "type": "option"
+        },
+        "slot": {
+          "default": 0,
+          "description": "stack instance slot (0 = default; N in 1..9 offsets ports by N*1000 into an isolated soa-s<N> sub-stack — backend services AND the saga-dash/coach-web/connect-web frontends run on their offset port; only the literal-port playback trio stays on slot 0). Ceiling is 9: slot 10 would collide rabbitmq (:15672) with slot 0 rabbitmq-mgmt.",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "slot",
+          "type": "option"
+        },
+        "soa": {
+          "description": "override path to the soa repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "soa",
+          "type": "option"
+        },
+        "state-dir": {
+          "description": "scratch dir for pid files, snapshots, and other run state (default /tmp/sds-synthetic, or /tmp/sds-synthetic-s<N> for --slot N)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        }
+      },
+      "hasDynamicHelp": false,
+      "hiddenAliases": [],
+      "id": "stack:run-job",
+      "isESM": true,
+      "pluginAlias": "@saga-ed/saga-stack-cli",
+      "pluginName": "@saga-ed/saga-stack-cli",
+      "pluginType": "core",
+      "relativePath": [
+        "dist",
+        "commands",
+        "stack",
+        "run-job.js"
+      ],
+      "slotClaimWritten": false,
+      "strict": false,
+      "usage": "stack run-job <service> <job> [--slot N | --set <name>] [--dry-run] [--every <duration>] [--json] [-- <job args>]"
     },
     "stack:seed": {
       "aliases": [],
@@ -4358,6 +6256,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -4453,20 +6358,37 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) whose seed ADD-ON is layered onto the seed plan — sugar shared with `stack up`. Repeatable: --with playback --with qtf --with authz. `--with playback` seeds the playback DBs (== the old --with-playback); `--with qtf` seeds the QTF demo; `--with authz` runs the fga-bootstrap step (OpenFGA store/model bootstrap). Bundles with no seed add-on (dash/coach/connect) are a no-op here.",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -4517,6 +6439,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -4601,6 +6530,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -4654,6 +6597,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -4738,6 +6688,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -4788,6 +6752,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -4879,6 +6850,20 @@
           "description": "list each DB and its migration head under every snapshot",
           "name": "verbose",
           "type": "boolean"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -4948,6 +6933,13 @@
           "description": "bypass the profile-mismatch guard (does NOT bypass the snapshot-ahead / db-ahead guards)",
           "name": "force",
           "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
         },
         "only": {
           "description": "restore only the DBs in the dependency closure of these services (comma-list)",
@@ -5038,6 +7030,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -5103,6 +7109,13 @@
           "description": "overwrite an existing snapshot with the same fixture id",
           "name": "force",
           "type": "boolean"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
         },
         "only": {
           "description": "scope the dump to the dependency closure of these services (comma-list). `--with` bundle services union into this closure.",
@@ -5202,20 +7215,37 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) whose DBs join the dump — sugar shared with `stack up`. Repeatable: --with coach --with playback. `--with playback` also dumps the optional playback DBs (transcripts, insights, chat = the old --with-playback). With `--only`, a bundle's services union into the scoped closure (e.g. `--only iam-api --with coach` adds coach_api); without `--only`, non-playback bundles are no-ops (their DBs are already in the default full dump).",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -5278,6 +7308,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -5362,6 +7399,20 @@
           "multiple": false,
           "name": "state-dir",
           "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
         }
       },
       "hasDynamicHelp": false,
@@ -5414,6 +7465,13 @@
           "name": "fleek",
           "type": "option"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "only": {
           "description": "scope the health report to the dependency closure of these services (comma-list)",
           "hasDynamicHelp": false,
@@ -5442,7 +7500,7 @@
         },
         "provenance": {
           "allowNo": true,
-          "description": "also check that each listener is serving the checkout ss resolves for it, and started after that checkout last moved (--no-provenance to skip). Reports problems only; --output-json carries every verdict.",
+          "description": "also report where each running service was started from (checkout, branch, short sha) and warn when its code changed since it started — judged against the slot's own launch record. A checkout difference is a warning only when you name checkouts on this invocation (--set, --dev, --<repo>). Typed explicitly, always lists every checkout; --no-provenance skips it. --output-json carries every verdict.",
           "name": "provenance",
           "type": "boolean"
         },
@@ -5510,20 +7568,37 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) to include — sugar over --only (unions the bundle's services into the closure). Repeatable/composable: --with dash --with coach. Bundles: dash, connect, coach, playback.",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -5588,6 +7663,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -5673,11 +7755,25 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "vms-base": {
           "description": "rendezvous domain (tunnel.sh env VMS_BASE; default vms.wootdev.com)",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "vms-base",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -5749,11 +7845,31 @@
           "name": "forbid-foreign",
           "type": "boolean"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "login": {
           "allowNo": false,
           "description": "log in the default persona (dev@saga.org) after launch (NATIVE — mints the headless cookie jar + best-effort opens the vendored browser-login.mjs, no up.sh); use `stack login <email>` to override.",
           "name": "login",
           "type": "boolean"
+        },
+        "mesh-manifest": {
+          "allowNo": true,
+          "description": "after a healthy bring-up, build the service-mesh manifest artifact into <state-dir>/mesh (as `ss mesh build`). OFF by default; on with this flag or SAGA_STACK_MESH_ON_UP=1, and --no-mesh-manifest wins over the env. Fail-soft: a missing tool or failed build is one line and never changes up's exit status.",
+          "name": "mesh-manifest",
+          "type": "boolean"
+        },
+        "mesh-tools": {
+          "description": "path to the checkout that holds tools/mesh (default: $SAGA_STACK_MESH_TOOLS, else the conventional sibling checkout under <dev>)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "mesh-tools",
+          "type": "option"
         },
         "no-auto-pull": {
           "allowNo": false,
@@ -5914,20 +8030,37 @@
           "name": "tunnel",
           "type": "boolean"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) to include — sugar over --only (unions the bundle's services into the closure). Repeatable/composable: --with dash --with coach. `--with playback` includes the optional playback services (transcripts, insights, chat). Bundles: dash, connect, coach, playback.",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         },
         "workspace": {
@@ -6013,6 +8146,13 @@
           "name": "health-only",
           "type": "boolean"
         },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
+          "type": "option"
+        },
         "only": {
           "description": "scope the NATIVE health gate to the dependency closure of these services (comma-list) — so a partial `stack up --only …` verifies just what it launched, instead of failing on the services it never started. Ignored with --full (verify.sh checks the whole stack).",
           "hasDynamicHelp": false,
@@ -6074,6 +8214,12 @@
           "name": "sds",
           "type": "option"
         },
+        "service-identity": {
+          "allowNo": false,
+          "description": "mock service verifier check (soa#605), slot-aware: for every service-to-service link in the set, make one real service-only call to the callee carrying the caller’s bare name (must be accepted) and the same call with no header (must be refused). Links whose callee has no mock verifier are reported as skipped. Also checks each mock-binding service’s listen address: its launch plan and recorded launch must carry the loopback bind with the mock, and it must not answer a bare name on this machine’s own non-loopback addresses. No token is minted; nothing leaves this machine.",
+          "name": "service-identity",
+          "type": "boolean"
+        },
         "set": {
           "description": "worktree set to run against (M13): a named repo→path map bound to a slot, from $SAGA_STACK_SETS ?? ~/.saga-stack/worktree-sets.json. Supplies the slot and any repo path you did not pin explicitly (--<repo> flags win; env vars lose to the set).",
           "hasDynamicHelp": false,
@@ -6110,20 +8256,37 @@
           "name": "tolerate",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
         "with": {
           "description": "convenience bundle(s) to include — sugar over --only (unions the bundle's services into the closure). Repeatable/composable: --with dash --with coach. Bundles: dash, connect, coach, playback.",
           "hasDynamicHelp": false,
           "multiple": true,
           "name": "with",
           "options": [
+            "wootmath",
+            "vishnu",
             "dash",
             "connect",
             "coach",
             "playback",
             "qtf",
             "authz",
-            "staff-admin"
+            "staff-admin",
+            "janus-mock"
           ],
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },
@@ -6183,6 +8346,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -6274,6 +8444,20 @@
           "name": "state-dir",
           "type": "option"
         },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
+          "type": "option"
+        },
         "yes": {
           "allowNo": false,
           "description": "non-interactive: skip the destructive-action prompt AND override the live-claim guard (CI / agents). With --slot all, also INCLUDES live-claimed slots the sweep would otherwise skip.",
@@ -6328,6 +8512,13 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "fleek",
+          "type": "option"
+        },
+        "janus": {
+          "description": "override path to the janus repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "janus",
           "type": "option"
         },
         "output-json": {
@@ -6411,6 +8602,20 @@
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "state-dir",
+          "type": "option"
+        },
+        "vishnu": {
+          "description": "override path to the vishnu repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "vishnu",
+          "type": "option"
+        },
+        "wootmath": {
+          "description": "override path to the wootmath-adaptive-practice repo checkout",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "wootmath",
           "type": "option"
         }
       },

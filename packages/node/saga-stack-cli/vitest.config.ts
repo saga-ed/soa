@@ -10,10 +10,13 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    setupFiles: ['src/__tests__/helpers/hermetic-setup.ts'],
     include: [
       'src/**/__tests__/**/*.unit.test.ts',
       'src/**/__tests__/**/*.int.test.ts',
     ],
+    // Fails the run if anything under the real /tmp/sds-synthetic* changed.
+    globalSetup: ['src/__tests__/helpers/real-state-guard.ts'],
     coverage: {
       reporter: ['text', 'html'],
       exclude: [

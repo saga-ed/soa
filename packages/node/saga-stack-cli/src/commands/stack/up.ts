@@ -35,7 +35,13 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import {
+  READ_SECRET_ENV_KEYS,
+  READ_SECRET_ENV_VAR,
+  SESSIONS_READ_SECRET_FILE,
+  readSecretHolders,
+} from '../../core/sessions-read-secret.js';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import type { NativeOverlays, WorkspaceFlags } from '../../base-command.js';
@@ -44,6 +50,7 @@ import {
   closureOptsFor,
   closureOptsForIds,
   combineRequested,
+  expandBundles,
   seedAddOnsFor,
 } from '../../core/bundles.js';
 import type { ResolvedClosureOpts } from '../../core/bundles.js';
@@ -60,11 +67,31 @@ import type { SeedAddOn, SeedPlan, SeedProfile, SeedSelection } from '../../core
 import { parseWorkspace } from '../../core/workspace.js';
 import type { WorkspaceSelection } from '../../core/workspace.js';
 import { resolveVendorScript } from '../../runtime/index.js';
-import { makeStackApi } from '../../stack-api.js';
+import { cloneUrl } from '../../runtime/ensure-repos.js';
+import { REPO_ENV_VAR } from '../../runtime/repos.js';
+import { REPO_DEFAULT_DIR, resolveRepoRoot } from '../../runtime/scripts.js';
+import {
+  SERVICE_IDENTITY_ENV_KEY,
+  SERVICE_IDENTITY_MOCK,
+  TUNNEL_ATTACHED_NOTICE,
+  TUNNEL_NOTICE,
+  bindLine,
+  plannedBinds,
+  serviceIdentityEnv,
+  serviceIdentityMode,
+} from '../../core/service-identity.js';
+import type { ExposureCheck, ServiceBindReport, ServiceIdentityMode } from '../../core/service-identity.js';
+import { makeStackApi, seedNoteLines } from '../../stack-api.js';
+import { buildMeshArtifact, meshBuiltLine, meshToolsFlag, meshToolsFor } from '../../mesh-build.js';
+import { MESH_ON_UP_ENV, makeRealMeshToolProc, meshArtifactDir, meshOnUpFromEnv, meshPartialLine } from '../../runtime/mesh-artifact.js';
+import type { MeshToolProc } from '../../runtime/mesh-artifact.js';
 import type { Runtime, SeedResult, StackApi } from '../../stack-api.js';
 
 /** `--sandbox <name>` shape gate (up.sh ~2154; the composition API's IDENTIFIER shape). */
 const SANDBOX_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,39}$/;
+
+/** What stands in for a secret value wherever a plan is printed. */
+const MASKED = '<masked>';
 
 export default class StackUp extends BaseCommand {
   static description =
@@ -166,6 +193,11 @@ export default class StackUp extends BaseCommand {
       description:
         'NATIVE (Phase 2): a switchboard workspace.json selecting per-service run mode (local-source/sandbox) — the general case of --only/--sandbox.',
     }),
+    'mesh-manifest': Flags.boolean({
+      allowNo: true,
+      description: `after a healthy bring-up, build the service-mesh manifest artifact into <state-dir>/mesh (as \`ss mesh build\`). OFF by default; on with this flag or ${MESH_ON_UP_ENV}=1, and --no-mesh-manifest wins over the env. Fail-soft: a missing tool or failed build is one line and never changes up's exit status.`,
+    }),
+    'mesh-tools': meshToolsFlag,
   };
 
   /** M7 Phase 2: `stack up` brings up an isolated `soa-s<N>` stack at slot > 0. */
@@ -181,6 +213,16 @@ export default class StackUp extends BaseCommand {
   /** Slot claims: `up` DRIVES the slot's stack — record the advisory claim on entry. */
   protected claimsSlot(): boolean {
     return true;
+  }
+
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
+  /** The mesh tool process seam (`--mesh-manifest`) — production spawns the real tool. */
+  protected getMeshToolProc(): MeshToolProc {
+    return makeRealMeshToolProc();
   }
 
   async run(): Promise<void> {
@@ -206,8 +248,8 @@ export default class StackUp extends BaseCommand {
     // Hard-coding withAuthz to false previously dropped a workspace-named
     // `authz-sync` silently.
     const closureOpts: ResolvedClosureOpts =
-      ws ? closureOptsForIds(ws.runSet) : closureOptsFor(flags.with);
-    const { withAuthz } = closureOpts;
+      ws ? closureOptsForIds(ws.runSet) : closureOptsFor(flags.with, flags.only);
+    const { withAuthz, withJanusMock } = closureOpts;
 
     // ── --dry-run (M0/M4): planner only. Compute the SAME sandbox/workspace prune the
     // launch path applies (BLOCKER-1) so the dry-run reflects what actually launches. ──
@@ -262,12 +304,54 @@ export default class StackUp extends BaseCommand {
     //  - `--sandbox <name>` accompanies `--only`: launch the run-set ALONE (subtract the
     //    deps the closure pulled in — iam-api et al. live at the cloud sandbox).
     //  - `--workspace`: subtract EVERY mode:sandbox service id (`ws.sandboxServices`).
-    const overlays = await this.resolveOverlays(flags, sandboxName, withAuthz);
+    this.checkBundleCheckouts(flags, requested, closureOpts, {
+      sandboxHybrid: flags.sandbox !== undefined,
+      sandboxServices: ws ? new Set(ws.sandboxServices) : undefined,
+    });
+    const overlays = await this.resolveOverlays(flags, sandboxName, withAuthz, withJanusMock);
     await this.runNative(flags, requested, closureOpts, overlays, {
       sandboxHybrid: flags.sandbox !== undefined,
       sandboxServices: ws ? new Set(ws.sandboxServices) : undefined,
       sandboxName,
     });
+  }
+
+  /** Explicit bundles require their local checkouts before overlays, pull, prep or mesh startup. */
+  private checkBundleCheckouts(
+    flags: NativeFlags,
+    requested: ServiceId[],
+    closureOpts: ResolvedClosureOpts,
+    prune: LaunchPrune,
+  ): void {
+    const bundleServices = expandBundles(flags.with ?? [], (m) => this.error(m));
+    if (bundleServices.length === 0) return;
+    const closure = computeClosure(manifest, bundleServices, closureOpts);
+    const excluded = new Set(deriveInstance({ slot: flags.slot }).excludedServices);
+    const sandboxDrop = sandboxDropSet(prune, requested, closure.services);
+    const repos = new Set(
+      closure.services
+        .filter((id) => !excluded.has(id) && !sandboxDrop.has(id))
+        .map((id) => manifest.services[id].repo),
+    );
+    const ctx = this.scriptContextFromFlags(flags);
+    const exists = this.getRepoDirCheck();
+    const errors: string[] = [];
+    for (const repo of repos) {
+      const root = resolve(resolveRepoRoot(repo, ctx));
+      // existsSync accepts both normal .git directories and worktree .git files.
+      if (exists(root) && exists(join(root, '.git'))) continue;
+      const flag = Object.entries(REPO_ENV_VAR).find(([, key]) => key === repo)![0];
+      errors.push(
+        `${repo}: missing checkout or .git marker at ${root}\n` +
+          `  Clone ${cloneUrl(REPO_DEFAULT_DIR[repo])} into that path, or select an existing checkout with --${flag} <path> / ${repo}=<path>.`,
+      );
+    }
+    if (errors.length > 0) {
+      this.error(
+        `Cannot start explicit bundle(s) ${flags.with!.join(', ')}:\n${errors.join('\n')}\n` +
+          'No repositories were pulled, infrastructure started, or applications prepared.',
+      );
+    }
   }
 
   /**
@@ -308,15 +392,9 @@ export default class StackUp extends BaseCommand {
     flags: OverlayFlags,
     sandboxName?: string,
     withAuthz?: boolean,
+    withJanusMock?: boolean,
   ): Promise<NativeOverlays> {
-    const overlays: NativeOverlays = {};
-
-    // `--with authz`: hand the flag down as data (the store-id FILE READ itself
-    // stays in base-command.ts's buildNativeRuntime, the ONE place repoRoots is
-    // resolved — see readOpenfgaStoreId). Absent ⇒ base env only (opt-in).
-    if (withAuthz) {
-      overlays.authz = { withAuthz: true };
-    }
+    const overlays: NativeOverlays = resolveFlagOverlays(withAuthz, withJanusMock);
 
     if (sandboxName !== undefined) {
       // up.sh SANDBOX_BASE default (dev fleet); env-overridable like up.sh.
@@ -330,6 +408,9 @@ export default class StackUp extends BaseCommand {
       const moniker = await this.getTunnelMoniker()(resolveVendorScript('tunnel.sh'));
       const domain = `${moniker}.${vmsBase}`;
       overlays.tunnel = { domain };
+      // soa#605: a tunnelled stack is publicly reachable, so no process gets the
+      // mock service verifier switch (core/service-identity.ts).
+      this.warn(TUNNEL_NOTICE);
 
       // BLOCKER-2 (Phase 2): GENERATE `<stateDir>/rtsm-fleet-tunnel.json` (node endpoint
       // swapped to `rtsm.<domain>`) and point `overlays.tunnel.rtsmFleetPath` at it, so
@@ -417,17 +498,35 @@ export default class StackUp extends BaseCommand {
 
     // For --only, also resolve the SEED plan over the active closure (the same
     // plan the native path would run) so the dry-run proves the full M4 picture.
-    const seedPlan = isOnly
+    // `--no-seed` runs no seed phase at all, so none is planned or shown.
+    const noSeed = flags['no-seed'] === true;
+    const seedPlan = isOnly && !noSeed
       ? composeSeedPlan(this.seedSelection(flags), new Set(closure.services), new Set<ServiceId>())
       : undefined;
 
+    // qboard#967: the read secret a real up hands sessions-api and its readers —
+    // the key NAMES, the file and the digest; never the value. Read-only here:
+    // a dry-run generates nothing.
+    const readSecret = this.dryRunReadSecret(flags, launchSet);
+
+    // soa#605: the switch every launched process would get (off under --tunnel).
+    // `bind` is each service's listen address: loopback for the mock binders.
+    const identity = describeServiceIdentity(flags.tunnel === true, this.tunnelAttached(flags.slot), closure.services);
+
+    // soa#605: the opt-in mesh manifest build a real up would run afterwards.
+    const meshOn = flags['mesh-manifest'] ?? meshOnUpFromEnv(process.env[MESH_ON_UP_ENV]);
+    const meshPlanned = meshOn ? meshArtifactDir(flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir) : undefined;
+
     const json: Record<string, unknown> = {
       dryRun: true,
+      ...(meshPlanned ? { meshManifest: { wouldBuild: true, outDir: meshPlanned } } : {}),
+      serviceIdentity: identity.json,
       requested: resolvedRequest,
       services: closure.services,
       databases: closure.databases,
       mesh: closure.mesh,
       reasons: reasonsObj,
+      ...(readSecret ? { sessionsReadSecret: readSecret.json } : {}),
       ...(slotExcluded.length > 0 ? { slot: flags.slot, slotExcluded } : {}),
       ...(sandboxHosted.length > 0
         ? { launchSet, sandboxHosted, ...(prune.sandboxName ? { sandbox: prune.sandboxName } : {}) }
@@ -442,6 +541,7 @@ export default class StackUp extends BaseCommand {
             },
           }
         : {}),
+      ...(isOnly && noSeed ? { native: true, seed: { noSeed: true, offline: [], online: [], skipped: [] } } : {}),
     };
 
     const textLines: string[] = [
@@ -460,10 +560,17 @@ export default class StackUp extends BaseCommand {
               `(${sandboxHosted.join(', ')} hosted${prune.sandboxName ? ` at sandbox '${prune.sandboxName}'` : ''}, not launched locally)`,
           ]
         : []),
+      identity.line,
+      identity.bindLine,
+      ...(readSecret ? [readSecret.line] : []),
+      ...(meshPlanned ? [`mesh manifest: would build into ${meshPlanned} after a healthy bring-up (--mesh-manifest / $${MESH_ON_UP_ENV})`] : []),
     ];
+    if (isOnly && noSeed) {
+      textLines.push(`native partial-stack: would launch ${launchSet.length} service(s); no seed (--no-seed: launch only)`);
+    }
     if (seedPlan) {
       textLines.push(
-        `native partial-stack: would launch ${closure.services.length} service(s) and seed`,
+        `native partial-stack: would launch ${launchSet.length} service(s) and seed`,
         `  offline: ${seedPlan.offline.map((s) => s.id).join(', ') || '(none)'}`,
         `  online:  ${seedPlan.online.map((s) => s.id).join(', ') || '(none)'}`,
         `  skipped: ${seedPlan.skipped.map((s) => `${s.id} (${s.reason})`).join(', ') || '(none)'}`,
@@ -471,6 +578,46 @@ export default class StackUp extends BaseCommand {
     }
 
     this.emit(flags, json, textLines);
+  }
+
+  /**
+   * What `--dry-run` says about the slot's sessions read secret (qboard#967):
+   * who would hold it and under which env key, masked. Reads the slot's existing
+   * value's digest when there is one (`create: false` — nothing is generated).
+   */
+  private dryRunReadSecret(
+    flags: DryRunFlags,
+    launchSet: readonly ServiceId[],
+  ): { line: string; json: Record<string, unknown> } | undefined {
+    const holders = readSecretHolders(launchSet);
+    if (holders.length === 0) return undefined;
+    const stateDir = flags['state-dir'] ?? deriveInstance({ slot: flags.slot }).stateDir;
+    const path = join(stateDir, SESSIONS_READ_SECRET_FILE);
+    const keys = holders.map((id) => `${id} ${READ_SECRET_ENV_KEYS[id]}=${MASKED}`).join(', ');
+    const env = Object.fromEntries(holders.map((id) => [id, { [READ_SECRET_ENV_KEYS[id] as string]: MASKED }]));
+
+    if (process.env[READ_SECRET_ENV_VAR]?.trim().toLowerCase() === 'off') {
+      return {
+        line: `sessions read secret: opted out (${READ_SECRET_ENV_VAR}=off) — left unset on ${holders.join(', ')}`,
+        json: { state: 'opted-out', path: null, id: null, services: holders, env: {} },
+      };
+    }
+    let id: string | null = null;
+    try {
+      id = this.getSlotSecretStore()(stateDir, { create: false })?.id ?? null;
+    } catch {
+      // An unusable file is the real up's refusal to make; the dry-run shows the keys.
+      id = null;
+    }
+    return id === null
+      ? {
+          line: `sessions read secret: none yet for this slot — up generates one in ${path} (0600) -> ${keys}`,
+          json: { state: 'would-generate', path, id: null, services: holders, env },
+        }
+      : {
+          line: `sessions read secret: per-slot value in ${path} (0600, id ${id}) -> ${keys}`,
+          json: { state: 'existing', path, id, services: holders, env },
+        };
   }
 
   /** M4 native partial-stack: StackApi.up(closure) → composeSeedPlan → StackApi.seed(plan). */
@@ -536,6 +683,13 @@ export default class StackUp extends BaseCommand {
     }
 
     const runtime = this.buildRuntime(flags, profile, overlays);
+    const identity = describeServiceIdentity(
+      runtime.tunnel === true,
+      runtime.launchContext.tunnelAttached === true,
+      services,
+    );
+    // A tunnel this run did not ask for is attached: say once, up front, that the mock is off.
+    if (identity.json.mode === 'off' && runtime.tunnel !== true) this.warn(TUNNEL_ATTACHED_NOTICE);
     const api = makeStackApi(manifest, runtime);
 
     // 1. native bring-up (mesh + topo-wave service launch + M9 auto-pull + AV).
@@ -627,7 +781,10 @@ export default class StackUp extends BaseCommand {
     if (overlays.tunnel && seeded.ok) {
       const script = resolveVendorScript('tunnel.sh');
       const plan = flagMap.tunnel('up');
-      await this.runVendor({ cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
+      // soa#605: a mock-capable service OUTSIDE this launch set (e.g. `--only`) that an
+      // earlier plain `up` started with the mock switch must not end up behind the
+      // tunnel — checked before frpc starts and again after (a racing `up`).
+      await this.attachTunnelGuarded(flags['state-dir'] ?? profile.stateDir, { cwd: dirname(script), command: script, args: plan.args, env: plan.env }, flags);
       this.log(`tunnel mode: browser plane at https://<svc>.${overlays.tunnel.domain}`);
     }
 
@@ -681,6 +838,11 @@ export default class StackUp extends BaseCommand {
       this.log(`⚠ prep: ${w.repo} ${w.kind} failed (non-fatal, continued)`);
     }
 
+    // soa#605 (opt-in): the service-mesh manifest as a local build artifact. FAIL-SOFT —
+    // one line either way, and nothing it does reaches up's exit status.
+    // Only after a healthy bring-up: a failed seed builds nothing.
+    const meshManifest = await this.maybeBuildMeshManifest(flags, profile.stateDir, seeded.ok);
+
     // Report.
     const launchedIds = up.launched.map(
       (r) => `${r.id}${r.adoptedForeign ? ' (already up, FOREIGN)' : r.alreadyUp ? ' (already up)' : ''}`,
@@ -707,16 +869,23 @@ export default class StackUp extends BaseCommand {
             }
           : {}),
         ...(up.av ? { av: { attempted: up.av.attempted, ok: up.av.ok } } : {}),
+        ...(meshManifest ? { meshManifest } : {}),
         launched: up.launched.map((r) => ({ id: r.id, ok: r.ok, alreadyUp: r.alreadyUp ?? false, pid: r.pid ?? null })),
         skipped: up.skipped.map((s) => ({ id: s.id, repo: s.repo, repoDir: s.repoDir })),
         mesh: { ok: up.mesh.ok, units: up.mesh.units.map((u) => ({ id: u.id, ok: u.ok })) },
         dash: up.dash?.action ?? null,
         dashConfigEnv: up.dashConfigEnv ?? null,
+        // soa#605: the mock service verifier switch every launched process got.
+        // `exposure`: what the post-launch check found for each mock binder.
+        serviceIdentity: { ...identity.json, exposure: up.mockExposure ?? [] },
+        // qboard#967: the file and the holders — never the value.
+        sessionsReadSecret: up.sessionsReadSecret ?? null,
         seed: {
           ok: seeded.ok,
           offline: seeded.ran.offline,
           online: seeded.ran.online,
           skipped: seeded.skipped.map((s) => ({ id: s.id, reason: s.reason })),
+          ...(seeded.warnings ? { warnings: seeded.warnings } : {}),
           ...(seeded.failed ? { failed: seeded.failed } : {}),
         },
       },
@@ -730,13 +899,80 @@ export default class StackUp extends BaseCommand {
         ...(up.dashConfigEnv
           ? [`dash config env: DASH_CONFIG_LOCAL_JSON injected (${up.dashConfigEnv.mode}, slot ${up.dashConfigEnv.slot})`]
           : []),
+        // Under --tunnel the notice was already printed once, up front.
+        ...(identity.json.mode === 'mock' ? [identity.line] : []),
+        identity.bindLine,
+        ...exposureLines(up.mockExposure ?? []),
+        ...(up.sessionsReadSecret
+          ? [
+              `sessions read secret: per-slot value in ${up.sessionsReadSecret.path} (0600, id ${up.sessionsReadSecret.id}) -> ${up.sessionsReadSecret.services.join(', ')}`,
+            ]
+          : []),
         `seed offline: ${seeded.ran.offline.join(', ') || '(none)'}`,
         `seed online:  ${seeded.ran.online.join(', ') || '(none)'}`,
+        ...seedNoteLines(seeded),
         seeded.ok ? 'seed: OK' : `seed: FAILED at ${seeded.failed}`,
       ],
     );
 
     if (!seeded.ok) this.exit(1);
+  }
+
+  /**
+   * soa#605: build the service-mesh manifest artifact after a healthy bring-up, when
+   * opted in (`--mesh-manifest`, or `$SAGA_STACK_MESH_ON_UP`; `--no-mesh-manifest`
+   * wins). Uses the SAME checkouts this up resolved (its flags, set-injected). Never
+   * throws and never exits: one informational line, and a JSON summary for
+   * `--output-json`. Off ⇒ `undefined`, so a default `up` is byte-identical.
+   */
+  private async maybeBuildMeshManifest(
+    flags: NativeFlags & { 'mesh-manifest'?: boolean; 'mesh-tools'?: string; set?: string; 'state-dir'?: string },
+    slotStateDir: string,
+    healthy: boolean,
+  ): Promise<Record<string, unknown> | undefined> {
+    const on = flags['mesh-manifest'] ?? meshOnUpFromEnv(process.env[MESH_ON_UP_ENV]);
+    if (!on) return undefined;
+    if (!healthy) {
+      const reason = 'the bring-up did not finish (seed failed)';
+      if (!flags['output-json']) this.log(`ⓘ mesh manifest skipped: ${reason}`);
+      return { built: false, reason };
+    }
+    const outDir = meshArtifactDir(flags['state-dir'] ?? slotStateDir);
+    try {
+      const result = await buildMeshArtifact({
+        flags: flags as Record<string, unknown>,
+        tools: meshToolsFor(flags),
+        outDir,
+        strict: false,
+        slot: flags.slot,
+        set: flags.set ?? null,
+        git: this.getGitRunner(),
+        proc: this.getMeshToolProc(),
+        now: () => new Date(),
+      });
+      // --output-json carries it as `meshManifest` instead of a line.
+      const say = (line: string): void => {
+        if (!flags['output-json']) this.log(line);
+      };
+      if (result.kind === 'unready') {
+        say(`ⓘ mesh manifest skipped: ${result.problem.message}`);
+        return { built: false, reason: result.problem.message };
+      }
+      say(`ⓘ mesh manifest: ${meshBuiltLine(result)}`);
+      if (result.coverage?.state === 'partial') say(`ⓘ ${meshPartialLine(result.coverage)}`);
+      return {
+        built: result.outcome.written,
+        coverage: result.coverage,
+        outDir,
+        exitCode: result.outcome.code,
+        countsLine: result.outcome.countsLine ?? null,
+        elapsedMs: result.elapsedMs,
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!flags['output-json']) this.log(`ⓘ mesh manifest skipped: ${reason}`);
+      return { built: false, reason };
+    }
   }
 
   /**
@@ -857,11 +1093,15 @@ export function forbidForeignMessage(
 
 // Local flag shapes (subset of the parsed StackUp flags each path reads).
 type DryRunFlags = WorkspaceFlags & {
+  tunnel?: boolean;
   porcelain: boolean;
   'output-json': boolean;
   slot: number;
   with?: string[];
   seed?: string;
+  'no-seed'?: boolean;
+  'state-dir'?: string;
+  'mesh-manifest'?: boolean;
 };
 type NativeFlags = DryRunFlags & {
   'state-dir'?: string;
@@ -923,4 +1163,69 @@ function sandboxDropSet(
   }
   if (prune.sandboxServices) for (const id of prune.sandboxServices) sandboxDrop.add(id);
   return sandboxDrop;
+}
+
+/**
+ * PURE: the `--with authz` / `--with janus-mock` (or `--with staff-admin`) slice of
+ * `resolveOverlays` — split out so it's unit-testable without the oclif harness the
+ * rest of `resolveOverlays` (tunnel moniker resolution, fleek creds IO) requires.
+ * `closureOptsFor`/`effectiveWithJanusMock` computing `withJanusMock: true` is not
+ * enough on its own — soa#446 shipped `--with staff-admin` with the flag correctly
+ * computed for the CLOSURE but never reaching `NativeOverlays`, because this
+ * assembly step didn't accept a `withJanusMock` param at all.
+ */
+export function resolveFlagOverlays(
+  withAuthz?: boolean,
+  withJanusMock?: boolean,
+): Pick<NativeOverlays, 'authz' | 'janusMock'> {
+  const overlays: Pick<NativeOverlays, 'authz' | 'janusMock'> = {};
+  if (withAuthz) overlays.authz = { withAuthz: true };
+  if (withJanusMock) overlays.janusMock = { withJanusMock: true };
+  return overlays;
+}
+
+/**
+ * The mock service verifier switch as `up` reports it (soa#605): the env every
+ * launched process gets, for `--dry-run`, `--output-json` and the text summary.
+ */
+function describeServiceIdentity(
+  tunnelFlag: boolean,
+  tunnelAttached: boolean,
+  services: readonly ServiceId[],
+): {
+  json: {
+    mode: ServiceIdentityMode;
+    env: Record<string, string>;
+    /** Each service's listen address for this launch (loopback for the mock binders while the mock is on). */
+    bind: Partial<Record<ServiceId, ServiceBindReport>>;
+  };
+  line: string;
+  bindLine: string;
+} {
+  const tunnelled = tunnelFlag || tunnelAttached;
+  const mode = serviceIdentityMode(tunnelled);
+  const bind = plannedBinds(services, tunnelled);
+  return {
+    json: { mode, env: serviceIdentityEnv(tunnelled), bind },
+    bindLine: bindLine(bind),
+    line:
+      mode === 'mock'
+        ? `service identity: ${SERVICE_IDENTITY_ENV_KEY}=${SERVICE_IDENTITY_MOCK} on every launched service (local mock verifier; no tokens)`
+        : tunnelFlag
+          ? TUNNEL_NOTICE
+          : TUNNEL_ATTACHED_NOTICE,
+  };
+}
+
+/**
+ * The post-launch exposure check, one line per mock binder that could not be
+ * confirmed loopback-only: not asked at all, or running from a checkout with no
+ * mock verifier (it ignores the bind setting — skipped, never failed).
+ */
+export function exposureLines(checks: readonly ExposureCheck[]): string[] {
+  return checks.flatMap((c) => {
+    if (c.verdict === 'unchecked') return [`service bind: ${c.service} not checked from a non-loopback address (${c.detail})`];
+    if (c.verdict === 'no-mock' || c.verdict === 'pre-mock') return [`service bind: ${c.service} skipped — ${c.detail}`];
+    return [];
+  });
 }

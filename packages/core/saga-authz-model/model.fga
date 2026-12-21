@@ -279,13 +279,38 @@ type saga_platform
     define super_admin: [user, group#member]
     define support: [user, group#member] or super_admin
     define org_admin: [user, group#member] or super_admin
+    # Platform-wide membership administration (JumpCloud "People Admin" group).
+    define people_admin: [user, group#member] or super_admin
+    # Platform/ops operator; not included in support/org_admin/people_admin.
+    define engineer: [user, group#member] or super_admin
+    # Read-only troubleshooting access; every other staff role includes it.
+    define viewer: [user, group#member] or support or people_admin or org_admin or engineer
 
     # Computed capabilities — app code (fgaCheck) evaluates these, never the
     # role nouns above.
     define can_impersonate: support
+    define can_set_temporary_password: support
     define can_create_org: org_admin
     define can_admin_personas: org_admin
     define can_manage_staff: super_admin
+    # District-scoped user PII on iam-api user reads, for a STAFF session (no
+    # district persona can grant `iam:view_user_pii` to an operator who holds no
+    # district membership).
+    define can_view_user_pii: org_admin
+    # Breadth over every district's program list. Staff hold no roster
+    # membership, so without this iam-api returns them no program permissions
+    # and program lists render empty.
+    define can_view_district_programs: viewer
+    # Staff read access to a session and its recording regardless of grant
+    # group (program-hub#760).
+    define can_observe_session_recordings: viewer
+    # Staff-only write gate for value-plane grants on programs/pods
+    # (programs-api ScopeValueGrant), rostering#1453.
+    define can_configure_scope_values: org_admin
+    # Create/remove memberships across all districts.
+    define can_manage_memberships: org_admin or people_admin
+    # Blue/green and other ops-plane mutations.
+    define can_operate_platform: engineer
 
 # An organization staff create/administer. Maps 1:1 to an iam-api group
 # (kind=district): object id is the rostering group id. DISTINCT from the
@@ -302,3 +327,5 @@ type staff_org
     # forceSync gate checks THIS, replacing the placeholder district-admin
     # `sis:force_clever_sync` persona permission.
     define can_force_clever_sync: staff_admin
+    define can_configure_district: staff_admin
+    define can_force_oneroster_ingest: staff_admin

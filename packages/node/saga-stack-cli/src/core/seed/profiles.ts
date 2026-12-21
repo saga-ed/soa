@@ -12,15 +12,20 @@
  */
 
 import { getDb, getService, manifest } from '../manifest/index.js';
-import type { DatabaseDef, DbId, Manifest, ServiceId } from '../manifest/index.js';
+import { PROGRAMS_PROJECTION_BACKFILLS } from '../manifest/jobs.js';
+import { identityOffEnv } from '../service-identity.js';
+import type { DatabaseDef, DbId, JobDef, Manifest, ServiceId } from '../manifest/index.js';
 import type { SeedAddOn, SeedEnv, SeedProfile, SeedStep } from './types.js';
 
 /** The canonical seed-step ids (superset of `SeedStepRef` — incl. `scheduling`/`coach-pg`). */
 export type SeedStepId =
+  | 'ap-founders'
   | 'iam-registry' //         soa#253: iam seed:registry (Permission/Policy catalog) — MUST precede iam-dev-user
   | 'iam-dev-user'
   | 'iam'
   | 'authz-projection-backfill' // soa#402: warm authz-api's iam projection (offline iam seed emits no events)
+  | 'programs-scope-edges-backfill' //   warm authz-api's PROGRAMS projection (offline programs seed emits no events)
+  | 'programs-school-mapping-snapshot'
   | 'sessions'
   | 'qtf-demo'
   | 'programs'
@@ -35,11 +40,25 @@ export type SeedStepId =
   | 'chat'
   | 'fga-bootstrap'; //        --with authz: OpenFGA store bootstrap + tuple seed
 
+/**
+ * The two online steps that warm authz-api's PROGRAMS projection, in run order.
+ * In both profiles: programs-api is up in either, and a slot whose programs data
+ * came from elsewhere (a hydrate, an earlier `full` seed) is just as cold.
+ */
+const PROGRAMS_PROJECTION_STEPS = ['programs-scope-edges-backfill', 'programs-school-mapping-snapshot'] as const;
+
 /** Profile → the seed-step ids it contributes (plan §4.1). */
 export const PROFILE_STEPS: Readonly<Record<SeedProfile, readonly SeedStepId[]>> = {
   // soa#253: `iam-registry` FIRST — the Permission/Policy catalog that iam-dev-user's
   // dev-admin grant depends on (registry-gated view_rosters_tab/view_sessions_tab).
-  roster: ['iam-registry', 'iam-dev-user', 'iam', 'authz-projection-backfill', 'sessions'],
+  roster: [
+    'iam-registry',
+    'iam-dev-user',
+    'iam',
+    'authz-projection-backfill',
+    'sessions',
+    ...PROGRAMS_PROJECTION_STEPS,
+  ],
   // coach is SINGLE-STORE now: mongo is retired (curriculum reads come from
   // Postgres content_release), so `coach-mongo` is gone and `coach-pg` — which
   // also seeds the group_track_map projection — is the whole coach seed.
@@ -50,6 +69,7 @@ export const PROFILE_STEPS: Readonly<Record<SeedProfile, readonly SeedStepId[]>>
     'authz-projection-backfill',
     'sessions',
     'programs',
+    ...PROGRAMS_PROJECTION_STEPS,
     'scheduling',
     'content',
     'coach-pg',
@@ -58,6 +78,7 @@ export const PROFILE_STEPS: Readonly<Record<SeedProfile, readonly SeedStepId[]>>
 
 /** Add-on → the seed-step ids it contributes (plan §4.1). */
 export const ADDON_STEPS: Readonly<Record<SeedAddOn, readonly SeedStepId[]>> = {
+  wootmath: ['ap-founders'],
   // M8 R5: the playback DBs are meshProvisioned:false, so they need their
   // bootstrap SQL + migrate (`*-provision`) BEFORE the fixture seed (`pnpm seed`).
   // Now expressible via stdinFile, so native `--with playback` is un-gated.
@@ -98,6 +119,10 @@ export const SEED_RUN_ORDER: readonly SeedStepId[] = [
   'sessions',
   'qtf-demo',
   'programs',
+  // After 'programs' (they re-emit what that seed wrote); online, so they run
+  // once programs-api and authz-api are both up.
+  'programs-scope-edges-backfill',
+  'programs-school-mapping-snapshot',
   'scheduling',
   'content',
   'coach-pg',
@@ -109,6 +134,7 @@ export const SEED_RUN_ORDER: readonly SeedStepId[] = [
   'insights',
   'chat',
   'fga-bootstrap',
+  'ap-founders',
 ];
 
 // ── connection derivation (from the manifest's DatabaseDef) ──────────────────
@@ -258,6 +284,26 @@ function playbackStep(m: Manifest, id: SeedStepId, service: ServiceId, dbId: DbI
   };
 }
 
+/** One programs-projection backfill as an online seed step — the job's own command, files and switches. */
+function programsProjectionStep(id: SeedStepId, job: JobDef, m: Manifest): SeedStep {
+  return {
+    id,
+    service: 'authz-api',
+    databases: ['authz_local'],
+    cwd: getService(job.service, m).subpath,
+    cwdService: job.service,
+    command: [...job.command],
+    env: {
+      kind: 'service-launch',
+      service: job.service,
+      vars: { ...job.env, ...(job.serviceIdentity === 'off' ? identityOffEnv() : {}) },
+    },
+    requiresServiceUp: [...new Set<ServiceId>([job.service, 'authz-api', ...(job.alsoNeeds ?? [])])],
+    requiresFiles: [...(job.requires ?? [])],
+    failureMode: 'warn',
+  };
+}
+
 /**
  * Build the canonical SeedStep registry, deriving all connection data from the
  * given manifest. Exported (vs. a frozen const) so tests can feed a hand-built
@@ -265,6 +311,24 @@ function playbackStep(m: Manifest, id: SeedStepId, service: ServiceId, dbId: DbI
  */
 export function buildSeedRegistry(m: Manifest = manifest): Record<SeedStepId, SeedStep> {
   return {
+    'ap-founders': {
+      id: 'ap-founders',
+      service: 'ap-api',
+      databases: ['ap'],
+      cwd: getService('ap-api', m).subpath,
+      command: ['pnpm', 'db:seed'],
+      env: {
+        kind: 'inline-multi',
+        vars: {
+          DATABASE_URL: pgUrl(getDb('ap', m)),
+          NODE_ENV: 'development',
+          AP_AUTH_MODE: 'synthetic',
+          AP_SYNTHETIC_PASSWORD: 'Founders-local-2026!',
+        },
+      },
+      requiresServiceUp: [],
+      failureMode: 'fatal',
+    },
     // soa#253 — iam seed:registry (`node dist/seed-registry.js`), the iam
     // Permission/Policy catalog. Rostering added registry-gated nav-tab permissions
     // (view_rosters_tab/view_sessions_tab, session perms …a005-000000000053/054/055);
@@ -364,12 +428,34 @@ export function buildSeedRegistry(m: Manifest = manifest): Record<SeedStepId, Se
       databases: ['authz_local'],
       cwd: getService('iam-api', m).subpath,
       command: ['npx', 'tsx', 'src/scripts/backfill-outbox-reemit.ts'],
-      env: inlineDatabaseUrl(getDb('iam_local', m)),
+      // local slot: a full live re-emit is intended (rostering#1869 gate)
+      env: {
+        kind: 'inline',
+        vars: { DATABASE_URL: pgUrl(getDb('iam_local', m)), IAM_REEMIT_ALLOW_FANOUT: '1' },
+      },
       requiresServiceUp: ['iam-api', 'authz-api'],
       // fatal: without a warm projection every sessions read 408s, so a silent
       // failure here reproduces exactly the bug soa#402 is about.
       failureMode: 'fatal',
     },
+    /**
+     * Warm authz-api's PROGRAMS projection. The programs seed writes rows
+     * straight to the database and emits nothing, so authz-api has projected no
+     * program scope and answers program-scoped checks with a deny
+     * ('authz_unavailable') until programs-api re-emits snapshots of what it
+     * holds. These are programs-api's own two backfills (manifest/jobs.ts names
+     * the files and switches), run with the env programs-api gets in THIS slot —
+     * so they write to this slot's programs outbox and nowhere else.
+     *
+     * ONLINE: programs-api's relay publishes them and authz-api must already be
+     * consuming (an earlier snapshot has nowhere to route). Owned by authz-api,
+     * like the iam backfill above: they exist to hydrate ITS read model.
+     * Idempotent (snapshot events). `warn`, not fatal: a checkout that predates a
+     * switch must not fail a bring-up — `ss stack verify` reports the projection
+     * cold, and each can be re-run with `ss stack run-job programs-api <id>`.
+     */
+    'programs-scope-edges-backfill': programsProjectionStep('programs-scope-edges-backfill', PROGRAMS_PROJECTION_BACKFILLS[0]!, m),
+    'programs-school-mapping-snapshot': programsProjectionStep('programs-school-mapping-snapshot', PROGRAMS_PROJECTION_BACKFILLS[1]!, m),
     // QTF + observation-notes demo on an Ended session. Add-on, online: only
     // meaningful once the stack has produced an Ended demo session (plan §4.1).
     'qtf-demo': {
@@ -427,6 +513,18 @@ export function buildSeedRegistry(m: Manifest = manifest): Record<SeedStepId, Se
           // is VENDORED under the CLI's `vendor/` dir (Phase-2 DECOUPLING) — the `vendor`
           // sentinel cwd tells the runtime adapter (`stack-api` seedCwd) to run it from
           // there (resolved via the VENDOR_DIR launch token), NOT `tools/synthetic-dev`.
+          //
+          // AUTH: content-api gates REST writes on a verified iam_session
+          // (program-hub#570), so this step 401s unless `IAM_SESSION` is set. It is
+          // deliberately NOT in `vars` below — there is no token for a minted JWT, and
+          // exec spawns seed steps with `{...process.env, ...spec.env}`, so an exported
+          // IAM_SESSION reaches both this script and the legacy-poll migrate below:
+          //
+          //   IAM_SESSION=$(awk '/iam_session/{print $7}' /tmp/sds-synthetic/cookies.txt) \
+          //     ss stack seed full
+          //
+          // `failureMode: 'warn'` keeps a session-less `up` green — you lose the demo
+          // polls, not the stack. Teaching the CLI to mint its own jar is a follow-up.
           id: 'demo-polls',
           service: 'content-api',
           databases: ['content'],

@@ -10,24 +10,25 @@
  * db-host-v2 CloudMap DNS like `rostering-iam-canonical.dbs-v2.local:5440` to
  * the shared RDS):
  *
- *   1. ECS service `<store.ecsService>-<env.ledgerIdentifier>` looked up across
- *      the env's shared clusters (`env.ecsClusters`).
+ *   1. ECS service `<store.ecsService>-{<env.ledgerIdentifier>,blue,green}` looked
+ *      up across the env's shared clusters (`env.ecsClusters`); a running one wins,
+ *      in that preference order (prod runs blue/green pairs).
  *   2. Its task definition yields either the DATABASE_URL secret or the split
  *      POSTGRES_* fields (`core/env/taskdef.ts`); referenced secrets are
  *      fetched (Secrets Manager or SSM parameter refs both handled).
- *   3. Jump host = newest running EC2 tagged `Name=<env.jumpHostNameTag>` that
- *      is Online in SSM; CloudMap `.<env.dbHostNamespace>` names resolve THERE.
+ *   3. Jump host = the env's dedicated db jump host (`env.dbJumpHostNameTag`,
+ *      or `--jump-host`), STARTED if idle-stopped and awaited until Online in
+ *      SSM; falls back to a running+Online EC2 tagged `Name=<env.jumpHostNameTag>`
+ *      when no db jump host exists. `--print-only` never starts it.
  *
  * REACHABILITY branches on the env's DATA-PLANE STYLE (`core/env/data-plane.ts`,
  * I#375), never on its name:
  *
- *   'db-host-cloudmap' (dev, training) — a `.<dbHostNamespace>` target is a DB
- *      CONTAINER the shared jump host's SG cannot reach, so the tunnel goes via
- *      the container's own EC2 host with a 127.0.0.1 dial (step 3 above).
- *   'rds-endpoint' (prod) — no db-host fleet: the task definition still supplies
- *      the DATABASE and USER, but the address dialled is the shared Postgres
- *      endpoint read at RUN TIME from `env.postgresEndpointParams` (SSM), and the
- *      jump host forwards straight to it. Nothing about it is hardcoded here.
+ *   'db-host-cloudmap' (dev, training) — a `.<dbHostNamespace>` target is
+ *      resolved via CloudMap to the container's IP + port; the jump host dials it.
+ *   'rds-endpoint' (prod) — never the service's credentials: IAM auth as the
+ *      store's `_ro` (registry `rdsDatabase`), to the shared endpoint read at run
+ *      time from `env.postgresEndpointParams` (SSM). No `rdsDatabase` = refusal.
  *
  * An env that declares `productionDataPlane` additionally REFUSES the read-only
  * Observer tier (read-only `list`/`discover`/`verify` still accept it) and
@@ -36,11 +37,24 @@
  * `--host/--remote-port/--database/--username` skip resolution entirely;
  * `--print-only` stops before the tunnel. Once the session-manager plugin
  * reports listening, prints a rewritten `DATABASE_URL` (127.0.0.1:local-port)
- * and HOLDS until Ctrl-C — the tunnel dies with the command. Requires
- * app-infra tier (SagaCap-SSMPortForward) or app-deploy. Postgres-first;
- * Mongo (needs `directConnection=true` through tunnels) is a follow-up.
+ * and HOLDS until Ctrl-C — the tunnel dies with the command. Works on the
+ * AppRuntime tier and above via the db jump host (SagaCap-SSMDbJumpHost, or
+ * SagaCap-SSMPortForward on AppInfra); the shared-ECS fallback needs AppInfra.
+ *
+ * SHARED INFRA — the reserved stores `mongo` and `rabbitmq` skip service
+ * resolution: the env's registry names the SSM params (replica-set hosts,
+ * broker id) and the READ-ONLY secrets. Tunnels go through the db jump host;
+ * mongo dials `--member <n>` (directConnection, secondaryPreferred, CA fetched
+ * from its public SSM param to ~/.saga-stack/mongo-ca-<env>.pem), rabbitmq dials the broker's management API
+ * on 443, or AMQPS with `--remote-port 5671`. Flags that don't apply to the store are refused before any
+ * AWS call (`connectFlagError`), never silently ignored.
+ * Passwords are never fetched or printed — output carries shell hints that
+ * substitute them at run time.
  */
 
+import { mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { Args, Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import {
@@ -48,15 +62,45 @@ import {
   STORES,
   accountMismatchError,
   connectTierRefusal,
+  ECS_SERVICE_ROW_QUERY,
+  MONGO_MEMBER_CHECK_HINT,
+  MONGO_PROD_QUERY_HYGIENE,
+  DEFAULT_LOCAL_PORTS,
+  POSTGRES_REMOTE_PORT,
+  RABBITMQ_AMQPS_PORT,
+  connectFlagError,
   dataPlaneStyle,
+  defaultLocalPort,
   extractDbTarget,
+  isSharedStore,
   localUrl,
+  mongoCaFetchHint,
+  mongoMemberList,
+  mongoParamsFor,
+  mongoPasswordHint,
+  mongoUrlTemplate,
   parseDatabaseUrl,
+  parseMongoHosts,
+  parseServiceRows,
+  pickMongoMember,
+  pickService,
+  pickRabbitmqPort,
+  rabbitmqAmqpsCheckHint,
+  rabbitmqAmqpsUrlTemplate,
+  rabbitmqCurlHint,
+  rabbitmqHost,
+  rabbitmqParamsFor,
+  rabbitmqPasswordHint,
+  renderNextSteps,
   resolveEnv,
+  serviceCandidates,
 } from '../../core/env/index.js';
-import type { DeployedEnv, SecretRef, TaskDefContainer } from '../../core/env/index.js';
+import type { DeployedEnv, NextStep, NextStepsBlock, SecretRef, StoreDef, TaskDefContainer } from '../../core/env/index.js';
 import { bold, cyan, dim, green, yellow } from '../../color.js';
-import { resolveCallerAccount, resolveCallerArn, resolveJumpHost } from '../../runtime/index.js';
+import { ensureJumpHost, findJumpHost, resolveCallerAccount, resolveCallerArn, resolveJumpHost } from '../../runtime/index.js';
+
+const LIVE_HEADING = 'Tunnel is up — leave this running. In ANOTHER terminal, copy-paste each command in order:';
+const HOLDING_LINE = '(holding — Ctrl-C here closes the tunnel)';
 
 interface ResolvedTarget {
   host: string;
@@ -69,7 +113,7 @@ interface ResolvedTarget {
 
 export default class EnvConnect extends BaseCommand {
   static description =
-    "Open an SSM port-forward to a shared environment's Postgres, resolved from the service's live ECS task definition, and print a ready DATABASE_URL. Holds until Ctrl-C; --print-only resolves without connecting.";
+    "Open an SSM port-forward to a shared environment's Postgres (resolved from the service's live ECS task definition, printing a ready DATABASE_URL) or to its shared MongoDB / RabbitMQ with read-only credentials. Holds until Ctrl-C; --print-only resolves without connecting.";
 
   static examples = [
     '<%= config.bin %> <%= command.id %> iam --env dev --profile dev_admin',
@@ -79,11 +123,17 @@ export default class EnvConnect extends BaseCommand {
     // (Observer is refused here; the endpoint is read live from SSM).
     '<%= config.bin %> <%= command.id %> iam --env prod --print-only',
     '<%= config.bin %> <%= command.id %> iam --env prod --local-port 15442',
+    '<%= config.bin %> <%= command.id %> iam --env prod --jump-host prod-db-jump-host',
+    // Shared infra, read-only credentials (password substituted by a printed shell hint).
+    '<%= config.bin %> <%= command.id %> mongo --env prod --print-only',
+    '<%= config.bin %> <%= command.id %> mongo --env prod --member 1',
+    '<%= config.bin %> <%= command.id %> rabbitmq --env dev',
+    '<%= config.bin %> <%= command.id %> rabbitmq --env prod --remote-port 5671 --print-only',
   ];
 
   static args = {
     store: Args.string({
-      description: `store key (${STORES.map((s) => s.key).join(' | ')})`,
+      description: `store key (${STORES.map((s) => s.key).join(' | ')} | mongo | rabbitmq)`,
       required: true,
     }),
   };
@@ -93,10 +143,16 @@ export default class EnvConnect extends BaseCommand {
     env: Flags.string({ description: `target environment (${ENV_NAMES.join(' | ')})`, default: 'dev' }),
     profile: Flags.string({ description: 'AWS profile to use (defaults to the ambient credential chain).' }),
     host: Flags.string({ description: 'remote DB endpoint (skips task-definition resolution).' }),
-    'remote-port': Flags.integer({ description: 'remote DB port (with --host)', default: 5432 }),
-    'local-port': Flags.integer({ description: 'local end of the tunnel', default: 15432 }),
+    'remote-port': Flags.integer({
+      description: 'remote port: postgres with --host (default 5432); rabbitmq 443 (management API, default) | 5671 (AMQPS); not for mongo.',
+    }),
+    'local-port': Flags.integer({ description: 'local end of the tunnel (default: postgres 15432, mongo 27018, rabbitmq 15443, rabbitmq AMQPS 15671)' }),
+    member: Flags.integer({ description: 'mongo only: 0-based replica-set member to tunnel to (the full list is logged).', default: 0 }),
     username: Flags.string({ description: 'override the resolved user (URL carries no password then).' }),
     database: Flags.string({ description: 'override the resolved database name.' }),
+    'jump-host': Flags.string({
+      description: "EC2 Name tag of the SSM jump host (overrides the env's db jump host; started if stopped).",
+    }),
     'print-only': Flags.boolean({ description: 'resolve and print everything, but do not open the tunnel.', default: false }),
   };
 
@@ -104,10 +160,20 @@ export default class EnvConnect extends BaseCommand {
     const { args, flags } = await this.parse(EnvConnect);
     const env = resolveEnv(flags.env);
     if (env === undefined) this.error(`unknown --env '${flags.env}' — expected one of: ${ENV_NAMES.join(', ')}`);
+    const shared = isSharedStore(args.store);
     const store = STORES.find((s) => s.key === args.store);
-    if (store === undefined && flags.host === undefined) {
-      this.error(`unknown store '${args.store}' — expected one of: ${STORES.map((s) => s.key).join(', ')} (or pass --host)`);
+    if (!shared && store === undefined && flags.host === undefined) {
+      this.error(
+        `unknown store '${args.store}' — expected one of: ${STORES.map((s) => s.key).join(', ')}, mongo, rabbitmq (or pass --host)`,
+      );
     }
+    const usage = connectFlagError(args.store, {
+      host: flags.host,
+      username: flags.username,
+      database: flags.database,
+      remotePort: flags['remote-port'],
+    });
+    if (usage !== undefined) this.error(usage);
     const opts = { profile: flags.profile, region: env.awsRegion };
 
     // ── account preflight (see env list): fail actionably on the wrong account ──
@@ -130,6 +196,12 @@ export default class EnvConnect extends BaseCommand {
       }
     }
 
+    if (isSharedStore(args.store)) {
+      await this.runShared(args.store, env, flags, opts);
+      return;
+    }
+    const localPort = flags['local-port'] ?? defaultLocalPort(args.store);
+
     // The reachability style this env's data plane needs — derived from the
     // registry (db-host fleet present or not), never from `env.name`.
     const style = dataPlaneStyle(env);
@@ -139,29 +211,35 @@ export default class EnvConnect extends BaseCommand {
     if (flags.host !== undefined) {
       target = {
         host: flags.host,
-        port: flags['remote-port'],
+        port: flags['remote-port'] ?? POSTGRES_REMOTE_PORT,
         database: flags.database ?? store?.database ?? args.store,
         username: flags.username,
         source: '--host',
       };
     } else {
-      const serviceName = `${store!.ecsService}-${env.ledgerIdentifier}`;
-      target = await this.resolveFromTaskDef(env, serviceName, opts);
-      // ── 'rds-endpoint' style: the task definition supplied the DATABASE and
-      // USER (that is why it is still consulted), but the ADDRESS is the shared
-      // Postgres endpoint discovered live from SSM — the task def may name a
-      // private alias the jump host does not resolve, and the endpoint moves on
-      // failover. `--host` (above) opts out of this too. ──
+      const candidates = serviceCandidates(store!.ecsService, env.ledgerIdentifier);
       if (style === 'rds-endpoint') {
-        const rds = await this.resolveSharedEndpoint(env, opts);
-        if (rds.host !== target.host || rds.port !== target.port) {
-          this.log(
-            `  ${dim('endpoint:')}  ${green(`${rds.host}:${rds.port}`)} ${dim(`(${rds.source}; task def named ${target.host}:${target.port})`)}`,
+        // Shared RDS: people never get a service's credentials, even when its
+        // task definition carries them. Access is IAM auth as the store's `_ro`;
+        // the task definition only proves the store is deployed here.
+        if (store!.rdsDatabase === undefined) {
+          this.error(
+            `store '${store!.key}' has no read-only role on '${env.name}' (no rdsDatabase in the registry) — pass --host/--database/--username.`,
           );
         }
-        target.host = rds.host;
-        target.port = rds.port;
-        target.source = `${target.source} + ${rds.source}`;
+        await this.resolveFromTaskDef(env, candidates, opts, store!, false);
+        // The endpoint is discovered live from SSM: it moves on failover.
+        const rds = await this.resolveSharedEndpoint(env, opts);
+        this.log(`  ${dim('endpoint:')}  ${green(`${rds.host}:${rds.port}`)} ${dim(`(${rds.source})`)}`);
+        target = {
+          host: rds.host,
+          port: rds.port,
+          database: store!.rdsDatabase,
+          username: store!.rdsReadOnlyUser ?? `${store!.rdsDatabase}_ro`,
+          source: `store registry (IAM auth) + ${rds.source}`,
+        };
+      } else {
+        target = (await this.resolveFromTaskDef(env, candidates, opts, store!, true))!;
       }
       if (flags.database !== undefined) target.database = flags.database;
       if (flags.username !== undefined) {
@@ -170,43 +248,32 @@ export default class EnvConnect extends BaseCommand {
       }
     }
 
-    // ── route: under the 'db-host-cloudmap' style a `.<namespace>` target
-    // tunnels via the container's OWN host instance with a 127.0.0.1 dial.
-    // Everything else — including EVERY 'rds-endpoint' target, which has no
-    // namespace — dials from the shared jump host.
-    //
-    // This detour is not load-bearing. It used to be justified here with "the
-    // shared jump host's SG cannot reach the containers — task-SG allowlists",
-    // which soa#370 disproved against live dev: the container publishes on
-    // 0.0.0.0 (docker-proxy) and dev-db-host-v2-sg admits 5432-5499 from the
-    // whole 10.3.0.0/16 VPC CIDR, so the jump host reaches these containers
-    // directly. The branch survives only because collapsing it is a ROUTING
-    // change (it would also delete discoverDbHostInstance and its
-    // container-moved-hosts failure mode) and does not belong in a bugfix —
-    // tracked separately. Do not re-derive the old claim from this code. ──
-    let ssmTarget: string;
-    let dialHost: string;
+    // ── route: every target dials from the jump host. Under the
+    // 'db-host-cloudmap' style a `.<namespace>` target is first resolved via
+    // CloudMap to the container's IP + registered port; dev-db-host-v2-sg
+    // admits 5432-5499 from the VPC CIDR. Tier SSM grants cover only the jump
+    // host, never the db-host instances. ──
+    let dialHost = target.host;
     let dialPort = target.port;
-    let route: string;
+    let via = '';
     const namespace = style === 'db-host-cloudmap' ? env.dbHostNamespace : undefined;
     if (namespace !== undefined && target.host.endsWith(`.${namespace}`)) {
       const serviceName = target.host.slice(0, -(namespace.length + 1));
-      const found = await this.discoverDbHostInstance(namespace, serviceName, opts);
-      ssmTarget = found.instanceId;
-      dialHost = '127.0.0.1';
+      const found = await this.discoverDbContainer(namespace, serviceName, opts);
+      dialHost = found.ip;
       dialPort = found.port ?? target.port;
-      route = `db-host ${found.instanceId} (CloudMap ${serviceName}, local dial :${dialPort})`;
-    } else {
-      const jump = await resolveJumpHost(this.getEnvAws(), env.jumpHostNameTag, opts);
-      if (jump === undefined) {
-        this.error(`no running+Online SSM jump host tagged Name=${env.jumpHostNameTag} — check tier/region/profile.`);
-      }
-      ssmTarget = jump;
-      dialHost = target.host;
-      route = `jump host ${jump}`;
+      via = ` → ${dialHost}:${dialPort} (CloudMap ${serviceName})`;
     }
+    const resolved = await this.resolveJumpRoute(env, flags['jump-host'], flags['print-only'], opts);
+    const ssmTarget = resolved.id;
+    const route = `${resolved.route}${via}`;
 
-    const url = localUrl(target, flags['local-port']);
+    const iamAuth = style === 'rds-endpoint' && target.username !== undefined && target.password === undefined;
+    // RDS IAM auth requires TLS.
+    const url = localUrl(target, localPort) + (iamAuth ? '?sslmode=require' : '');
+    const tokenHint = iamAuth
+      ? `PGPASSWORD="$(aws rds generate-db-auth-token --hostname ${target.host} --port ${target.port} --username ${target.username} --region ${env.awsRegion}${flags.profile === undefined ? '' : ` --profile ${flags.profile}`})" psql '${url}'`
+      : undefined;
     this.log(`${bold('▶ env connect')} — ${bold(cyan(env.name))}${dim('/')}${cyan(args.store)}`);
     this.log(`  ${dim('target:')}    ${target.host}:${target.port}/${target.database} ${dim(`(${target.source})`)}`);
     this.log(`  ${dim('route:')}     ${route}`);
@@ -216,6 +283,12 @@ export default class EnvConnect extends BaseCommand {
         { env: env.name, store: args.store, host: target.host, port: target.port, database: target.database, ssmTarget, url },
         `DATABASE_URL=${url}`,
       );
+      if (tokenHint !== undefined && !flags['output-json'] && !flags.porcelain) {
+        this.printSteps({
+          heading: 'No tunnel opened (--print-only). Rerun without it to open one; then, in another terminal:',
+          steps: [{ label: 'Connect (IAM auth token minted inline):', command: tokenHint }],
+        });
+      }
       return;
     }
 
@@ -223,57 +296,262 @@ export default class EnvConnect extends BaseCommand {
       target: ssmTarget,
       host: dialHost,
       remotePort: dialPort,
-      localPort: flags['local-port'],
+      localPort,
       region: env.awsRegion,
       profile: flags.profile,
     });
     process.on('SIGINT', () => handle.stop());
     process.on('SIGTERM', () => handle.stop());
     await handle.ready;
-    this.log(`${green('✓ tunnel up')} — 127.0.0.1:${bold(String(flags['local-port']))} → ${target.host}:${target.port}`);
-    this.log(`  DATABASE_URL=${url}`); // left plain — meant to be copy-pasted
-    this.log(`  ${dim(`psql '${url}'`)}`);
-    this.log(dim('  (holding — Ctrl-C closes the tunnel)'));
+    this.log(`${green('✓ tunnel up')} — 127.0.0.1:${bold(String(localPort))} → ${target.host}:${target.port}`);
+    this.log(`  ${dim('DATABASE_URL=')}${url}`);
+    this.printSteps({
+      heading: LIVE_HEADING,
+      steps: [{ label: tokenHint === undefined ? 'Connect:' : 'Connect (IAM auth token minted inline):', command: tokenHint ?? `psql '${url}'` }],
+    });
+    this.log(dim(HOLDING_LINE));
     const code = await handle.exited;
     this.log(dim(`tunnel closed (${code ?? 'signal'}).`));
+  }
+
+  /** `mongo` / `rabbitmq`: shared infra, read-only credentials, no service resolution. */
+  private async runShared(
+    key: 'mongo' | 'rabbitmq',
+    env: DeployedEnv,
+    flags: {
+      member: number;
+      'remote-port'?: number;
+      'local-port'?: number;
+      'jump-host'?: string;
+      'print-only': boolean;
+      'output-json': boolean;
+      porcelain: boolean;
+      profile?: string;
+    },
+    opts: { profile?: string; region: string },
+  ): Promise<void> {
+    const printOnly = flags['print-only'];
+    const rabbitPort = key === 'rabbitmq' ? pickRabbitmqPort(flags['remote-port']) : undefined;
+    const amqps = rabbitPort === RABBITMQ_AMQPS_PORT;
+    const localPort = flags['local-port'] ?? (amqps ? DEFAULT_LOCAL_PORTS.rabbitmqAmqps : defaultLocalPort(key));
+    const quiet = flags['output-json'] || flags.porcelain;
+    let host: string;
+    let port: number;
+    let urlTemplate: string;
+    let caCertParam: string | undefined;
+    let caFile = '<ca file>';
+    let readOnlySecret: string;
+    let members: ReturnType<typeof parseMongoHosts> = [];
+
+    if (key === 'mongo') {
+      const { params, refusal } = mongoParamsFor(env);
+      if (params === undefined) this.error(refusal!);
+      readOnlySecret = params.readOnlySecret;
+      try {
+        members = parseMongoHosts(await this.fetchParam(params.hosts, opts));
+        ({ host, port } = pickMongoMember(members, flags.member));
+      } catch (err) {
+        this.error(err instanceof Error ? err.message : String(err));
+      }
+      caCertParam = params.caCertParam;
+      if (printOnly) caFile = 'mongo-ca.pem';
+    } else {
+      const { params, refusal } = rabbitmqParamsFor(env);
+      if (params === undefined) this.error(refusal!);
+      readOnlySecret = params.readOnlySecret;
+      host = rabbitmqHost(await this.fetchParam(params.brokerIdParam, opts), env.awsRegion);
+      port = rabbitPort!;
+    }
+
+    const resolved = await this.resolveJumpRoute(env, flags['jump-host'], printOnly, opts);
+    const buildSteps = (heading: string): NextStepsBlock => {
+      if (key === 'mongo') {
+        urlTemplate = mongoUrlTemplate(localPort, caFile);
+        const steps: NextStep[] = printOnly
+          ? [{ label: 'Fetch the CA cert (public — no key material):', command: mongoCaFetchHint(caCertParam!, env.awsRegion, flags.profile) }]
+          : [];
+        steps.push(
+          { label: 'Load the read-only password into your shell (nothing is printed):', command: mongoPasswordHint(readOnlySecret, env.awsRegion, flags.profile) },
+          { label: 'Connect:', command: `mongosh "${urlTemplate}"` },
+        );
+        const notes = [MONGO_MEMBER_CHECK_HINT];
+        if (env.productionDataPlane === true) notes.push(MONGO_PROD_QUERY_HYGIENE);
+        return { heading, steps, notes };
+      }
+      const passwordStep = {
+        label: 'Load the read-only password into your shell (nothing is printed):',
+        command: rabbitmqPasswordHint(readOnlySecret, env.awsRegion, flags.profile),
+      };
+      if (amqps) {
+        urlTemplate = rabbitmqAmqpsUrlTemplate(localPort);
+        return {
+          heading,
+          steps: [passwordStep, { label: 'Check the AMQPS handshake (pika):', command: rabbitmqAmqpsCheckHint(host, localPort) }],
+          notes: [
+            `AMQP clients: ${urlTemplate} with TLS SNI / server_hostname = ${host} — the broker cert does not cover 127.0.0.1, and most clients take SNI from the URL host unless told otherwise (amqplib: servername; pika: SSLOptions server_hostname).`,
+            'saga_ro is a stats-only login: publish, consume and declare are refused. Writes need the shared-<env>-mq login (AppInfra, iac#819).',
+          ],
+        };
+      }
+      urlTemplate = rabbitmqCurlHint(host, localPort);
+      return {
+        heading,
+        steps: [passwordStep, { label: 'Query the management API:', command: urlTemplate }],
+        notes: [
+          'swap /api/overview for /api/queues (or /api/queues/<vhost>) to list queues.',
+          'stats only: publish, consume and declare are refused for saga_ro.',
+        ],
+      };
+    };
+
+    this.log(`${bold('▶ env connect')} — ${bold(cyan(env.name))}${dim('/')}${cyan(key)}`);
+    this.log(`  ${dim('target:')}    ${host}:${port} ${dim(`(shared ${key}, read-only secret ${readOnlySecret})`)}`);
+    this.log(`  ${dim('route:')}     ${resolved.route}`);
+    if (key === 'mongo') {
+      this.log(`  ${dim('members:')}`);
+      for (const line of mongoMemberList(members, flags.member)) this.log(`    ${line}`);
+    }
+
+    if (key === 'mongo' && !printOnly) {
+      // Public cert param only: the CA secret also holds the CA private key.
+      // Stable path: the CAFile must outlive this process for clients started elsewhere.
+      const pem = await this.fetchParam(caCertParam!, opts);
+      const dir = join(homedir(), '.saga-stack');
+      await mkdir(dir, { recursive: true });
+      caFile = join(dir, `mongo-ca-${env.name}.pem`);
+      await writeFile(caFile, pem.endsWith('\n') ? pem : `${pem}\n`);
+    }
+
+    if (printOnly) {
+      const block = buildSteps('No tunnel opened (--print-only). Rerun without it to open one; then, in another terminal:');
+      if (quiet) {
+        this.emit(
+          flags,
+          { env: env.name, store: key, host, port, ssmTarget: resolved.id, urlTemplate: urlTemplate!, ...(amqps ? { tlsServerName: host } : {}) },
+          urlTemplate!,
+        );
+      } else {
+        this.printSteps(block);
+      }
+      return;
+    }
+
+    const handle = this.getEnvAws().portForward({
+      target: resolved.id,
+      host,
+      remotePort: port,
+      localPort,
+      region: env.awsRegion,
+      profile: flags.profile,
+    });
+    process.on('SIGINT', () => handle.stop());
+    process.on('SIGTERM', () => handle.stop());
+    await handle.ready;
+    this.log(`${green('✓ tunnel up')} — 127.0.0.1:${bold(String(localPort))} → ${host}:${port}`);
+    this.printSteps(buildSteps(LIVE_HEADING));
+    this.log(dim(HOLDING_LINE));
+    const code = await handle.exited;
+    this.log(dim(`tunnel closed (${code ?? 'signal'}).`));
+  }
+
+  private printSteps(block: NextStepsBlock): void {
+    for (const line of renderNextSteps(block, { bold, cyan, dim, yellow })) this.log(line);
+  }
+
+  /**
+   * The jump host for non-CloudMap targets. `--jump-host` / `env.dbJumpHostNameTag`
+   * is started on demand (never under --print-only); when the env's own db jump
+   * host does not exist at all, the shared ECS tag is used as before.
+   */
+  private async resolveJumpRoute(
+    env: DeployedEnv,
+    override: string | undefined,
+    printOnly: boolean,
+    opts: { profile?: string; region: string },
+  ): Promise<{ id: string; route: string }> {
+    const aws = this.getEnvAws();
+    const dbTag = override ?? env.dbJumpHostNameTag;
+    if (dbTag !== undefined) {
+      if (printOnly) {
+        const found = await findJumpHost(aws, dbTag, opts);
+        if (found !== undefined) {
+          const note = found.state === 'online' ? '' : ` (${found.state} — will be started/awaited on connect)`;
+          return { id: found.id, route: `db jump host ${found.id}${note}` };
+        }
+      } else {
+        let id: string | undefined;
+        try {
+          id = await ensureJumpHost(aws, dbTag, opts, { log: (m) => this.log(`  ${dim(m)}`) });
+        } catch (err) {
+          this.error(err instanceof Error ? err.message : String(err));
+        }
+        if (id !== undefined) return { id, route: `db jump host ${id}` };
+      }
+      if (override !== undefined) {
+        this.error(`no SSM jump host tagged Name=${override} (--jump-host) — check tier/region/profile.`);
+      }
+      this.log(`  ${dim(`no db jump host tagged Name=${dbTag}; falling back to Name=${env.jumpHostNameTag}`)}`);
+    }
+    const jump = await resolveJumpHost(aws, env.jumpHostNameTag, opts);
+    if (jump === undefined) {
+      const tried = dbTag === undefined ? env.jumpHostNameTag : `${dbTag}, ${env.jumpHostNameTag}`;
+      this.error(`no running+Online SSM jump host tagged Name=${tried} — check tier/region/profile.`);
+    }
+    return { id: jump, route: `jump host ${jump}` };
   }
 
   /** ECS service → task definition → DB target, secrets fetched through the aws seam. */
   private async resolveFromTaskDef(
     env: DeployedEnv,
-    serviceName: string,
+    candidates: string[],
     opts: { profile?: string; region: string },
-  ): Promise<ResolvedTarget> {
+    store: Pick<StoreDef, 'dbUrlSecretName' | 'dbEnvPrefix'>,
+    withCredentials: boolean,
+  ): Promise<ResolvedTarget | undefined> {
     const aws = this.getEnvAws();
     let taskDefArn: string | undefined;
     let clusterUsed: string | undefined;
+    let serviceName = candidates[0]!;
     for (const cluster of env.ecsClusters) {
-      const described = (await aws.json(
-        ['ecs', 'describe-services', '--cluster', cluster, '--services', serviceName, '--query', 'services[0].taskDefinition'],
-        opts,
-      )) as string | null;
-      this.log(
-        `  ${dim('service candidate')} ${cluster}/${serviceName}: ${described === null ? dim('not found') : green(described)}`,
+      const rows = parseServiceRows(
+        await aws.json(
+          ['ecs', 'describe-services', '--cluster', cluster, '--services', ...candidates, '--query', ECS_SERVICE_ROW_QUERY],
+          opts,
+        ),
       );
-      if (described !== null) {
-        taskDefArn = described;
+      for (const c of candidates) {
+        const r = rows.find((x) => x.serviceName === c);
+        this.log(
+          `  ${dim('service candidate')} ${cluster}/${c}: ${r === undefined ? dim('not found') : green(`${r.runningCount}/${r.desiredCount} running`)}`,
+        );
+      }
+      const pick = pickService(rows, candidates);
+      if (pick !== undefined) {
+        taskDefArn = pick.row.taskDefinition;
         clusterUsed = cluster;
+        serviceName = pick.row.serviceName;
+        const line = `  ${dim('service chosen:')} ${cluster}/${serviceName} ${dim(`(${pick.reason})`)}`;
+        this.log(pick.row.runningCount > 0 ? line : yellow(line));
         break;
       }
     }
     if (taskDefArn === undefined) {
       this.error(
-        `ECS service '${serviceName}' not found in ${env.ecsClusters.join(' or ')} — is the store deployed on this env? (--host overrides resolution)`,
+        `no ACTIVE ECS service among ${candidates.join(', ')} in ${env.ecsClusters.join(' or ')} — is the store deployed on this env? (--host overrides resolution)`,
       );
     }
+
+    if (!withCredentials) return undefined;
 
     const td = (await aws.json(
       ['ecs', 'describe-task-definition', '--task-definition', taskDefArn, '--query', 'taskDefinition.containerDefinitions'],
       opts,
     )) as TaskDefContainer[] | null;
-    const dbTarget = extractDbTarget(td ?? []);
+    const urlName = store.dbUrlSecretName ?? 'DATABASE_URL';
+    const prefix = store.dbEnvPrefix ?? 'POSTGRES_';
+    const dbTarget = extractDbTarget(td ?? [], { urlSecret: urlName, envPrefix: prefix });
     if (dbTarget === undefined) {
-      this.error(`task definition ${taskDefArn} carries neither a DATABASE_URL secret nor POSTGRES_* env — cannot resolve.`);
+      this.error(`task definition ${taskDefArn} carries neither a ${urlName} secret nor ${prefix}* env — cannot resolve.`);
     }
 
     if (dbTarget.shape === 'url') {
@@ -313,7 +591,7 @@ export default class EnvConnect extends BaseCommand {
     const portRaw = await this.fetchParam(params.port, opts);
     const port = Number(portRaw);
     if (!Number.isInteger(port) || port <= 0) {
-      this.error(`SSM ${params.port} is not a port number ('${portRaw}') — pass --remote-port to override.`);
+      this.error(`SSM ${params.port} is not a port number ('${portRaw}') — pass --host/--remote-port to override.`);
     }
     return { host, port, source: `SSM ${params.endpoint}` };
   }
@@ -330,12 +608,12 @@ export default class EnvConnect extends BaseCommand {
     return value;
   }
 
-  /** CloudMap discover-instances → the db container's EC2 host + registered port. */
-  private async discoverDbHostInstance(
+  /** CloudMap discover-instances → the db container's IP + registered port. */
+  private async discoverDbContainer(
     namespace: string,
     serviceName: string,
     opts: { profile?: string; region: string },
-  ): Promise<{ instanceId: string; port?: number }> {
+  ): Promise<{ ip: string; port?: number }> {
     const aws = this.getEnvAws();
     const discovered = (await aws.json(
       ['servicediscovery', 'discover-instances', '--namespace-name', namespace, '--service-name', serviceName],
@@ -346,21 +624,8 @@ export default class EnvConnect extends BaseCommand {
     if (ip === undefined) {
       this.error(`CloudMap has no instance for ${serviceName}.${namespace} — is the DB container up?`);
     }
-    const ids = (await aws.json(
-      [
-        'ec2',
-        'describe-instances',
-        '--filters',
-        `Name=private-ip-address,Values=${ip}`,
-        '--query',
-        'Reservations[].Instances[].InstanceId',
-      ],
-      opts,
-    )) as string[] | null;
-    const instanceId = (ids ?? [])[0];
-    if (instanceId === undefined) this.error(`no EC2 instance owns db-host IP ${ip} — CloudMap record stale?`);
     const port = attrs?.AWS_INSTANCE_PORT;
-    return { instanceId, port: port === undefined ? undefined : Number(port) };
+    return { ip, port: port === undefined ? undefined : Number(port) };
   }
 
   /** Fetch a container-secret reference: Secrets Manager value or SSM parameter. */

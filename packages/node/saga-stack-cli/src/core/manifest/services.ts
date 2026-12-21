@@ -1,12 +1,13 @@
 /**
- * The 16 ServiceDefs — verified against up.sh (ports `182-299`, the `services_up`
+ * The 17 ServiceDefs — verified against up.sh (ports `182-299`, the `services_up`
  * launch wall `1373-1584`) and verify.sh (health endpoints `52-76`).
  *
  * All review corrections + user decisions applied:
  *  - saga-dash.dependsOn includes sis-api (roster CSV page) AND content-api (picker).
  *  - sessions-api deps iam-api (url) + programs-api/scheduling-api (event).
  *  - connect-api deps content-api (so any connect closure pulls content + its DB).
- *  - connect-web deps connect-api + rtsm-api + iam-api (browser).
+ *  - connect-web deps connect-api + rtsm-api + iam-api + ads-adm-api (browser;
+ *    ads-adm-api hosts the Student Surveys sector Connect calls from the browser).
  *  - tunnelSlug carries the PUBLIC host slug (tunnel.sh exposes abbreviated names).
  *  - iam-api gates redis (mesh[] + REDIS_HOST/REDIS_PORT launch.env) — it is the
  *    only redis consumer in the manifest; every other service leaves redis OFF.
@@ -54,11 +55,25 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // iam-api genuinely needs redis (lockout / rate-limit / JWT+refresh stores).
     // In mesh[] so a partial `--only iam-api` closure brings redis up; the
     // launch.env below points it at the slot's redis (base 6379 at slot 0).
-    mesh: ['postgres', 'redis'],
+    mesh: ['postgres', 'redis', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
       env: {
+        NODE_ENV: 'development',
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         PORT: '${IAM_PORT}',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         AUTH_DEVUSERID: '${DEV_USER_UUID}',
         // Stamp the SAME issuer coach-api validates (its AUTH_ISSUER). Injected
         // rather than left to iam-api/.env so the two ends can never drift.
@@ -82,6 +97,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // and expands to the exact legacy literals at slot 0 (byte-identity).
         DATABASE_URL: '${IAM_DB_URL}',
         PII_DATABASE_URL: '${IAM_PII_DB_URL}',
+        // Same deterministic synthetic-only keys used by the IAM seed profile.
+        PII_CRYPTO_PIIDEKHEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        PII_CRYPTO_PIIHMACKEYHEX: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+        PII_CRYPTO_PIIDEKVERSION: '1',
         // Same class, third instance: iam-api's OutboxRelay reads RABBITMQ_URL
         // with a $ROSTERING/.env.local fallback baking LITERAL :5672 — so at
         // slot > 0 iam.* events published to slot 0's broker while the slot's
@@ -111,6 +130,16 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         FGA_ENABLED: '${FGA_ENABLED}',
         FGA_API_URL: '${OPENFGA_API_URL}',
         FGA_STORE_ID: '${OPENFGA_STORE_ID}',
+        // Local mock janus/gate (opt-in — --with janus-mock / --with staff-admin).
+        // Points DevPerimeterConfig's JWKS fetch at the mock signer; unset ⇒ the
+        // real (unreachable-from-localhost) gate.wootdev.com default.
+        JANUS_JWKS_URL: '${JANUS_JWKS_URL}',
+        // Unset defaults to DevPerimeterConfig.enabled, which this stack pins OFF
+        // via JANUS_REQUIRED above — so without this token nothing calls
+        // jose.jwtVerify on a presented janus_session even with the signer
+        // running. Flips VERIFICATION only (currentJanusClaims()), not perimeter
+        // ENFORCEMENT — deliberately split (ROSTERING's src/config/janus-claims.ts).
+        JANUS_CLAIMS_ENABLED: '${JANUS_CLAIMS_ENABLED}',
       },
     },
     // 'fga-bootstrap' (ADDON_STEPS.authz, core/seed/profiles.ts) is NOT listed here —
@@ -172,6 +201,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sis',
     isFrontend: false,
     optional: false,
+    // soa#605: sis-api binds the mock service verifier under the switch, and
+    // refuses to boot with it unless it is given the loopback listen address —
+    // see authz-api's `adoptEnv` / `bind` notes. A checkout without the mock
+    // reads neither key (docs/service-identity.md, "Compatibility").
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   /**
    * rostering authz-api — the tRPC capabilities/values service (soa#402).
@@ -215,12 +250,13 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['authz_local'],
-    // iam-api is BOTH an s2s edge (authz-api fetches its JWKS to verify the
+    // iam-api is BOTH a synchronous edge (authz-api fetches its JWKS to verify the
     // relayed cookie) and an event source (the iam.* projection over rabbitmq
-    // fills authz_local's projection tables). Declared `s2s` because that is the
-    // synchronous, request-path coupling; the async edge is covered by `mesh`.
+    // fills authz_local's projection tables). Declared `url`: `s2s` means "this
+    // service SENDS its service identity to that one" (core/service-identity.ts),
+    // and authz-api's only iam-api call forwards the staff cookie.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 's2s' },
+    depKinds: { 'iam-api': 'url' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -228,11 +264,31 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         NODE_ENV: 'development',
         PORT: '${AUTHZ_PORT}',
         AUTHZ_DATABASE_URL: '${AUTHZ_DB_URL}',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         RABBITMQ_URL: '${MESH_MQ}',
         IAM_AUTH_JWKSURL: '${IAM_URL}/.well-known/services/jwks.json',
         IAM_AUTH_USERJWKSURL: '${IAM_URL}/.well-known/jwks.json',
         IAM_AUTH_SERVICETOKENISSUER: '${IAM_ISSUER}',
         IAM_AUTH_USERTOKENISSUER: '${IAM_ISSUER}',
+        // The dash's browser calls `authz.affordances` DIRECT on every page load
+        // (soa#432 pointed each slot at its OWN authz-api), so authz-api must
+        // allow the slot's dash origin like every other browser-facing service
+        // here. Without this key authz-api's allowlist is just its hardcoded
+        // devOrigins — `http://localhost:8900` (SLOT 0's dash) + the iam demo
+        // page — so every slot > 0 is CORS-blocked by construction and the dash
+        // silently degrades to permission-derived affordances. Invisible until
+        // soa#432, because before it the dash never dialled local authz at all.
+        // Dash-only ON PURPOSE: connect-web's authz client is gated on
+        // VITE_AUTHZ_API_URL, which this manifest never sets (and no deploy
+        // vehicle does either — qboard infra/connectv3-web/dependencies.yaml
+        // calls it "code-complete, dormant"), and coach-web has no authz client
+        // at all. Neither origin belongs here until one actually dials it.
+        CORS_ORIGIN: '${DASH_URL}',
       },
     },
     seed: ['authz-projection-backfill'],
@@ -240,6 +296,24 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'authz',
     isFrontend: false,
     optional: false,
+    // Adoption guard (soa#305 pattern, the ads-adm-api precedent below): an
+    // authz-api launched before CORS_ORIGIN existed carries no allowlist entry,
+    // and the launcher would happily adopt that still-200-ing process — so the
+    // fix above would land in the manifest and change nothing on any slot that
+    // already had authz-api up, presenting as "the CORS fix didn't work".
+    // Fingerprinting the key refuses the stale process instead. One-time
+    // "stop and re-run" cost, same as iam-api/saga-dash/ads-adm-api paid.
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): an authz-api started without the
+    // switch still refuses every service-only call, and one started with it must
+    // not be adopted into a tunnelled stack — fingerprinted for both reasons.
+    // SAGA_LOCAL_BIND_HOST (soa#605): a process started with the mock switch but
+    // without the loopback bind listens on every interface — never adopted.
+    adoptEnv: ['CORS_ORIGIN', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: authz-api binds the mock service verifier, so it MUST
+    // listen on loopback whenever the switch is on. `ss` sets SAGA_LOCAL_BIND_HOST;
+    // the service has to honour it (main's `app.listen(port)` does not — see
+    // docs/service-identity.md, "Listen address").
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'programs-api': {
     id: 'programs-api',
@@ -249,17 +323,36 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['programs'],
+    // `s2s`: programs-api calls iam-api's `service.*` surface with its own
+    // service identity. Its authz-api `authz.check` call is not modelled: it is
+    // inert unless AUTHZ_CHECK_MODES turns it on.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
       env: {
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         NODE_ENV: 'development',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         DATABASE_URL: '${PROGRAMS_DB_URL}',
         IAM_API_URL: '${IAM_URL}',
         RABBITMQ_URL: '${MESH_MQ}',
         JANUS_REQUIRED: 'false',
+        // Local mock janus/gate (opt-in — --with janus-mock / --with staff-admin);
+        // verification only, no enforcement flip (JANUS_REQUIRED stays 'false').
+        JANUS_JWKS_URL: '${JANUS_JWKS_URL}',
         // coach-web is here for the SAME reason it is in iam-api's CORS_ORIGIN:
         // its browser calls `programs.list` DIRECT (coach-web
         // `src/lib/api/programs.ts`), and that call carries an
@@ -295,7 +388,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // `adoptEnv ⊇ tunnelOverlay() rewrite set` invariant test.
     // Same one-time "stop the process and re-run" cost iam-api/saga-dash
     // already pay for processes stamped by an older CLI.
-    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST'],
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): see authz-api's adoptEnv note.
+    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: see authz-api's `bind` note.
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'scheduling-api': {
     id: 'scheduling-api',
@@ -311,11 +407,27 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     launch: {
       cmd: 'pnpm dev',
       env: {
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         NODE_ENV: 'development',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         DATABASE_URL: '${SCHEDULING_DB_URL}',
         IAM_API_URL: '${IAM_URL}',
         RABBITMQ_URL: '${MESH_MQ}',
         JANUS_REQUIRED: 'false',
+        // Local mock janus/gate (opt-in — --with janus-mock / --with staff-admin);
+        // verification only, no enforcement flip (JANUS_REQUIRED stays 'false').
+        JANUS_JWKS_URL: '${JANUS_JWKS_URL}',
         CORS_ORIGIN: '${DASH_URL}',
         JANUS_LOGIN_HOST: 'localhost:${IAM_PORT}/demo',
         // Same iss iam-api stamps — see programs-api's JWT_ISSUER note.
@@ -352,6 +464,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       cmd: 'pnpm dev',
       env: {
         NODE_ENV: 'development',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         DATABASE_URL: '${SESSIONS_DB_URL}',
         IAM_API_URL: '${IAM_URL}',
         RABBITMQ_URL: '${MESH_MQ}',
@@ -370,6 +488,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sessions',
     isFrontend: false,
     optional: false,
+    // soa#605: a mock binder — see sis-api's note.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'content-api': {
     id: 'content-api',
@@ -386,6 +507,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       cmd: 'pnpm dev',
       env: {
         NODE_ENV: 'development',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         PORT: '${CONTENT_PORT}',
         DATABASE_URL: '${CONTENT_DB_URL}',
         IAM_API_URL: '${IAM_URL}',
@@ -413,13 +540,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // M13 listen-port injection wins at slot > 0 and is absent at slot 0).
     portEnvVar: 'EXPRESS_SERVER_PORT',
     healthPath: '/health',
-    databases: ['ads_adm_local', 'ledger_local'],
-    // programs-api: ads-adm resolves program display NAMES from it (`programs.get`,
-    // a publicProcedure → 'url', not 's2s' like sessions-api's service-gated reads).
-    // sessions-api projects no display strings, so the occurrence wire's programName
-    // is only the programId echo; ads-adm resolves names itself (sds#275).
-    dependsOn: ['iam-api', 'sessions-api', 'programs-api'],
-    depKinds: { 'iam-api': 'url', 'sessions-api': 's2s', 'programs-api': 'url' },
+    // surveys_api_local: the Student Surveys sector's OWN database (sds#495),
+    // hosted in this process but never sharing ads_adm's schema.
+    databases: ['ads_adm_local', 'ledger_local', 'surveys_api_local'],
+    // Every edge is `s2s`: each of these calls carries ads-adm-api's service identity.
+    dependsOn: ['iam-api', 'sessions-api', 'programs-api', 'authz-api'],
+    depKinds: { 'iam-api': 's2s', 'sessions-api': 's2s', 'programs-api': 's2s', 'authz-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -448,6 +574,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         SESSIONS_API_CLIENT_BASEURL: 'http://localhost:${SESSIONS_PORT}',
         PROGRAMS_API_CLIENT_BASEURL: 'http://localhost:${PROGRAMS_PORT}',
         IAM_API_CLIENT_BASEURL: '${IAM_URL}/trpc',
+        // authz-api ORIGIN (the client appends /trpc). Its code default is a
+        // LITERAL http://localhost:3200, so an unset var at slot > 0 dials slot
+        // 0's authz-api.
+        AUTHZ_API_CLIENT_BASEURL: 'http://localhost:${AUTHZ_PORT}',
         IAM_API_URL: '${IAM_URL}',
         // Same iss iam-api stamps — see programs-api's JWT_ISSUER note. Was the
         // prod literal, which 401'd once iam began minting ${IAM_ISSUER} (58d58e4).
@@ -463,7 +593,15 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         ADM_ALLOW_ROSTER_MODE_OVERRIDE: 'true',
         ADS_ADM_DATABASE_URL: '${ADS_ADM_DB_URL}',
         DATABASE_URL: '${ADS_ADM_DB_URL}',
-        CORS_ORIGIN: '${DASH_URL}',
+        // Student Surveys sector (sds#495): its OWN database, read by the hosted
+        // sector's Prisma client. up.sh literal `postgresql://surveys_api:
+        // surveys_api@localhost:5432/surveys_api_local`; tokenized like
+        // ADS_ADM_DB_URL so a slot > 0 process dials ITS slot's mesh pg.
+        SURVEYS_DATABASE_URL: '${SURVEYS_DB_URL}',
+        // dash AND connect-web: Connect's browser dials ads-adm-api directly for
+        // the Student Surveys sector (surveys.runtime.*, student-data-system#495,
+        // qboard#900) with credentials, so an unlisted origin is a CORS failure.
+        CORS_ORIGIN: '${DASH_URL},${CONNECT_WEB_URL}',
         RABBITMQ_URL: '${MESH_MQ}',
       },
     },
@@ -485,7 +623,47 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'ADM_ALLOW_ROSTER_MODE_OVERRIDE',
       'ADS_ADM_SESSION_DATA_PROVIDER',
       'ADS_ADM_MOCK_SESSION_DATA_ENABLED',
+      // soa#605: a process launched before this key existed dials slot 0's authz-api.
+      'AUTHZ_API_CLIENT_BASEURL',
+      // soa#605: a mock binder — see sis-api's note.
+      'SAGA_LOCAL_SERVICE_IDENTITY',
+      'SAGA_LOCAL_BIND_HOST',
     ],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+  },
+  vishnu: {
+    id: 'vishnu',
+    repo: 'VISHNU',
+    subpath: 'apps/web/vishnu',
+    port: 8930,
+    portEnvVar: null,
+    healthPath: '/api/health',
+    databases: ['vishnu'],
+    dependsOn: [],
+    depKinds: {},
+    mesh: ['postgres', 'rabbitmq'],
+    launch: {
+      cmd: 'pnpm dev --strictPort',
+      env: {
+        VISHNU_MODE: 'synthetic',
+        VISHNU_DATABASE_URL: '${VISHNU_DB_URL}',
+        RABBITMQ_URL: '${MESH_MQ}',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: 'slot-${VISHNU_SLOT}',
+        EVENT_STATS_BROKER: 'soa-s${VISHNU_SLOT}',
+        EVENT_STATS_VHOST: '/',
+        VISHNU_SLOT: '${VISHNU_SLOT}',
+        VISHNU_STATE_DIR: '${VISHNU_STATE_DIR}',
+        VISHNU_SOA_ROOT: '${VISHNU_SOA_ROOT}',
+      },
+    },
+    seed: [],
+    lane: lanes(8930, 'vishnu'),
+    tunnelSlug: 'vishnu',
+    isFrontend: true,
+    optional: true,
+    adoptEnv: ['VISHNU_MODE', 'VISHNU_SLOT', 'VISHNU_SOA_ROOT', 'VISHNU_STATE_DIR'],
+    bind: { kind: 'loopback', by: 'the repo dev script (vite dev --host 127.0.0.1)' },
   },
   'saga-dash': {
     id: 'saga-dash',
@@ -550,6 +728,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // mode's env (soa#305 pattern, like iam-api's JWT_ISSUER; same one-time
     // "stop and re-run" cost for a dash launched by an older CLI with no stamp).
     adoptEnv: ['DASH_CONFIG_LOCAL_JSON'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'connect-api': {
     id: 'connect-api',
@@ -629,14 +808,32 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: null,
     healthPath: '/',
     databases: [],
-    dependsOn: ['connect-api', 'rtsm-api', 'iam-api'],
-    depKinds: { 'connect-api': 'browser', 'rtsm-api': 'browser', 'iam-api': 'browser' },
+    // ads-adm-api: the Student Surveys sector (sds#495) — Connect's survey
+    // surface calls it DIRECT from the browser via VITE_SURVEYS_API_URL. A
+    // `browser` edge like saga-dash's: it orders connect-web after ads-adm-api
+    // (and pulls it into a `--only connect-web` closure), but a repo-absent
+    // ads-adm-api never skips connect-web, and flow closures ignore it.
+    dependsOn: ['connect-api', 'rtsm-api', 'iam-api', 'ads-adm-api'],
+    depKinds: {
+      'connect-api': 'browser',
+      'rtsm-api': 'browser',
+      'iam-api': 'browser',
+      'ads-adm-api': 'browser',
+    },
     mesh: [],
     launch: {
       cmd: 'pnpm dev',
       env: {
         VITE_CONNECTV3_API_URL: '${CONNECT_API_URL}',
         VITE_IAM_API_URL: '${IAM_URL}',
+        // Student Surveys sector origin (ads-adm-api, sds#495). UNSET ⇒ the Connect
+        // survey feature is silently OFF — exactly the gap this fixes: up.sh
+        // launched connect-web with it while the native `stack up` did not
+        // (/tmp/sds-synthetic/connect-web.env-contract had no such key). up.sh
+        // literal `http://localhost:5005`; tokenized on the ads-adm port so a
+        // slot > 0 connect-web dials its slot's ads-adm-api. Tunnel mode flips it
+        // to `https://ads-adm.<domain>` (tunnelOverlay).
+        VITE_SURVEYS_API_URL: 'http://localhost:${ADS_ADM_PORT}',
         VITE_SAGA_API_TARGET: '${SAGA_API_TARGET}',
         VITE_RTSM_BOOTSTRAP_URL: '${RTSM_URL}',
         VITE_DASHBOARD_URL: '${DASH_URL}',
@@ -660,13 +857,19 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // tunnelOverlay(), so tunnel-vs-plain mismatches in both directions) so a
     // mode-drifted connect-web is REFUSED loudly and relaunched with the
     // current mode's env — refuse-or-relaunch, never adopt.
+    // VITE_SURVEYS_API_URL joins the fingerprint (it is tunnel-rewritten too, and
+    // its ABSENCE is the exact bug fixed above): a connect-web adopted from a
+    // build that never stamped it keeps serving with the survey feature off, so
+    // that process is refused and relaunched rather than adopted.
     adoptEnv: [
       'VITE_CONNECTV3_API_URL',
       'VITE_IAM_API_URL',
       'VITE_RTSM_BOOTSTRAP_URL',
       'VITE_JANUS_LOGIN_HOST',
       'VITE_DASHBOARD_URL',
+      'VITE_SURVEYS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'rtsm-api': {
     id: 'rtsm-api',
@@ -710,8 +913,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // coach-api mounts /health at the app ROOT (not under its /coach/v1 basepath).
     healthPath: '/health',
     databases: ['coach_api'],
+    // `s2s`: coach-api calls iam-api's `service.*` procedures with its own
+    // service identity.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     // SINGLE-STORE: coach_api pg only (via `databases`). Mongo is RETIRED — coach's
     // curriculum read path is Postgres now (PostgresContentReadStore over
     // content_release), coach-api carries no mongo dependency and reads no MONGO_*
@@ -729,6 +934,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       cmd: 'pnpm dev',
       env: {
         NODE_ENV: 'development',
+        // soa-env R4 (local) capability keys; the service refuses to boot without them.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         EXPRESS_SERVER_PORT: '${COACH_API_PORT}',
         DATABASE_URL: '${COACH_DB_URL}',
         AUTH_AUTHENABLED: 'true',
@@ -833,6 +1044,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       // "one key added" rather than a wholesale reshuffle.
       'PUBLIC_PROGRAMS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'transcripts-api': {
     id: 'transcripts-api',
@@ -866,6 +1078,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'transcripts',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'insights-api': {
     id: 'insights-api',
@@ -899,6 +1117,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'insights',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'chat-api': {
     id: 'chat-api',
@@ -932,6 +1156,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'chat',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'authz-sync': {
     id: 'authz-sync',
@@ -1003,15 +1233,23 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     port: 3011,
     // `pnpm dev` = `JANUS_REQUIRED=false tsx watch src/local.ts`, so the janus
     // (JumpCloud) perimeter bypass rides along for free — a local operator has
-    // no janus_session to present. src/local.ts reads `PORT`, so the launcher
-    // injects 3011 (and the slot offset) rather than the app's baked default.
+    // no janus_session to present. src/local.ts reads `PORT`.
     portEnvVar: 'PORT',
     healthPath: '/health/ready',
     databases: [],
-    dependsOn: ['iam-api', 'programs-api', 'sis-api'],
+    dependsOn: ['iam-api', 'programs-api', 'sis-api', 'content-api'],
     // All plain URL reads — the BFF proxies the operator's forwarded cookie to
     // each. No S2S: access rides on the `iam_session` `ss stack login` mints.
-    depKinds: { 'iam-api': 'url', 'programs-api': 'url', 'sis-api': 'url' },
+    // content-api is what the console's `connect-content` pages read and bulk-
+    // ingest through (backend/src/content-client.ts); it was undeclared until
+    // this fix, which left `--with staff-admin` composing a closure with no
+    // content-api in it.
+    depKinds: {
+      'iam-api': 'url',
+      'programs-api': 'url',
+      'sis-api': 'url',
+      'content-api': 'url',
+    },
     mesh: [],
     launch: {
       cmd: 'pnpm dev',
@@ -1028,6 +1266,22 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // compose the origin from the port tokens and slot correctly.
         PROGRAMS_API_URL: 'http://localhost:${PROGRAMS_PORT}',
         SIS_API_URL: 'http://localhost:${SIS_PORT}',
+        // 🪤 The BFF's baked CONTENT_API_URL default is localhost:3010 — which
+        // in THIS stack is iam-api, not content-api (:3009). Left unset, the
+        // console's connect-content pages query iam-api and get plausible 200s
+        // off the wrong service, which reads as "content is empty" rather than
+        // as a misconfiguration. Always inject it.
+        CONTENT_API_URL: 'http://localhost:${CONTENT_PORT}',
+        // 🪤 PORT must be explicit, NOT left to launch-plan's offset injection.
+        // That injection is guarded on `ctx.ports[service] !== def.port`, so at
+        // slot 0 (resolved 3011 === manifest 3011) it does not fire — and
+        // local.ts then falls back to its OWN baked default of 3000. The health
+        // poll watches :3011, the BFF listens on :3000, and the launch fails as
+        // "never became healthy". Every other portEnvVar service bakes the same
+        // default as its manifest port, so this one is the lone exception. An
+        // explicit launch.env entry wins over the injection, and the token keeps
+        // slots 1..9 correct.
+        PORT: '${STAFF_ADMIN_BFF_PORT}',
         // Impersonation hands off to the local dash. Slot-correct via the token
         // rather than the BFF's own localhost:8900 default.
         IMPERSONATION_MOCK_DASH_ORIGIN: '${DASH_URL}',
@@ -1097,5 +1351,115 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // process instead (one-time "stop and re-run"), which is precisely the
     // mixed-stack condition BFF_URL exists to prevent.
     adoptEnv: ['BFF_URL'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
+  },
+  // ── janus mock signer (local janus_session issuer) ──────────────────────
+  // Ephemeral EdDSA JWKS signer for local dev: mints REAL, verifiable
+  // janus_session JWTs (`POST /mint`) so DevPerimeterConfig's verifier
+  // (iam-api/programs-api/scheduling-api) can validate one without a live
+  // janus/gate deployment. `optional: true` (--with janus-mock / --with
+  // staff-admin — the console is the actual consumer today).
+  'janus-mock-signer': {
+    id: 'janus-mock-signer',
+    repo: 'JANUS',
+    subpath: 'apps/api/gate',
+    port: 3099,
+    portEnvVar: 'PORT',
+    healthPath: '/health',
+    databases: [],
+    dependsOn: [],
+    depKinds: {},
+    mesh: [],
+    launch: {
+      cmd: 'pnpm dev:mock-signer',
+      env: {
+        PORT: '${JANUS_MOCK_SIGNER_PORT}',
+      },
+    },
+    seed: [],
+    lane: lanes(3099, 'janus-mock'),
+    tunnelSlug: 'janus-mock',
+    isFrontend: false,
+    optional: true,
+  },
+  // Independent adaptive practice uses synthetic identity and no Saga API dependencies.
+  'ap-api': {
+    id: 'ap-api',
+    repo: 'WOOTMATH',
+    subpath: 'apps/node/ap-api',
+    port: 4310,
+    portEnvVar: null,
+    healthPath: '/health',
+    databases: ['ap'],
+    dependsOn: [],
+    depKinds: {},
+    mesh: ['postgres', 'rabbitmq'],
+    launch: {
+      cmd: 'pnpm dev',
+      env: {
+        NODE_ENV: 'development',
+        AP_AUTH_MODE: 'synthetic',
+        AP_HOST: '127.0.0.1',
+        AP_PORT: '${AP_API_PORT}',
+        DATABASE_URL: '${AP_DB_URL}',
+        RABBITMQ_URL: '${MESH_MQ}',
+        AP_ORIGINS: '${AP_STUDENT_URL},${AP_DASH_URL}',
+        AP_STUDENT_URL: '${AP_STUDENT_URL}',
+        AP_TEACHER_URL: '${AP_DASH_URL}',
+      },
+    },
+    seed: ['ap-founders'],
+    lane: lanes(4310, 'ap'),
+    tunnelSlug: 'ap',
+    isFrontend: false,
+    optional: true,
+    adoptEnv: ['AP_AUTH_MODE', 'DATABASE_URL', 'RABBITMQ_URL', 'AP_ORIGINS'],
+    bind: { kind: 'loopback', by: 'launch env AP_HOST=127.0.0.1' },
+  },
+  'ap-dash': {
+    id: 'ap-dash',
+    repo: 'WOOTMATH',
+    subpath: 'apps/web/ap-dash',
+    port: 5180,
+    portEnvVar: null,
+    healthPath: '/',
+    databases: [],
+    dependsOn: ['ap-api'],
+    depKinds: { 'ap-api': 'url' },
+    mesh: [],
+    launch: {
+      cmd: 'pnpm exec vite --host 127.0.0.1 --port ${AP_DASH_PORT} --strictPort',
+      env: { AP_API_TARGET: '${AP_API_URL}' },
+    },
+    seed: [],
+    lane: lanes(5180, 'ap-dash'),
+    tunnelSlug: 'ap-dash',
+    isFrontend: true,
+    optional: true,
+    adoptEnv: ['AP_API_TARGET'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
+  },
+  'ap-student': {
+    id: 'ap-student',
+    repo: 'WOOTMATH',
+    subpath: 'web',
+    port: 5174,
+    portEnvVar: null,
+    healthPath: '/',
+    databases: [],
+    dependsOn: ['ap-api'],
+    depKinds: { 'ap-api': 'url' },
+    mesh: [],
+    launch: {
+      cmd: 'pnpm exec vite --host 127.0.0.1 --port ${AP_STUDENT_PORT} --strictPort',
+      env: { AP_API_TARGET: '${AP_API_URL}', VITE_AP_API_ENABLED: 'true' },
+    },
+    seed: [],
+    lane: lanes(5174, 'ap-student'),
+    tunnelSlug: 'ap-student',
+    isFrontend: true,
+    optional: true,
+    adoptEnv: ['AP_API_TARGET', 'VITE_AP_API_ENABLED'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
   },
 };

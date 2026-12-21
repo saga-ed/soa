@@ -34,6 +34,7 @@ export const CURRENT_SNAPSHOT_SCHEMA_VERSION = 1 as const;
  * the compile guard below (mirrors `flow/types.ts`).
  */
 const DB_IDS = [
+  'vishnu',
   'iam_local',
   'iam_pii_local',
   'programs',
@@ -43,6 +44,7 @@ const DB_IDS = [
   'coach_api',
   'sis_db',
   'ads_adm_local',
+  'surveys_api_local',
   'ledger_local',
   'transcripts_local',
   'insights_local',
@@ -51,6 +53,7 @@ const DB_IDS = [
   'openfga',
   'authz_sync_local',
   'authz_local',
+  'ap',
 ] as const;
 const _dbIdsAreDbIds: readonly DbId[] = DB_IDS;
 void _dbIdsAreDbIds;
@@ -77,6 +80,11 @@ const SERVICE_IDS = [
   'authz-sync',
   'staff-admin-bff',
   'staff-admin-console',
+  'janus-mock-signer',
+  'ap-api',
+  'ap-dash',
+  'ap-student',
+  'vishnu',
 ] as const;
 const _serviceIdsAreServiceIds: readonly ServiceId[] = SERVICE_IDS;
 void _serviceIdsAreServiceIds;

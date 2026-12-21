@@ -28,6 +28,7 @@ const REPO_ROOTS: Record<RepoKey, string> = {
   QBOARD: '/w/qboard',
   RTSM: '/w/rtsm',
   FLEEK: '/w/fleek',
+  JANUS: '/w/janus',
 };
 
 const ctx: LaunchContext = defaultLaunchContext({
@@ -39,13 +40,27 @@ const ctx: LaunchContext = defaultLaunchContext({
 // child inherits them. They are not on any `launch_if` line, so the per-service
 // fidelity tests below assert the launch_if-line vars only — we strip the two
 // globals here and cover them separately in the "global PINO logger env" block.
-const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT'] as const;
+// SAGA_LOCAL_BIND_HOST rides with the mock switch on the services that bind the mock
+// (soa#605); it has its own tests in service-identity.unit.test.ts.
+const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'] as const;
 const rawEnv = (id: ServiceId) => resolveLaunchEnv(id, 'stack', ctx);
 const env = (id: ServiceId) => {
   const e = { ...rawEnv(id) };
   for (const k of GLOBAL_KEYS) delete e[k];
   return e;
 };
+
+describe('attach-mode profiling leaves the launch env UNTOUCHED', () => {
+  // `ss stack profile` attaches to a running process (SIGUSR1 + CDP) and must
+  // inject nothing at launch: NODE_OPTIONS reaches the whole `pnpm dev → tsup →
+  // node dist/main.js` tree, so a wrapper reserves the port and the service
+  // cannot bind it. Rationale: docs/instrumentation.md.
+  it('injects no NODE_OPTIONS on any service', () => {
+    for (const id of Object.keys(manifest.services) as ServiceId[]) {
+      expect(rawEnv(id).NODE_OPTIONS).toBeUndefined();
+    }
+  });
+});
 
 describe('global PINO logger env (up.sh services_up export ~1384-1385)', () => {
   // soa-logger/soa-config validate these at startup with NO defaults, so every
@@ -72,10 +87,79 @@ describe('global PINO logger env (up.sh services_up export ~1384-1385)', () => {
   });
 });
 
+describe('SAGA_LOCAL=1 local declaration (soa-env DESIGN §4)', () => {
+  it.each(['stack', 'sandbox', 'tunnel'] as const)('is set on every service in the %s lane', (lane) => {
+    const laneCtx = defaultLaunchContext({
+      repoRoots: REPO_ROOTS,
+      vendorDir: '/w/vendor',
+      sandbox: { name: 'sb' },
+      tunnel: { domain: 't.example' },
+    });
+    for (const id of Object.keys(manifest.services) as ServiceId[]) {
+      expect(resolveLaunchEnv(id, lane, laneCtx).SAGA_LOCAL).toBe('1');
+    }
+  });
+});
+
+describe('withJanusMock: true — local mock signer overlay (soa#446)', () => {
+  // Nothing previously asserted what withJanusMock:true actually produces — the
+  // soa#446 bug lived one layer up (resolveOverlays never threading the flag
+  // here at all), but this default-only coverage left the flip itself unpinned.
+  const mockCtx: LaunchContext = defaultLaunchContext({
+    repoRoots: REPO_ROOTS,
+    vendorDir: '/w/vendor',
+    withJanusMock: true,
+  });
+  const mockEnv = (id: ServiceId) => resolveLaunchEnv(id, 'stack', mockCtx);
+
+  it('iam-api: points at the local signer + turns claims verification on', () => {
+    const e = mockEnv('iam-api');
+    expect(e.JANUS_JWKS_URL).toBe('http://localhost:3099/.well-known/jwks.json');
+    expect(e.JANUS_CLAIMS_ENABLED).toBe('true');
+  });
+
+  it('programs-api / scheduling-api: JWKS URL flips, no claims-verification toggle (iam-api only)', () => {
+    expect(mockEnv('programs-api').JANUS_JWKS_URL).toBe('http://localhost:3099/.well-known/jwks.json');
+    expect(mockEnv('scheduling-api').JANUS_JWKS_URL).toBe('http://localhost:3099/.well-known/jwks.json');
+    expect(mockEnv('programs-api').JANUS_CLAIMS_ENABLED).toBeUndefined();
+  });
+});
+
 describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () => {
+  it.each([
+    'iam-api',
+    'authz-api',
+    'programs-api',
+    'scheduling-api',
+    'sessions-api',
+    'content-api',
+    'coach-api',
+  ])('%s carries the soa-env R4 capability keys', (service) => {
+    expect(env(service)).toMatchObject({
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
+    });
+  });
+
   it('iam-api', () => {
     expect(env('iam-api')).toEqual({
+      NODE_ENV: 'development',
+      PII_CRYPTO_PIIDEKHEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      PII_CRYPTO_PIIHMACKEYHEX: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+      PII_CRYPTO_PIIDEKVERSION: '1',
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       PORT: '3010',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       AUTH_DEVUSERID: 'f0000004-0000-4000-8000-00000000beef',
       // coach-web (:8800) is in the allowlist because its browser calls
       // auth.whoami direct; omit it and every coach page 503s on CORS.
@@ -105,6 +189,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       // 8180 (the HOST port from infra/.env.defaults), NOT 8080 (in-container).
       FGA_API_URL: 'http://localhost:8180',
       FGA_STORE_ID: '',
+      // janus-mock bundle (opt-in, --with janus-mock / --with staff-admin): the
+      // real (unreachable-from-localhost) gate default when not selected, and
+      // verification stays off (CLAIMS_ENABLED 'false') — see launch-plan.ts.
+      JANUS_JWKS_URL: 'https://gate.wootdev.com/.well-known/jwks.json',
+      JANUS_CLAIMS_ENABLED: 'false',
     });
   });
 
@@ -121,11 +210,22 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
 
   it('programs-api', () => {
     expect(env('programs-api')).toEqual({
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       NODE_ENV: 'development',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       DATABASE_URL: 'postgresql://saga_user:password123@localhost:5432/programs',
       IAM_API_URL: 'http://localhost:3010',
       RABBITMQ_URL: 'amqp://rabbitmq_admin:password123@localhost:5672',
       JANUS_REQUIRED: 'false',
+      // janus-mock bundle (opt-in): unset ⇒ the real gate default (see iam-api).
+      JANUS_JWKS_URL: 'https://gate.wootdev.com/.well-known/jwks.json',
       // dash AND coach-web: coach-web's browser calls programs.list direct, and
       // that call preflights (x-organization-id), so an unlisted origin gets a
       // 204 with no ACAO → "Failed to fetch" (coach#329).
@@ -137,11 +237,22 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
 
   it('scheduling-api', () => {
     expect(env('scheduling-api')).toEqual({
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       NODE_ENV: 'development',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       DATABASE_URL: 'postgresql://saga_user:password123@localhost:5432/scheduling',
       IAM_API_URL: 'http://localhost:3010',
       RABBITMQ_URL: 'amqp://rabbitmq_admin:password123@localhost:5672',
       JANUS_REQUIRED: 'false',
+      // janus-mock bundle (opt-in): unset ⇒ the real gate default (see iam-api).
+      JANUS_JWKS_URL: 'https://gate.wootdev.com/.well-known/jwks.json',
       CORS_ORIGIN: 'http://localhost:8900',
       JANUS_LOGIN_HOST: 'localhost:3010/demo',
       JWT_ISSUER: 'https://iam.wootdev.com',
@@ -151,6 +262,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
   it('sessions-api', () => {
     expect(env('sessions-api')).toEqual({
       NODE_ENV: 'development',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       DATABASE_URL: 'postgresql://saga_user:password123@localhost:5432/sessions',
       IAM_API_URL: 'http://localhost:3010',
       RABBITMQ_URL: 'amqp://rabbitmq_admin:password123@localhost:5672',
@@ -164,6 +280,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
   it('content-api (:3009)', () => {
     expect(env('content-api')).toEqual({
       NODE_ENV: 'development',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       PORT: '3009',
       DATABASE_URL: 'postgresql://saga_user:password123@localhost:5432/content',
       IAM_API_URL: 'http://localhost:3010',
@@ -198,14 +319,35 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       // is still occurrence — only the override gate opens.
       ADM_ALLOW_ROSTER_MODE_OVERRIDE: 'true',
       IAM_API_CLIENT_BASEURL: 'http://localhost:3010/trpc',
+      AUTHZ_API_CLIENT_BASEURL: 'http://localhost:3200',
       IAM_API_URL: 'http://localhost:3010',
       JWT_ISSUER: 'https://iam.wootdev.com',
       SERVICE_TOKEN_SERVICESLUG: 'ads-adm-api',
       ADS_ADM_DATABASE_URL: 'postgresql://ads_adm:ads_adm@localhost:5432/ads_adm_local',
       DATABASE_URL: 'postgresql://ads_adm:ads_adm@localhost:5432/ads_adm_local',
-      CORS_ORIGIN: 'http://localhost:8900',
+      // Student Surveys sector DB (sds#495) — up.sh:1663 literal, tokenized here.
+      SURVEYS_DATABASE_URL: 'postgresql://surveys_api:surveys_api@localhost:5432/surveys_api_local',
+      // dash AND connect-web (surveys.runtime.* is browser-direct from Connect, sds#495).
+      CORS_ORIGIN: 'http://localhost:8900,http://localhost:6210',
       RABBITMQ_URL: 'amqp://rabbitmq_admin:password123@localhost:5672',
     });
+  });
+
+  it('ads-adm-api: owns surveys_api_local (the hosted Student Surveys sector, sds#495)', () => {
+    expect(manifest.services['ads-adm-api'].databases).toContain('surveys_api_local');
+    // The migrate injects the var surveys-db's prisma.config.ts reads FIRST
+    // (SURVEYS_DATABASE_URL — never DATABASE_URL, which its .env-baked value would
+    // not out-rank), tolerates the package being absent from the checkout, and goes
+    // through the three-way branch (`db:deploy`) so a history-less DB is replayed.
+    const spec = manifest.databases['surveys_api_local'].migrate;
+    expect(spec).toMatchObject({
+      dir: 'packages/node/surveys-db',
+      cmd: 'db:deploy',
+      migrateEnvVar: 'SURVEYS_DATABASE_URL',
+      optionalPackage: true,
+    });
+    expect(manifest.databases['surveys_api_local'].resetMode).toBe('truncate');
+    expect(manifest.databases['surveys_api_local'].ownerRole).toBe('surveys_api');
   });
 
   it('ads-adm-api: the override gate is adoption-guarded (a stale gate-less process is refused, not adopted)', () => {
@@ -264,12 +406,24 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
     expect(env('connect-web')).toEqual({
       VITE_CONNECTV3_API_URL: 'http://localhost:6106',
       VITE_IAM_API_URL: 'http://localhost:3010',
+      // Student Surveys sector origin (ads-adm-api, sds#495) — up.sh:1798 literal
+      // `http://localhost:5005`. Its ABSENCE is the bug: without it the Connect
+      // survey feature is silently off (the native up launched connect-web
+      // without it while up.sh set it).
+      VITE_SURVEYS_API_URL: 'http://localhost:5005',
       VITE_SAGA_API_TARGET: 'https://wootmath.com',
       VITE_RTSM_BOOTSTRAP_URL: 'http://localhost:6110',
       VITE_DASHBOARD_URL: 'http://localhost:8900',
       VITE_JANUS_LOGIN_HOST: 'http://localhost:3010/demo',
       VITE_PLAYBACK_ASSET_BASE_OVERRIDE: 'http://localhost:8444',
     });
+  });
+
+  it('connect-web: VITE_SURVEYS_API_URL is adoption-guarded (a stale survey-less dev server is refused, not adopted)', () => {
+    expect(manifest.services['connect-web'].adoptEnv).toContain('VITE_SURVEYS_API_URL');
+    // …and ads-adm-api is a browser dep, so the origin it dials is up first.
+    expect(manifest.services['connect-web'].dependsOn).toContain('ads-adm-api');
+    expect(manifest.services['connect-web'].depKinds['ads-adm-api']).toBe('browser');
   });
 
   it('rtsm-api (FLEET_CONFIG_PATH resolved to the VENDORED rtsm-fleet-local.json)', () => {
@@ -301,6 +455,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
   it('coach-api (single-store: coach_api pg; iss=iam.wootdev.com — what local iam mints)', () => {
     expect(env('coach-api')).toEqual({
       NODE_ENV: 'development',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       EXPRESS_SERVER_PORT: '6105',
       DATABASE_URL: 'postgresql://coach_api_app:dev-password-coach-api-app@localhost:5432/coach_api',
       AUTH_AUTHENABLED: 'true',

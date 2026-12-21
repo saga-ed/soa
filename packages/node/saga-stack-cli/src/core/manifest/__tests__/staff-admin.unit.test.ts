@@ -11,8 +11,11 @@ import { describe, expect, it } from 'vitest';
 import { closureDatabases } from '../../../commands/stack/snapshot/store.js';
 import {
   AUTHZ_IDS,
+  JANUS_MOCK_IDS,
   PLAYBACK_IDS,
+  WOOTMATH_IDS,
   STAFF_ADMIN_IDS,
+  VISHNU_IDS,
   closureOptsFor,
   closureOptsForIds,
 } from '../../bundles.js';
@@ -62,7 +65,27 @@ describe('staff-admin manifest entries', () => {
 
   it('brings the BFF up before the SPA that proxies to it', () => {
     expect(spa.dependsOn).toContain('staff-admin-bff');
-    expect(bff.dependsOn).toEqual(['iam-api', 'programs-api', 'sis-api']);
+    expect(bff.dependsOn).toEqual(['iam-api', 'programs-api', 'sis-api', 'content-api']);
+  });
+
+  it('TELLS the BFF its listen port instead of relying on offset injection', () => {
+    // 🪤 launch-plan injects `portEnvVar` ONLY when the resolved port differs
+    // from the manifest base ("so slot-0 env stays byte-identical"). At slot 0
+    // this BFF resolves to 3011 === its manifest 3011, so nothing is injected —
+    // and local.ts falls back to its OWN baked default of 3000. The health poll
+    // then watches :3011 forever and the launch fails as "never became healthy".
+    // Every other portEnvVar service bakes the same default as its manifest
+    // port; this one is the lone exception, so it must say so explicitly.
+    expect(bff.launch.env.PORT).toBe('${STAFF_ADMIN_BFF_PORT}');
+  });
+
+  it('points the BFF at content-api, whose baked default is another service', () => {
+    // 🪤 The BFF's built-in CONTENT_API_URL default is localhost:3010 — which in
+    // this manifest is iam-api, not content-api (:3009). Unset, the console's
+    // connect-content pages query iam-api and get plausible 200s off the wrong
+    // service, reading as "content is empty" rather than as a misconfiguration.
+    expect(bff.launch.env.CONTENT_API_URL).toBe('http://localhost:${CONTENT_PORT}');
+    expect(bff.depKinds['content-api']).toBe('url');
   });
 
   it('keeps the BFF off the contested :3000', () => {
@@ -95,11 +118,13 @@ describe('staff-admin closure admission', () => {
   it('resolves the pair + its upstream closure under withStaffAdmin', () => {
     const c = computeClosure(manifest, [...ids], { withStaffAdmin: true });
     // The whole point of the bundle: one flag, and the upstreams the console
-    // reads come along automatically.
+    // reads come along automatically — content-api included, since the
+    // connect-content pages (search + bulk ingest) are unusable without it.
     expect(c.services).toEqual([
       'iam-api',
       'sis-api',
       'programs-api',
+      'content-api',
       'staff-admin-bff',
       'staff-admin-console',
     ]);
@@ -117,6 +142,7 @@ describe('staff-admin closure admission', () => {
   it('is not cross-admitted by, and does not cross-admit, other optionals', () => {
     const c = computeClosure(manifest, ['authz-sync', ...ids], {
       withStaffAdmin: true,
+      withVishnu: false,
     });
     expect(c.services).not.toContain('authz-sync');
   });
@@ -135,15 +161,23 @@ describe('optional-service id sets (derived from BUNDLES)', () => {
     // Consumers that map an optional id BACK to its flag (flow resolution,
     // workspace run-sets) read these instead of hand-listing ids, so they
     // cannot drift from the bundle registry.
-    expect(STAFF_ADMIN_IDS).toEqual(['staff-admin-bff', 'staff-admin-console']);
+    expect(STAFF_ADMIN_IDS).toEqual(['staff-admin-bff', 'staff-admin-console', 'janus-mock-signer']);
     expect(AUTHZ_IDS).toEqual(['authz-sync']);
     expect(PLAYBACK_IDS).toEqual(['transcripts-api', 'insights-api', 'chat-api']);
+    expect(JANUS_MOCK_IDS).toEqual(['janus-mock-signer']);
   });
 
   it('every optional manifest service belongs to exactly one opt-in set', () => {
     // The gap this whole class of bug came from: an optional service with no
     // flag mapping silently resolves to an EMPTY closure at every caller.
-    const mapped = new Set<string>([...PLAYBACK_IDS, ...AUTHZ_IDS, ...STAFF_ADMIN_IDS]);
+    const mapped = new Set<string>([
+      ...PLAYBACK_IDS,
+      ...VISHNU_IDS,
+      ...WOOTMATH_IDS,
+      ...AUTHZ_IDS,
+      ...STAFF_ADMIN_IDS,
+      ...JANUS_MOCK_IDS,
+    ]);
     const optional = Object.values(manifest.services)
       .filter((s) => s.optional)
       .map((s) => s.id);
@@ -155,26 +189,38 @@ describe('closureOptsFor / closureOptsForIds', () => {
   it('derives every flag from one --with list', () => {
     expect(closureOptsFor(['staff-admin'])).toEqual({
       withPlayback: false,
+      withWootmath: false,
       withAuthz: false,
       withStaffAdmin: true,
+      withJanusMock: true,
+      withVishnu: false,
     });
     expect(closureOptsFor(undefined)).toEqual({
       withPlayback: false,
+      withWootmath: false,
       withAuthz: false,
       withStaffAdmin: false,
+      withJanusMock: false,
+      withVishnu: false,
     });
   });
 
   it('derives the same flags from wanted ids (workspace run-set / flow systems)', () => {
     expect(closureOptsForIds(['staff-admin-console'])).toEqual({
       withPlayback: false,
+      withWootmath: false,
       withAuthz: false,
       withStaffAdmin: true,
+      withJanusMock: false,
+      withVishnu: false,
     });
     expect(closureOptsForIds(['iam-api'])).toEqual({
       withPlayback: false,
+      withWootmath: false,
       withAuthz: false,
       withStaffAdmin: false,
+      withJanusMock: false,
+      withVishnu: false,
     });
   });
 

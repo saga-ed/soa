@@ -39,7 +39,7 @@ import { Command } from '@oclif/core';
 import type { Interfaces } from '@oclif/core';
 import { dirname, join } from 'node:path';
 import { SET_UNSUPPORTED_COMMAND_MESSAGE, SLOT_UNSUPPORTED_COMMAND_MESSAGE, baseFlags } from './shared-flags.js';
-import { SET_REPO_KEYS, applySetToFlags, resolveSet } from './core/set/index.js';
+import { SET_REPO_KEYS, applySetToFlags, resolveSet, setForSlot } from './core/set/index.js';
 import type { SetInjectableFlags, SetRepoKey, WorktreeSet } from './core/set/index.js';
 import { checkWorktreeSet, makeCheckpointStore, makeSlotActiveProbe } from './runtime/index.js';
 import { stampMatches, writeStamp } from './runtime/prep-stamp.js';
@@ -50,6 +50,18 @@ import { deriveInstance } from './core/derive-instance.js';
 import type { InstanceProfile } from './core/derive-instance.js';
 import type { RecordMode, ScriptPlan } from './core/flag-map.js';
 import { defaultLaunchContext } from './core/launch-plan.js';
+import { makeSlotSecretStore } from './runtime/slot-secret.js';
+import type { SlotSecretStore } from './runtime/slot-secret.js';
+import { makeMockExposureProbe, makeRealIdentityFetch, makeRealJsonFetch, makeTunnelBinderProbe } from './runtime/service-identity.js';
+import type { IdentityFetch, JsonFetch, MockExposureProbe, TunnelBinderProbe } from './runtime/service-identity.js';
+import { makeTunnelState } from './runtime/tunnel-state.js';
+import type { TunnelState } from './runtime/tunnel-state.js';
+import { makeProcessInterrupt, makeRealJobRunner } from './runtime/job-runner.js';
+import type { Interrupt, JobRunner } from './runtime/job-runner.js';
+import type { LaunchContext } from './core/launch-plan.js';
+import { mockBinders, recordedSwitch, tunnelBinderRefusal, tunnelRefusal } from './core/service-identity.js';
+import { getService } from './core/manifest/index.js';
+import type { ServiceId } from './core/manifest/index.js';
 import { resolveIamUrl } from './core/login.js';
 import type { RepoKey as ManifestRepoKey } from './core/manifest/index.js';
 import type { RecordUp, Runtime } from './stack-api.js';
@@ -92,6 +104,7 @@ import {
   makeRealEnvFs,
   makeRealForeignProcs,
   makeRealProvenance,
+  makeRealCheckoutProbe,
   generateTunnelFleetConfig,
   generateSlotFleetConfig,
   resolveRepoRoot,
@@ -140,6 +153,7 @@ import type {
   EnvFs,
   ForeignProcs,
   Provenance,
+  CheckoutProbe,
 } from './runtime/index.js';
 
 /**
@@ -197,6 +211,14 @@ export type NativeOverlays = {
    * feature existed.
    */
   authz?: { withAuthz: boolean; storeId?: string };
+  /**
+   * `--with janus-mock` / `--with staff-admin` ⇒ the local janus mock-signer
+   * overlay: `withJanusMock: true` (drives `JANUS_JWKS_URL`/
+   * `JANUS_CLAIMS_ENABLED`). Absent for every command that doesn't select
+   * either bundle, so its runtime is byte-identical to before this feature
+   * existed. Same shape as `authz` minus the extra store-id IO.
+   */
+  janusMock?: { withJanusMock: boolean };
 };
 
 export abstract class BaseCommand extends Command {
@@ -226,6 +248,21 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * Opt-in: does a typed `--slot N` WITHOUT `--set` resolve the set bound to
+   * slot N, exactly as if `--set <that set>` had been typed? Default `false`.
+   * For commands that act on ONE running service of a slot that is already up
+   * (`run-job`, `restart --only`): the code to act from is the slot's, so the
+   * slot alone identifies it. A typed repo flag still beats the set, and a slot
+   * with no set bound is left as typed.
+   */
+  protected resolvesSetFromSlot(): boolean {
+    return false;
+  }
+
+  /** The set `parse` resolved from a bare `--slot N` (see `resolvesSetFromSlot`), for the command to report. */
+  protected slotResolvedSet: string | undefined;
+
+  /**
    * Opt-in: does this command DRIVE a slot's stack (⇒ write an advisory claim
    * on entry)? Default `false` — read-only commands never touch `claim.json`.
    * The mutating lifecycle set overrides this to `true`; the claim hook in
@@ -235,6 +272,18 @@ export abstract class BaseCommand extends Command {
    * (`overlay`) whose mutating-ness depends on the verb.
    */
   protected claimsSlot(_positionals?: readonly string[]): boolean {
+    return false;
+  }
+
+  /**
+   * Does this claiming command LAUNCH services? Default `false`. `true` makes
+   * its claim the slot's launch record (`claim.launch`: command, time, and per
+   * repo the checkout path, branch, HEAD and dirty flag) — what `stack status`
+   * compares a running service against. A claiming command that launches
+   * nothing keeps the previous launch record. Recording only: it changes
+   * nothing about what the command starts.
+   */
+  protected launchesServices(): boolean {
     return false;
   }
 
@@ -392,6 +441,29 @@ export abstract class BaseCommand extends Command {
 
       applySetToFlags(result.flags as SetInjectableFlags, typed, set);
       injectedSet = set.name;
+    } else if (this.resolvesSetFromSlot() && this.setAware()) {
+      // A bare `--slot N`: the slot's own set supplies the checkouts. An
+      // unreadable sets file is not this command's error to raise — it was not
+      // asked for a set — so it falls back to the flags as typed.
+      const typedSlot = (result.flags as { slot?: unknown }).slot;
+      if (typeof typedSlot === 'number' && typedSlot > 0) {
+        let set: WorktreeSet | undefined;
+        try {
+          set = setForSlot(this.getSetStore().load(), typedSlot);
+        } catch {
+          set = undefined;
+        }
+        if (set !== undefined) {
+          const typed = new Set(
+            result.raw
+              .filter((t): t is { type: 'flag'; flag: string; input: string } => t.type === 'flag')
+              .map((t) => t.flag),
+          );
+          applySetToFlags(result.flags as SetInjectableFlags, typed, set);
+          injectedSet = set.name;
+          this.slotResolvedSet = set.name;
+        }
+      }
     }
 
     const slot = (result.flags as { slot?: unknown }).slot;
@@ -429,6 +501,7 @@ export abstract class BaseCommand extends Command {
         command: [this.config.bin, this.id, ...this.argv].join(' '),
         set: injectedSet,
         repoRoots,
+        launches: this.launchesServices(),
       });
     }
     return result;
@@ -495,7 +568,7 @@ export abstract class BaseCommand extends Command {
    * host-global `pkill`), so `down --slot N` can't touch a peer slot's processes.
    */
   protected getServiceStopper(): ServiceStopper {
-    return (stateDir: string) => stopServices(stateDir);
+    return (stateDir: string, only?: readonly string[]) => stopServices(stateDir, only === undefined ? {} : { only });
   }
 
   /**
@@ -537,6 +610,15 @@ export abstract class BaseCommand extends Command {
    */
   protected getProvenance(): Provenance {
     return makeRealProvenance();
+  }
+
+  /**
+   * The checkout-state seam (`stack status`): HEAD, branch, dirty flag and last
+   * HEAD movement of the checkout a running service serves from, judged against
+   * the slot's launch record. Read-only (`git --no-optional-locks status`).
+   */
+  protected getCheckoutProbe(): CheckoutProbe {
+    return makeRealCheckoutProbe();
   }
 
   /**
@@ -894,6 +976,134 @@ export abstract class BaseCommand extends Command {
   }
 
   /**
+   * The per-slot secret store seam (qboard#967) — production is the only place
+   * the slot's sessions read secret is generated and its 0600 file written.
+   */
+  protected getSlotSecretStore(): SlotSecretStore {
+    return makeSlotSecretStore();
+  }
+
+  /**
+   * The tunnel-state seam (soa#605) — production reads tunnel.sh's `frpc.pid` and
+   * the launcher's recorded adopt contracts (runtime/tunnel-state.ts).
+   */
+  protected getTunnelState(): TunnelState {
+    return makeTunnelState();
+  }
+
+  /**
+   * Is the tunnel attached to THIS slot's processes right now (soa#605)? The
+   * tunnel fronts the fixed slot-0 ports, so a peer slot is never behind it.
+   * Every launch path asks this, so a launch made while frpc is running gets the
+   * mock service verifier switch forced empty whether or not it passed `--tunnel`.
+   */
+  protected tunnelAttached(slot: number): boolean {
+    return slot === 0 && this.getTunnelState().live();
+  }
+
+  /** The per-binder HTTP check `refuseTunnelOverMock` runs on every slot-0 binder port (soa#605). */
+  protected getTunnelBinderProbe(): TunnelBinderProbe {
+    return makeTunnelBinderProbe();
+  }
+
+  /**
+   * Refuse to attach the tunnel while a mock binder may be verifying with the
+   * mock on a slot-0 port (soa#605) — called before every `tunnel.sh up`, and
+   * again right after it. Fails closed; three independent signals, any one refuses:
+   *  1. a recorded contract (under `stateDir` AND the default slot-0 state dir,
+   *     whatever `--state-dir` was given) says it was launched with the switch,
+   *     and its recorded pid is alive or its health endpoint answers;
+   *  2. asked on its slot-0 port, it takes a bare service name as an identity,
+   *     whatever any state file says;
+   *  3. the check cannot tell (no answer, a server error, a recorded pid alive
+   *     with nothing on the port, an unprobed binder listening with no record
+   *     that its switch is off).
+   * A checkout that predates the mock and trusts any header value is reported,
+   * not refused: that is how it behaved before this change, with or without ss.
+   */
+  protected async refuseTunnelOverMock(stateDir: string): Promise<void> {
+    const problem = await this.tunnelOverMockProblem(stateDir);
+    if (problem !== null) this.error(problem);
+  }
+
+  /**
+   * Attach the tunnel (`tunnel.sh up`) with the mock refusal on BOTH sides of it
+   * (soa#605): refuse before; after, check again, and if a mock binder appeared
+   * while frpc came up (an `up` racing this attach), take the tunnel straight back
+   * down with `tunnel.sh down` and fail. Stopping the tunnel this command just
+   * started is the safe undo: it never touches processes another command owns.
+   */
+  protected async attachTunnelGuarded(
+    stateDir: string,
+    spec: { cwd: string; command: string; args: string[]; env: Record<string, string> },
+    flags: WorkspaceFlags,
+  ): Promise<void> {
+    await this.refuseTunnelOverMock(stateDir);
+    await this.runVendor(spec, flags);
+    const after = await this.tunnelOverMockProblem(stateDir);
+    if (after === null) return;
+    await this.runVendor({ ...spec, args: ['down'] }, flags, { propagateExit: false });
+    this.error(`the tunnel was taken down again (\`tunnel.sh down\`): a mock binder came up while it attached.\n${after}`);
+  }
+
+  /** `refuseTunnelOverMock` as a value: the refusal text, or null when the tunnel may attach. */
+  protected async tunnelOverMockProblem(stateDir: string): Promise<string | null> {
+    const dirs = [...new Set([stateDir, deriveInstance({ slot: 0 }).stateDir])];
+    const state = this.getTunnelState();
+    const prober = this.getProber();
+
+    // 1. recorded contracts (the check this command always made), over every dir.
+    const recordedRunning = new Set<ServiceId>();
+    for (const dir of dirs) {
+      for (const { id, pidAlive } of state.mockLaunched(dir)) {
+        if (recordedRunning.has(id)) continue;
+        const def = getService(id);
+        const healthUrl = `http://localhost:${def.port}/${def.healthPath.replace(/^\/+/, '')}`;
+        if (pidAlive || (await prober.probe(healthUrl)).ok) recordedRunning.add(id);
+      }
+    }
+    if (recordedRunning.size > 0) return tunnelRefusal([...recordedRunning]);
+
+    // 2 + 3. every binder, on its slot-0 port, whatever was recorded.
+    const probe = this.getTunnelBinderProbe();
+    const checks = await Promise.all(
+      mockBinders().map((id) => {
+        const def = getService(id);
+        const recorded = dirs.map((d) => recordedSwitch(state.contract(d, id)));
+        return probe(id, def.port, {
+          pidAlive: dirs.some((d) => state.servicePidAlive?.(d, id) ?? false),
+          recorded: recorded.includes('mock') ? 'mock' : recorded.includes('off') ? 'off' : null,
+          healthPath: def.healthPath,
+        });
+      }),
+    );
+    for (const c of checks.filter((x) => x.verdict === 'pre-mock')) {
+      this.warn(`${c.service}: no mock verifier in its checkout, but ${c.detail} — it is reachable that way behind the tunnel, as before`);
+    }
+    const refuse = checks.filter((c) => c.verdict === 'mock' || c.verdict === 'undecided');
+    return refuse.length > 0 ? tunnelBinderRefusal(refuse) : null;
+  }
+
+  /** The HTTP seam for `stack verify --service-identity` (soa#605). */
+  protected getIdentityFetch(): IdentityFetch {
+    return makeRealIdentityFetch();
+  }
+
+  /** The JSON-read seam for `stack verify`'s authz projection check (authz-api `/health/details`). */
+  protected getJsonFetch(): JsonFetch {
+    return makeRealJsonFetch();
+  }
+
+  /**
+   * The post-launch exposure check for services that bind the mock verifier
+   * (soa#605): does one answer a bare service name on this machine's own
+   * non-loopback addresses? Every launch path wires it into its runtime.
+   */
+  protected getMockExposureProbe(): MockExposureProbe {
+    return makeMockExposureProbe();
+  }
+
+  /**
    * Resolve the M9 auto-pull mode from the native flags + env: `--pull` ⇒ `'all'`;
    * `--no-auto-pull` OR `NO_AUTO_PULL=1` ⇒ `false` (opt out); otherwise `'auto'` (the
    * default pre-build sync). Mirrors up.sh's precedence (`DO_PULL` wins; `NO_AUTO_PULL`
@@ -924,6 +1134,73 @@ export abstract class BaseCommand extends Command {
    */
   protected scriptContextFromFlags(flags: WorkspaceFlags): ScriptContext {
     return repoContextFromFlags(flags as Record<string, unknown>);
+  }
+
+  /**
+   * The ONE place a slot's `LaunchContext` is assembled from resolved inputs —
+   * shared by `buildNativeRuntime` (every launch path) and `jobLaunchContext`
+   * (`stack run-job`), so a job resolves its env against exactly what a launch
+   * of its service does.
+   */
+  private slotLaunchContext(a: {
+    profile: InstanceProfile;
+    stateDir: string;
+    repoRoots: Record<ManifestRepoKey, string>;
+    vendorDir: string;
+    overlays: NativeOverlays;
+    authzOverlay?: { withAuthz: boolean; storeId?: string };
+    rtsmFleetPath?: string;
+  }): LaunchContext {
+    const { profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath } = a;
+    return defaultLaunchContext({
+      stateDir,
+      repoRoots,
+      vendorDir,
+      portOverrides: profile.portOverrides,
+      meshOffset: profile.meshOffset,
+      pinoLevel: process.env.PINO_LOGGER_LEVEL,
+      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
+      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
+      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
+      sandbox: overlays.sandbox,
+      tunnel: overlays.tunnel,
+      rtsmFleetPath,
+      withAuthz: authzOverlay?.withAuthz,
+      openfgaStoreId: authzOverlay?.storeId,
+      withJanusMock: overlays.janusMock?.withJanusMock,
+      // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
+      tunnelAttached: this.tunnelAttached(profile.slot),
+    });
+  }
+
+  /**
+   * The launch context a JOB of this slot resolves against (soa#605) — the plain
+   * stack-lane context of `buildNativeRuntime`, built WITHOUT its side effects: a
+   * job joins a running slot, so nothing is generated, written or claimed here.
+   * The slot's generated rtsm fleet file is referenced only when `up` already
+   * wrote it. The tunnel is read live, as for every launch.
+   */
+  protected jobLaunchContext(flags: NativeRuntimeFlags, profile: InstanceProfile): { ctx: LaunchContext; stateDir: string } {
+    const sctx: ScriptContext = this.scriptContextFromFlags(flags);
+    const repoRoots = {} as Record<ManifestRepoKey, string>;
+    for (const repo of Object.keys(REPO_DEFAULT_DIR) as ManifestRepoKey[]) {
+      repoRoots[repo] = resolveRepoRoot(repo, sctx);
+    }
+    const vendorDir = dirname(resolveVendorScript('rtsm-fleet-local.json'));
+    const stateDir = flags['state-dir'] ?? profile.stateDir;
+    const slotFleet = `${stateDir}/rtsm-fleet-s${profile.slot}.json`;
+    const rtsmFleetPath = profile.slot > 0 && this.getRepoDirCheck()(slotFleet) ? slotFleet : undefined;
+    return { ctx: this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays: {}, rtsmFleetPath }), stateDir };
+  }
+
+  /** The job process seam (soa#605) — production is the only place a job is spawned. */
+  protected getJobRunner(): JobRunner {
+    return makeRealJobRunner();
+  }
+
+  /** The interruption seam for `stack run-job` (soa#605) — production listens for SIGINT / SIGTERM. */
+  protected getInterrupt(): Interrupt {
+    return makeProcessInterrupt();
   }
 
   protected buildNativeRuntime(
@@ -983,25 +1260,19 @@ export abstract class BaseCommand extends Command {
       }
     }
 
-    const launchContext = defaultLaunchContext({
-      repoRoots,
-      vendorDir,
-      portOverrides: profile.portOverrides,
-      meshOffset: profile.meshOffset,
-      pinoLevel: process.env.PINO_LOGGER_LEVEL,
-      pinoIsExpressContext: process.env.PINO_LOGGER_ISEXPRESSCONTEXT,
-      // Phase 2: the sandbox / tunnel lane overlays (sandbox_env / tunnel_env). Absent
-      // for a plain `up` (and for `reset`, which never passes overlays) ⇒ base env only.
-      sandbox: overlays.sandbox,
-      tunnel: overlays.tunnel,
-      rtsmFleetPath,
-      withAuthz: authzOverlay?.withAuthz,
-      openfgaStoreId: authzOverlay?.storeId,
-    });
+    const launchContext = this.slotLaunchContext({ profile, stateDir, repoRoots, vendorDir, overlays, authzOverlay, rtsmFleetPath });
 
     return {
       lane: 'stack',
       launchContext,
+      // qboard#967: lazy — only an `up` that launches sessions-api resolves it.
+      sessionsReadSecret: () => this.getSlotSecretStore()(stateDir),
+      // A per-service restart JOINS a running slot: the slot's existing value, never a new one.
+      sessionsReadSecretExisting: () => this.getSlotSecretStore()(stateDir, { create: false }),
+      // soa#605: a mock binder that answers beyond loopback is stopped, launch failed.
+      mockExposure: this.getMockExposureProbe(),
+      // soa#605: the tunnel attaching WHILE a mock launch runs undoes it (stack-api).
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       soaRoot: repoRoots.SOA,
       sagaDashRoot: repoRoots.SAGA_DASH,
       slot: profile.slot,

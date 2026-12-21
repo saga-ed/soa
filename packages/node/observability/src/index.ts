@@ -2,6 +2,7 @@ export {
     initTracing,
     shutdownTracing,
     resolveResourceAttributes,
+    resolveOtlpMetricsUrl,
     type InitTracingOpts,
     type TracingHandle,
 } from './tracing.js';
@@ -12,8 +13,24 @@ export {
     type ConsumerMetrics,
     type OutboxMetrics,
 } from './metrics.js';
+export {
+    startEmfReporter,
+    EMF_NAMESPACE,
+    type EmfReporter,
+    type EmfReporterOptions,
+} from './emf-reporter.js';
 export { structuredErrorMiddleware } from './error-middleware.js';
 export { recordSpanException } from './record-exception.js';
+export {
+    recordTRPCSpanException,
+    type TRPCFormattableError,
+} from './record-trpc-exception.js';
+export {
+    createTRPCErrorLogger,
+    TRPC_PER_REQUEST_CODES,
+    type TRPCErrorLogSink,
+    type TRPCOnErrorOpts,
+} from './log-trpc-error.js';
 export {
     PiiSanitizingSpanExporter,
     sanitizeUrl,

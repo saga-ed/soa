@@ -25,6 +25,7 @@ const REPO_ROOTS: Record<RepoKey, string> = {
   QBOARD: '/w/qboard',
   RTSM: '/w/rtsm',
   FLEEK: '/w/fleek',
+  JANUS: '/w/janus',
 };
 
 const baseInputs = { repoRoots: REPO_ROOTS, vendorDir: '/w/vendor' };
@@ -70,9 +71,24 @@ describe('defaultLaunchContext meshOffset — mesh connection strings offset in 
       ctx.tokens.CONTENT_DB_URL,
       ctx.tokens.COACH_DB_URL,
       ctx.tokens.ADS_ADM_DB_URL,
+      ctx.tokens.SURVEYS_DB_URL, // sds#495 — ads-adm-api's SURVEYS_DATABASE_URL
     ]) {
       expect(portOf(url)).toBe(pgBase + offset);
     }
+  });
+
+  it('ADS_ADM_PORT follows the slot ads-adm-api port — connect-web dials ITS slot\'s surveys origin (sds#495)', () => {
+    // meshOffset alone leaves service ports at the manifest defaults …
+    expect(ctx.tokens.ADS_ADM_PORT).toBe(String(manifest.services['ads-adm-api'].port));
+    // … a slot profile offsets ads-adm-api's listen port, and the token + connect-web's
+    // VITE_SURVEYS_API_URL follow it (slot 1 ⇒ :6005, never slot 0's :5005).
+    const p1 = deriveInstance({ slot: 1 });
+    const ctx1 = defaultLaunchContext({ ...baseInputs, portOverrides: p1.portOverrides, meshOffset: p1.meshOffset });
+    expect(ctx1.tokens.ADS_ADM_PORT).toBe(String(ctx1.ports['ads-adm-api']));
+    expect(ctx1.tokens.ADS_ADM_PORT).toBe(String(manifest.services['ads-adm-api'].port + 1000));
+    expect(resolveLaunchEnv('connect-web', 'stack', ctx1).VITE_SURVEYS_API_URL).toBe(
+      `http://localhost:${manifest.services['ads-adm-api'].port + 1000}`,
+    );
   });
 });
 
@@ -167,7 +183,7 @@ describe('ads-adm-api slottability — tokenized env + EXPRESS_SERVER_PORT injec
     expect(env.ADM_ALLOW_ROSTER_MODE_OVERRIDE).toBe('true');
     expect(env.IAM_API_CLIENT_BASEURL).toBe('http://localhost:5010/trpc'); // 3010 + 2000
     expect(env.IAM_API_URL).toBe('http://localhost:5010');
-    expect(env.CORS_ORIGIN).toBe('http://localhost:10900'); // dash 8900 + 2000
+    expect(env.CORS_ORIGIN).toBe('http://localhost:10900,http://localhost:8210'); // dash 8900 + 2000, connect-web 6210 + 2000 (sds#495)
     expect(portOf(env.DATABASE_URL)).toBe(getMesh('postgres').port + 2000);
     expect(portOf(env.ADS_ADM_DATABASE_URL)).toBe(getMesh('postgres').port + 2000);
     expect(portOf(env.RABBITMQ_URL)).toBe(getMesh('rabbitmq').port + 2000);
@@ -189,7 +205,7 @@ describe('ads-adm-api slottability — tokenized env + EXPRESS_SERVER_PORT injec
     expect(env.IAM_API_CLIENT_BASEURL).toBe('http://localhost:3010/trpc');
     expect(env.ADS_ADM_DATABASE_URL).toBe('postgresql://ads_adm:ads_adm@localhost:5432/ads_adm_local');
     expect(env.DATABASE_URL).toBe('postgresql://ads_adm:ads_adm@localhost:5432/ads_adm_local');
-    expect(env.CORS_ORIGIN).toBe('http://localhost:8900');
+    expect(env.CORS_ORIGIN).toBe('http://localhost:8900,http://localhost:6210'); // dash + connect-web (sds#495)
   });
 });
 
@@ -282,5 +298,52 @@ describe('coach-web x programs-api slottability (coach#329) — the browser dial
     expect(resolveLaunchEnv('programs-api', 'stack', slotCtx(2)).CORS_ORIGIN).toBe(
       'http://localhost:10900,http://localhost:10800',
     );
+  });
+});
+
+describe('authz-api CORS x slot — the dash origin the browser actually presents', () => {
+  const slotCtx = (slot: number) => {
+    const p = deriveInstance({ slot });
+    return defaultLaunchContext({
+      ...baseInputs,
+      portOverrides: p.portOverrides,
+      meshOffset: p.meshOffset,
+    });
+  };
+
+  it('slot 0: the dash origin authz-api already trusted via its hardcoded devOrigins', () => {
+    // rostering's origin-allowlist.ts hardcodes devOrigins ['http://localhost:8900',
+    // 'http://localhost:3010'] — slot 0's dash + the iam demo page. At slot 0 the
+    // stamped value is the same origin, so this is byte-identity, not new trust.
+    expect(resolveLaunchEnv('authz-api', 'stack', slotCtx(0)).CORS_ORIGIN).toBe(
+      'http://localhost:8900',
+    );
+  });
+
+  it('slot 5: admits the SLOT dash (:13900) — the origin devOrigins can never cover', () => {
+    // The measured break: with soa#432 pointing the slot-5 dash at its own
+    // authz-api (:8200 = 3200 + 5000), the preflight came back with no
+    // Access-Control-Allow-Origin because devOrigins only ever names slot 0.
+    // ${DASH_URL} offsets in lockstep with saga-dash's own listen port.
+    const env = resolveLaunchEnv('authz-api', 'stack', slotCtx(5));
+    expect(env.PORT).toBe(String(manifest.services['authz-api'].port + 5000)); // 8200
+    expect(env.CORS_ORIGIN).toBe('http://localhost:13900'); // dash 8900 + 5000
+    expect(env.CORS_ORIGIN).not.toBe('http://localhost:8900'); // never slot 0's
+  });
+
+  it('is dash-ONLY: no connect-web/coach-web origin rides along', () => {
+    // connect-web's authz client is gated on VITE_AUTHZ_API_URL (never set by
+    // this manifest or any deploy vehicle) and coach-web has none at all, so
+    // neither origin is earned. Guards against a future "just in case" widening.
+    const env = resolveLaunchEnv('authz-api', 'stack', slotCtx(2));
+    expect(env.CORS_ORIGIN).toBe('http://localhost:10900');
+    expect(env.CORS_ORIGIN).not.toContain(','); // exactly one origin
+  });
+
+  it('CORS_ORIGIN is adoption-guarded, so a pre-fix authz-api is refused not adopted', () => {
+    // Without this the manifest fix is inert on every slot that already had
+    // authz-api up: the launcher adopts the still-200-ing process, which was
+    // stamped with no allowlist at all (soa#305 pattern).
+    expect(manifest.services['authz-api'].adoptEnv).toContain('CORS_ORIGIN');
   });
 });

@@ -1,30 +1,44 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mountHealthRoutes, buildIdentity, type HealthRouter } from '../health.js';
+import type { EnvIdentity } from '@saga-ed/soa-env';
+import {
+  mountHealthRoutes,
+  buildIdentity,
+  type HealthRouter,
+  type HealthResponse,
+} from '../health.js';
 
 /**
  * Captures the route handlers a service would register, so we can invoke them
  * with a fake res and assert the response bodies — without a real HTTP server.
  */
 function fakeApp() {
-  const routes = new Map<string, (req: unknown, res: { json(b: unknown): unknown }) => void>();
+  const routes = new Map<string, (req: unknown, res: HealthResponse) => void>();
   const app: HealthRouter = {
     get(path, handler) {
       routes.set(path, handler);
       return undefined;
     },
   };
-  async function call(path: string): Promise<unknown> {
+  async function callFull(path: string): Promise<{ code: number; body: unknown }> {
     const handler = routes.get(path);
     if (!handler) throw new Error(`no handler for ${path}`);
+    let code = 200;
     let body: unknown;
-    const res = { json: (b: unknown) => ((body = b), b) };
-    // The handler type is `=> void`, but the /health/details handler is async
-    // and returns a promise at runtime; await it so the readiness probe
-    // resolves before we read `body`.
+    const res: HealthResponse = {
+      status(c: number) {
+        code = c;
+        return { json: (b: unknown) => ((body = b), b) };
+      },
+      json: (b: unknown) => ((body = b), b),
+    };
+    // The /health/details handler is async at runtime though typed `=> void`.
     await (handler({}, res) as unknown as Promise<void> | void);
-    return body;
+    return { code, body };
   }
-  return { app, call, paths: () => Array.from(routes.keys()) };
+  async function call(path: string): Promise<unknown> {
+    return (await callFull(path)).body;
+  }
+  return { app, call, callFull, paths: () => Array.from(routes.keys()) };
 }
 
 describe('mountHealthRoutes', () => {
@@ -180,6 +194,49 @@ describe('buildIdentity', () => {
       const details = (await call('/health/details')) as Record<string, unknown>;
       expect(details.colour).toBe('green');
       expect(details.version).toBe('abc123');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('buildIdentity with soa-env identity', () => {
+  const identity: EnvIdentity = {
+    profile: 'prod',
+    lane: 'twin',
+    telemetryEnv: 'twin',
+    account: { kind: 'dev', id: '396913734878' },
+    row: 'R2-lane',
+  };
+
+  it('adds exactly profile, lane, telemetryEnv, accountKind; never account.id or row', () => {
+    const out = buildIdentity({ DD_VERSION: 'abc', EXEC_ENV: 'prod' }, identity);
+    expect(out).toEqual({
+      version: 'abc',
+      environment: 'prod',
+      profile: 'prod',
+      lane: 'twin',
+      telemetryEnv: 'twin',
+      accountKind: 'dev',
+    });
+    const text = JSON.stringify(out);
+    expect(text).not.toContain('396913734878');
+    expect(text).not.toContain('R2-lane');
+  });
+
+  it('without identity the output is unchanged', () => {
+    expect(buildIdentity({ DD_VERSION: 'abc', EXEC_ENV: 'prod' })).toEqual({ version: 'abc', environment: 'prod' });
+  });
+
+  it('mountHealthRoutes passes identity to both routes', async () => {
+    const { app, call } = fakeApp();
+    vi.stubGlobal('process', { env: {} });
+    try {
+      mountHealthRoutes(app, { serviceName: 'S', pingDb: async () => undefined, identity });
+      expect(await call('/health')).toMatchObject({ profile: 'prod', lane: 'twin', telemetryEnv: 'twin', accountKind: 'dev' });
+      const details = (await call('/health/details')) as Record<string, unknown>;
+      expect(details).toMatchObject({ profile: 'prod', accountKind: 'dev' });
+      expect(JSON.stringify(details)).not.toContain('396913734878');
     } finally {
       vi.unstubAllGlobals();
     }

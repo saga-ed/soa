@@ -82,16 +82,28 @@ export interface FgaRelationsByType {
         | 'super_admin'
         | 'support'
         | 'org_admin'
+        | 'people_admin'
+        | 'engineer'
+        | 'viewer'
         | 'can_impersonate'
+        | 'can_set_temporary_password'
         | 'can_create_org'
         | 'can_admin_personas'
-        | 'can_manage_staff';
+        | 'can_manage_staff'
+        | 'can_view_district_programs'
+        | 'can_view_user_pii'
+        | 'can_observe_session_recordings'
+        | 'can_configure_scope_values'
+        | 'can_manage_memberships'
+        | 'can_operate_platform';
     staff_org:
         | 'platform'
         | 'staff_admin'
         | 'can_view'
         | 'can_edit'
         | 'can_delete'
+        | 'can_configure_district'
+        | 'can_force_oneroster_ingest'
         | 'can_force_clever_sync';
 }
 
@@ -147,10 +159,20 @@ export const FGA_RELATIONS = {
         'super_admin',
         'support',
         'org_admin',
+        'people_admin',
+        'engineer',
+        'viewer',
         'can_impersonate',
+        'can_set_temporary_password',
         'can_create_org',
         'can_admin_personas',
         'can_manage_staff',
+        'can_view_district_programs',
+        'can_view_user_pii',
+        'can_observe_session_recordings',
+        'can_configure_scope_values',
+        'can_manage_memberships',
+        'can_operate_platform',
     ],
     staff_org: [
         'platform',
@@ -159,6 +181,8 @@ export const FGA_RELATIONS = {
         'can_edit',
         'can_delete',
         'can_force_clever_sync',
+        'can_configure_district',
+        'can_force_oneroster_ingest',
     ],
 } as const satisfies {
     [T in FgaType]: readonly FgaRelationsByType[T][];

@@ -555,6 +555,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       // the tokens expand to exactly the old literals (byte-identity holds).
       env: {
         ADS_ADM_SCHEDULE_PROVIDER: 'program-hub',
+        // soa-env R4 (local) capability keys; `run-job` runs `dist/bin` without `pnpm dev`.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         // Session layer resolves via program-hub's sessions-api (sds e693d82).
         // Without this the DI default falls back to the legacy program-hub
         // provider whose saga_api `ars` bridge is retired and never runs in

@@ -134,6 +134,7 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
     'sessions-api',
     'content-api',
     'coach-api',
+    'ads-adm-api',
   ])('%s carries the soa-env R4 capability keys', (service) => {
     expect(env(service)).toMatchObject({
       DB_CREDENTIAL_SOURCE: 'static',
@@ -297,6 +298,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
   it('ads-adm-api (tokenized env resolves to exactly up.sh literals at base ports, + PROGRAMS_API_CLIENT_BASEURL)', () => {
     expect(env('ads-adm-api')).toEqual({
       ADS_ADM_SCHEDULE_PROVIDER: 'program-hub',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       // NOT an up.sh literal — session layer via sessions-api (sds e693d82);
       // the legacy program-hub provider's ars bridge never runs in the mesh,
       // so without this live SESSION rows lose their SLS linkage and render

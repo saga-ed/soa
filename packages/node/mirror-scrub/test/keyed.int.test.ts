@@ -454,6 +454,45 @@ DO $g$ BEGIN EXECUTE format('GRANT SELECT ON public.%I TO mirror_check_ro', pg_t
         expect(r.code, r.out).toBe(0);
     });
 
+    // Raises only for the scrubbing role, so setup can build the definition and any later evaluation shows.
+    const ownerFunction = `CREATE FUNCTION public.tag(text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS
+        $f$ BEGIN IF current_user = 'mirror_check_master' THEN RAISE EXCEPTION 'OWNER_CODE_RAN'; END IF; RETURN $1; END $f$;`;
+
+    it.each([
+        ['index expression', `CREATE UNIQUE INDEX ON account ((ref_code || public.tag('x')))`],
+        ['index predicate', `CREATE UNIQUE INDEX ON account (ref_code) WHERE public.tag('x') = 'x'`],
+        ['non-unique index', `CREATE INDEX ON account ((public.tag(ref_code)))`],
+        ['operator', `CREATE FUNCTION public.same(text, text) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS
+            $f$ BEGIN IF current_user = 'mirror_check_master' THEN RAISE EXCEPTION 'OWNER_CODE_RAN'; END IF; RETURN true; END $f$;
+            CREATE OPERATOR public.=== (FUNCTION = public.same, LEFTARG = text, RIGHTARG = text);
+            CREATE INDEX ON account (ref_code) WHERE 'x'::text OPERATOR(public.===) 'x'::text`],
+        ['domain', `CREATE DOMAIN public.checked AS text CHECK (public.tag(VALUE) IS DISTINCT FROM 'x');
+            CREATE INDEX ON account (((ref_code::public.checked)::text))`],
+        ['statistics', `CREATE STATISTICS account_stats ON (ref_code || public.tag('x')) FROM account`],
+    ])('refuses a table whose %s depends on code outside pg_catalog, without running it', (name, sql) => {
+        const { db, allow } = freshDb(`${ownerFunction} ${sql}`);
+        const r = run(db, allow);
+        expect(r.out).not.toContain('OWNER_CODE_RAN');
+        rolledBack(r, db, 'depends on code outside pg_catalog');
+    });
+
+    it.each([
+        ['enum predicate', `CREATE TYPE public.state AS ENUM ('a', 'b'); ALTER TABLE account ADD COLUMN state public.state;
+            CREATE UNIQUE INDEX ON account (ref_code) WHERE state IN ('a', 'b')`],
+        ['trusted extension expression', `CREATE EXTENSION citext; CREATE UNIQUE INDEX ON account ((ref_code::citext))`],
+    ])('accepts an index with an %s', (_name, sql) => {
+        const { db, allow } = freshDb(sql);
+        const r = run(db, allow);
+        expect(r.code, r.out).toBe(0);
+    });
+
+    it('refuses a table where row-level security would apply to the reader', () => {
+        const { db, allow } = freshDb(
+            'ALTER TABLE account ENABLE ROW LEVEL SECURITY; ALTER TABLE account FORCE ROW LEVEL SECURITY; CREATE POLICY p ON account USING (true)',
+        );
+        rolledBack(run(db, allow), db, 'row-level security');
+    });
+
     it('logs the form of each kind for its database', () => {
         const { db, allow } = freshDb();
         const r = run(db, allow);

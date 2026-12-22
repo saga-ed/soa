@@ -153,6 +153,10 @@ raw (exact text) pair count. Only listed joins are measured here, and only withi
 `kind`, and a `noJoins` column is in no foreign key. A unique index that names a keyed column keeps as many
 distinct values after normalisation as before.
 
+**Definitions.** A declared table's indexes and statistics objects may only use `pg_catalog` code, enums
+and `citext`; anything else refuses the run before the table is read. A table on which row-level security
+would apply to the scrubbing role is refused too.
+
 **Log lines.** Stable text, printed as psql notices, for a caller to compare across databases:
 
 ```

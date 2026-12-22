@@ -52,8 +52,54 @@ RETURNS text LANGUAGE sql AS $fn$
     FROM unnest(p_keys) WITH ORDINALITY u(k, i);
 $fn$;
 
+-- Owned by a superuser and part of an allow-listed extension.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_vetted(p_class regclass, p_oid oid, p_owner oid)
+RETURNS boolean LANGUAGE sql STABLE AS $fn$
+  SELECT EXISTS (SELECT 1 FROM pg_roles r WHERE r.oid = p_owner AND r.rolsuper)
+     AND EXISTS (SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+                  WHERE d.classid = p_class AND d.objid = p_oid AND d.refclassid = 'pg_extension'::regclass
+                    AND d.deptype = 'e' AND e.extname IN ('citext'));
+$fn$;
+
+-- Any query on a table evaluates its index and statistics definitions as the querying role,
+-- so a declared table's definitions may only call catalog or vetted code. NULL when they do.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_unsafe_definition(p_rel oid)
+RETURNS text LANGUAGE sql STABLE AS $fn$
+  WITH obj AS (
+    SELECT 'pg_class'::regclass AS classid, i.indexrelid AS objid, format('index %s', i.indexrelid::regclass) AS name
+      FROM pg_index i WHERE i.indrelid = p_rel
+    UNION ALL
+    SELECT 'pg_statistic_ext'::regclass, x.oid, format('statistics %I', x.stxname)
+      FROM pg_statistic_ext x WHERE x.stxrelid = p_rel
+  ), ref AS (
+    SELECT o.name, d.refclassid, d.refobjid
+      FROM obj o JOIN pg_depend d ON d.classid = o.classid AND d.objid = o.objid
+  ), called AS (
+    SELECT name, refobjid AS fn FROM ref WHERE refclassid = 'pg_proc'::regclass
+    UNION ALL
+    SELECT r.name, op.oprcode FROM ref r JOIN pg_operator op ON op.oid = r.refobjid
+     WHERE r.refclassid = 'pg_operator'::regclass
+  ), used AS (
+    -- An array type stands for its element type.
+    SELECT r.name, coalesce(el.oid, t.oid) AS typ
+      FROM ref r JOIN pg_type t ON t.oid = r.refobjid
+      LEFT JOIN pg_type el ON t.typcategory = 'A' AND el.oid = t.typelem
+     WHERE r.refclassid = 'pg_type'::regclass
+  )
+  SELECT c.name FROM called c JOIN pg_proc f ON f.oid = c.fn
+   WHERE f.pronamespace <> 'pg_catalog'::regnamespace
+     AND NOT pg_temp.mirror_keyed_vetted('pg_proc', f.oid, f.proowner)
+  UNION ALL
+  -- Domains carry checks of their own; enums run only built-in code.
+  SELECT u.name FROM used u JOIN pg_type t ON t.oid = u.typ
+   WHERE t.typtype <> 'e' AND (t.typtype = 'd' OR t.typnamespace <> 'pg_catalog'::regnamespace)
+     AND NOT pg_temp.mirror_keyed_vetted('pg_type', t.oid, t.typowner)
+  LIMIT 1;
+$fn$;
+
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_prepare(p jsonb)
-RETURNS void LANGUAGE plpgsql AS $fn$
+RETURNS void LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp SET row_security = off AS $fn$
 DECLARE
   v_sch text := p ->> 'schema';
   v_tbl text := p ->> 'table';
@@ -70,6 +116,7 @@ DECLARE
   v_unshown text;
   v_rel oid;
   g record;
+  v_unsafe text;
 BEGIN
   IF v_src IS NULL THEN
     IF NOT (p ->> 'optional')::boolean THEN
@@ -78,6 +125,11 @@ BEGIN
     INSERT INTO pg_temp.mirror_keyed_decl (seq, sch, tbl, col, kind, norm, missing, spec)
       VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', true, p);
     RETURN;
+  END IF;
+  -- Ahead of the first query on the table.
+  v_unsafe := pg_temp.mirror_keyed_unsafe_definition(v_src);
+  IF v_unsafe IS NOT NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: table of %: % depends on code outside pg_catalog', v_name, v_unsafe;
   END IF;
   PERFORM pg_temp.mirror_adopt((SELECT relowner FROM pg_class WHERE oid = v_src));
 
@@ -93,7 +145,9 @@ BEGIN
     IF p ->> 'shape' <> 'uuid' THEN
       RAISE EXCEPTION 'mirror_keyed: % is a uuid column and needs shape "uuid"', v_name;
     END IF;
-  ELSIF NOT EXISTS (SELECT 1 FROM pg_type WHERE oid = v_type AND typname IN ('text', 'varchar', 'bpchar', 'citext')) THEN
+  ELSIF NOT EXISTS (SELECT 1 FROM pg_type t WHERE t.oid = v_type
+                      AND (t.oid IN ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype)
+                           OR (t.typname = 'citext' AND pg_temp.mirror_keyed_vetted('pg_type', t.oid, t.typowner)))) THEN
     RAISE EXCEPTION 'mirror_keyed: % has a type that cannot hold a token', v_name;
   END IF;
   IF (SELECT typname FROM pg_type WHERE oid = v_type) = 'citext' AND NOT p -> 'normalise' ? 'lower' THEN
@@ -166,7 +220,8 @@ $fn$;
 -- COPY of the next p_limit rows of (hex of the normalised value, row key...) for one declared column,
 -- in primary key order, starting after the last key already in the token table.
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_export(p_seq int, p_limit int)
-RETURNS SETOF text LANGUAGE plpgsql AS $fn$
+RETURNS SETOF text LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp SET row_security = off AS $fn$
 DECLARE
   d pg_temp.mirror_keyed_decl;
   v_cols text;
@@ -213,7 +268,8 @@ $fn$;
 
 -- Foreign keys and unique indexes on the source tables, against what the config declares.
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_check_constraints()
-RETURNS void LANGUAGE plpgsql AS $fn$
+RETURNS void LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp SET row_security = off AS $fn$
 DECLARE
   f record;
   u record;
@@ -286,7 +342,8 @@ $fn$;
 
 -- Messages carry counts only, never values.
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_verify()
-RETURNS void LANGUAGE plpgsql AS $fn$
+RETURNS void LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp SET row_security = off AS $fn$
 DECLARE
   d record;
   k record;

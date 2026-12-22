@@ -5,12 +5,13 @@
 -- mirror_keyed_prepare / _export       driven by lib/keyed.mjs
 -- mirror_keyed_join                    records a declared join for verify to count
 -- mirror_keyed_verify()                raises unless token tables are locked, views show the tokens,
---                                      each kind maps 1:1 and each declared join keeps its pair count
+--                                      each kind maps 1:1, each declared join keeps its pair count and
+--                                      mirror_keyed_check_constraints() passes; logs forms and joins
 -- mirror_keyed_prune()                 drops token tables whose source table is gone
 
 CREATE TEMP TABLE IF NOT EXISTS mirror_keyed_decl (
   seq int PRIMARY KEY, sch text, tbl text, col text, kind text, norm jsonb, missing boolean,
-  tok text, keys text[], key_types text[]
+  tok text, keys text[], key_types text[], spec jsonb
 );
 
 CREATE TEMP TABLE IF NOT EXISTS mirror_keyed_join_decl (seq int PRIMARY KEY, spec jsonb);
@@ -74,8 +75,8 @@ BEGIN
     IF NOT (p ->> 'optional')::boolean THEN
       RAISE EXCEPTION 'mirror_keyed: table of % does not exist', v_name;
     END IF;
-    INSERT INTO pg_temp.mirror_keyed_decl (seq, sch, tbl, col, kind, norm, missing)
-      VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', true);
+    INSERT INTO pg_temp.mirror_keyed_decl (seq, sch, tbl, col, kind, norm, missing, spec)
+      VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', true, p);
     RETURN;
   END IF;
   PERFORM pg_temp.mirror_adopt((SELECT relowner FROM pg_class WHERE oid = v_src));
@@ -158,7 +159,7 @@ BEGIN
     SELECT current_database(), v_tok, a.attname, v_sch FROM pg_attribute a
      WHERE a.attrelid = v_rel AND a.attnum > 0 AND NOT a.attisdropped;
   INSERT INTO pg_temp.mirror_keyed_decl
-    VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', false, v_tok, v_keys, v_types);
+    VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', false, v_tok, v_keys, v_types, p);
 END;
 $fn$;
 
@@ -210,6 +211,79 @@ BEGIN
 END;
 $fn$;
 
+-- Foreign keys and unique indexes on the source tables, against what the config declares.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_check_constraints()
+RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE
+  f record;
+  u record;
+  v_raw_cols text;
+  v_norm_cols text;
+  v_from text;
+  v_raw bigint;
+  v_norm bigint;
+BEGIN
+  -- Partitioned parents cannot be declared; their partitions carry the same constraints.
+  WITH decl AS (
+    SELECT a.attrelid AS rel, a.attnum AS num, m.kind, m.spec, format('%s.%s.%s', m.sch, m.tbl, m.col) AS name
+      FROM pg_temp.mirror_keyed_decl m
+      JOIN pg_attribute a ON a.attrelid = pg_temp.mirror_keyed_source(m.sch, m.tbl) AND a.attname = m.col
+     WHERE NOT m.missing
+  ), pairs AS (
+    SELECT c.conrelid AS rel, k.num, c.confrelid AS other_rel, k.other_num
+      FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey, c.confkey) k(num, other_num)
+     WHERE c.contype = 'f'
+       AND NOT EXISTS (SELECT 1 FROM pg_class p WHERE p.oid IN (c.conrelid, c.confrelid) AND p.relkind = 'p')
+  ), sides AS (
+    SELECT rel, num, other_rel, other_num FROM pairs
+    UNION ALL SELECT other_rel, other_num, rel, num FROM pairs
+  )
+  SELECT d.name, d.spec ? 'noJoins' AS no_joins, o.kind AS other_kind, s.other_rel::regclass AS other_tbl, a.attname AS other_col
+    INTO f
+    FROM sides s
+    JOIN decl d ON d.rel = s.rel AND d.num = s.num
+    LEFT JOIN decl o ON o.rel = s.other_rel AND o.num = s.other_num
+    JOIN pg_attribute a ON a.attrelid = s.other_rel AND a.attnum = s.other_num
+   WHERE d.spec ? 'noJoins' OR o.kind IS DISTINCT FROM d.kind
+   ORDER BY d.name, 4, 5 LIMIT 1;
+  IF f.no_joins THEN
+    RAISE EXCEPTION 'mirror_keyed: % declares "noJoins" but is in a foreign key', f.name;
+  ELSIF f.name IS NOT NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: %: foreign key to or from %.%, which is %', f.name, f.other_tbl, f.other_col,
+      CASE WHEN f.other_kind IS NULL THEN 'not declared' ELSE 'of another kind' END;
+  END IF;
+
+  FOR u IN
+    SELECT i.indexrelid, i.indrelid, i.indnkeyatts, pg_get_expr(i.indpred, i.indrelid) AS pred,
+           min(format('%s.%s.%s', m.sch, m.tbl, m.col)) AS name
+      FROM pg_temp.mirror_keyed_decl m
+      JOIN pg_attribute a ON a.attrelid = pg_temp.mirror_keyed_source(m.sch, m.tbl) AND a.attname = m.col
+      JOIN pg_index i ON i.indrelid = a.attrelid AND i.indisunique
+       AND EXISTS (SELECT 1 FROM unnest(i.indkey::int2[]) WITH ORDINALITY k(num, ord)
+                    WHERE k.num = a.attnum AND k.ord <= i.indnkeyatts)
+     WHERE NOT m.missing
+     GROUP BY 1, 2, 3, 4
+  LOOP
+    SELECT string_agg(CASE WHEN m.col IS NULL THEN pg_get_indexdef(u.indexrelid, n, true)
+                           ELSE format('(%I)::text COLLATE "C"', m.col) END, ', ' ORDER BY n),
+           string_agg(CASE WHEN m.col IS NULL THEN pg_get_indexdef(u.indexrelid, n, true)
+                           ELSE pg_temp.mirror_keyed_norm(quote_ident(m.col), m.norm) || ' COLLATE "C"' END, ', ' ORDER BY n)
+      INTO v_raw_cols, v_norm_cols
+      FROM generate_series(1, u.indnkeyatts) n
+      JOIN pg_index i ON i.indexrelid = u.indexrelid
+      LEFT JOIN pg_attribute a ON a.attrelid = u.indrelid AND a.attnum = i.indkey[n - 1]
+      LEFT JOIN pg_temp.mirror_keyed_decl m
+        ON NOT m.missing AND m.col = a.attname AND pg_temp.mirror_keyed_source(m.sch, m.tbl) = u.indrelid;
+    v_from := format('%s WHERE %s', u.indrelid::regclass, coalesce(u.pred, 'true'));
+    EXECUTE format('SELECT count(*) FROM (SELECT DISTINCT %s FROM %s) x', v_raw_cols, v_from) INTO v_raw;
+    EXECUTE format('SELECT count(*) FROM (SELECT DISTINCT %s FROM %s) x', v_norm_cols, v_from) INTO v_norm;
+    IF v_norm < v_raw THEN
+      RAISE EXCEPTION 'mirror_keyed: %: a unique index holds % distinct value(s), % after normalisation', u.name, v_raw, v_norm;
+    END IF;
+  END LOOP;
+END;
+$fn$;
+
 -- Messages carry counts only, never values.
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_verify()
 RETURNS void LANGUAGE plpgsql AS $fn$
@@ -230,6 +304,7 @@ DECLARE
   v_norm jsonb;
   v_counts bigint[];
   v_name text;
+  v_exact bigint;
 BEGIN
   -- The scrub file runs after the token tables are created, so their locks are checked again.
   FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing LOOP
@@ -237,6 +312,30 @@ BEGIN
       RAISE EXCEPTION 'mirror_keyed: %.% is not locked down', d.sch, d.tok;
     END IF;
   END LOOP;
+
+  -- A job compares these lines across databases; their wording is part of the contract.
+  FOR k IN
+    SELECT * FROM (
+      SELECT DISTINCT kind, spec ->> 'shape' AS shape, spec ->> 'length' AS len,
+             coalesce((SELECT string_agg(s, ',' ORDER BY o) FROM jsonb_array_elements_text(norm) WITH ORDINALITY e(s, o)), 'none') AS steps
+        FROM pg_temp.mirror_keyed_decl) x
+     ORDER BY kind COLLATE "C"
+  LOOP
+    RAISE NOTICE 'mirror_keyed: form database=% kind=% normalise=% shape=% length=%',
+      current_database(), k.kind, k.steps, k.shape, k.len;
+  END LOOP;
+  FOR k IN
+    SELECT m.sch, m.tbl, m.col, m.kind, m.missing, x ->> 'database' AS other_db, x ->> 'column' AS other_col
+      FROM pg_temp.mirror_keyed_decl m, jsonb_array_elements(m.spec -> 'crossDatabase') x
+     ORDER BY m.seq
+  LOOP
+    IF k.other_db = current_database() THEN
+      RAISE EXCEPTION 'mirror_keyed: %.%.%: "crossDatabase" names this database; use "joins"', k.sch, k.tbl, k.col;
+    END IF;
+    RAISE NOTICE 'mirror_keyed: cross-database join database=% column=%.%.% kind=% other-database=% other-column=% present=%',
+      current_database(), k.sch, k.tbl, k.col, k.kind, k.other_db, k.other_col, NOT k.missing;
+  END LOOP;
+  PERFORM pg_temp.mirror_keyed_check_constraints();
 
   FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing ORDER BY seq LOOP
     v_view := to_regclass(format('%I.%I', d.sch, d.tbl));
@@ -313,10 +412,14 @@ BEGIN
         INTO v_bad;
       v_counts := v_counts || v_bad;
     END LOOP;
+    EXECUTE format('SELECT count(*) FROM %s a JOIN %s b ON (a.%I)::text COLLATE "C" = (b.%I)::text COLLATE "C"',
+      pg_temp.mirror_keyed_source(j.spec #>> '{left,schema}', j.spec #>> '{left,table}')::regclass,
+      pg_temp.mirror_keyed_source(j.spec #>> '{right,schema}', j.spec #>> '{right,table}')::regclass,
+      j.spec #>> '{left,column}', j.spec #>> '{right,column}') INTO v_exact;
     IF v_counts[1] <> v_counts[2] THEN
-      RAISE EXCEPTION 'mirror_keyed: join %: % pair(s) before, % after', v_name, v_counts[1], v_counts[2];
+      RAISE EXCEPTION 'mirror_keyed: join %: % pair(s) before, % after, % raw pair(s)', v_name, v_counts[1], v_counts[2], v_exact;
     END IF;
-    RAISE NOTICE 'mirror_keyed: join %: % pair(s) before, % after', v_name, v_counts[1], v_counts[2];
+    RAISE NOTICE 'mirror_keyed: join %: % pair(s) before, % after, % raw pair(s)', v_name, v_counts[1], v_counts[2], v_exact;
   END LOOP;
 END;
 $fn$;

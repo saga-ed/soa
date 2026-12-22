@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- Opt-in keyed replacement (`--keyed <file.json> --key-fd <n>`, `pg_temp.mirror_keyed()`). Without `--keyed`, behaviour is unchanged. Every keyed column is a side of a declared join, or gives a `noJoins` reason.
+- Opt-in keyed replacement (`--keyed <file.json> --key-fd <n>`, `pg_temp.mirror_keyed()`). Without `--keyed`, behaviour is unchanged. Every keyed column is a side of a declared join (`joins`), names the other databases' columns that join on it (`crossDatabase`), or gives a `noJoins` reason. Foreign keys and unique indexes on keyed columns are checked against these declarations and the normalisation. `sql/keyed-drop.sql` drops the token tables from a copy.
 
 ## 0.2.0
 

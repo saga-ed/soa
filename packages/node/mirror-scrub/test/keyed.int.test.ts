@@ -330,7 +330,7 @@ describe('mirror-scrub keyed replacement', () => {
         const { db, allow } = freshDb();
         const r = run(db, allow, joinConfig(db));
         expect(r.code, r.out).toBe(0);
-        expect(r.out).toContain('join public.invite.ref_code = public.account.ref_code: 2 pair(s) before, 2 after');
+        expect(r.out).toContain('join public.invite.ref_code = public.account.ref_code: 2 pair(s) before, 2 after, 0 raw pair(s)');
     });
 
     it('rolls back when a declared join loses pairs', () => {
@@ -368,6 +368,25 @@ DO $g$ BEGIN EXECUTE format('GRANT SELECT ON public.%I TO mirror_check_ro', pg_t
         ['is left out of every join', (c: any) => delete c.joins, 'columns[0]: public.account.ref_code'],
         ['gives an empty reason', (c: any) => (c.columns[2].noJoins = '  '), '"noJoins" must be a written reason'],
         ['declares noJoins and is joined', (c: any) => (c.columns[0].noJoins = 'standalone'), 'is in "joins" and also declares "noJoins"'],
+        [
+            'is joined to itself',
+            (c: any) => c.joins.push({ left: 'account.ref_code', right: 'public.account.ref_code' }),
+            'must be two different columns',
+        ],
+        [
+            'declares both noJoins and crossDatabase',
+            (c: any) => (c.columns[2].crossDatabase = [{ database: 'other_db', column: 'gadget.device' }]),
+            '"noJoins" and "crossDatabase" cannot both be given',
+        ],
+        ['gives an empty crossDatabase list', (c: any) => (c.columns[2].crossDatabase = []), 'must be a non-empty array'],
+        [
+            'gives a crossDatabase entry without a database',
+            (c: any) => {
+                delete c.columns[2].noJoins;
+                c.columns[2].crossDatabase = [{ column: 'gadget.device' }];
+            },
+            'needs "database" and "column"',
+        ],
     ])('exits 2 before any load when a keyed column %s', (_name, change, message) => {
         const { db, allow } = freshDb();
         const r = run(db, allow, edited(db, change));
@@ -375,6 +394,101 @@ DO $g$ BEGIN EXECUTE format('GRANT SELECT ON public.%I TO mirror_check_ro', pg_t
         expect(r.out).toContain(message);
         expect(viewState(db)).toBe('r');
         expect(tokenTables(db)).toBe('0');
+    });
+
+    const unjoined = (c: any) => {
+        delete c.joins;
+        for (const col of c.columns.slice(0, 2)) col.noJoins = 'standalone';
+    };
+    const elsewhere = [{ database: 'other_db', column: 'gadget.device' }];
+
+    it('accepts a foreign key between declared columns of one kind', () => {
+        const { db, allow } = freshDb(
+            'ALTER TABLE account ADD UNIQUE (ref_code); ALTER TABLE invite ADD FOREIGN KEY (ref_code) REFERENCES account (ref_code) NOT VALID',
+        );
+        const r = run(db, allow);
+        expect(r.code, r.out).toBe(0);
+    });
+
+    it('rolls back when a foreign key reaches an undeclared column', () => {
+        const { db, allow } = freshDb(
+            'ALTER TABLE account ADD UNIQUE (ref_code); CREATE TABLE note (id int PRIMARY KEY, ref varchar(64) REFERENCES account (ref_code))',
+        );
+        rolledBack(run(db, allow), db, 'which is not declared');
+    });
+
+    it('rolls back when a foreign key links two kinds', () => {
+        const { db, allow } = freshDb(
+            'ALTER TABLE account ADD UNIQUE (ref_code); ALTER TABLE invite ADD FOREIGN KEY (ref_code) REFERENCES account (ref_code) NOT VALID',
+        );
+        const config = edited(db, (c) => {
+            delete c.joins;
+            c.columns[0].crossDatabase = elsewhere;
+            c.columns[1].crossDatabase = elsewhere;
+            c.columns[1].kind = 'other-ref';
+        });
+        rolledBack(run(db, allow, config), db, 'which is of another kind');
+    });
+
+    it('rolls back when a noJoins column is in a foreign key', () => {
+        const { db, allow } = freshDb(
+            'ALTER TABLE account ADD UNIQUE (ref_code); ALTER TABLE invite ADD FOREIGN KEY (ref_code) REFERENCES account (ref_code) NOT VALID',
+        );
+        rolledBack(run(db, allow, edited(db, unjoined)), db, 'declares "noJoins" but is in a foreign key');
+    });
+
+    it.each([
+        ['single', `CREATE UNIQUE INDEX ON account (ref_code); INSERT INTO account (ref_code) VALUES ('RAW-BETA')`],
+        ['composite', 'CREATE UNIQUE INDEX ON invite (account_group, ref_code)'],
+    ])('rolls back when normalisation merges values of a %s unique index', (_name, sql) => {
+        const { db, allow } = freshDb(sql);
+        rolledBack(run(db, allow), db, 'after normalisation');
+    });
+
+    it.each([
+        ['composite', 'CREATE UNIQUE INDEX ON invite (seq, ref_code)'],
+        ['partial', 'CREATE UNIQUE INDEX ON invite (account_group, ref_code) WHERE seq = 1'],
+    ])('accepts a %s unique index whose values stay distinct', (_name, sql) => {
+        const { db, allow } = freshDb(sql);
+        const r = run(db, allow);
+        expect(r.code, r.out).toBe(0);
+    });
+
+    it('logs the form of each kind for its database', () => {
+        const { db, allow } = freshDb();
+        const r = run(db, allow);
+        expect(r.code, r.out).toBe(0);
+        expect(r.out).toContain(`mirror_keyed: form database=${db} kind=account-ref normalise=trim,lower shape=text length=32\n`);
+        expect(r.out).toContain(`mirror_keyed: form database=${db} kind=device normalise=none shape=uuid length=32\n`);
+    });
+
+    it('logs the raw pair count of a join next to the normalised one', () => {
+        const { db, allow } = freshDb("INSERT INTO invite VALUES (3, 1, 'raw-beta')");
+        const r = run(db, allow);
+        expect(r.code, r.out).toBe(0);
+        expect(r.out).toContain('3 pair(s) before, 3 after, 1 raw pair(s)');
+    });
+
+    it('accepts and logs a column joined from another database', () => {
+        const { db, allow } = freshDb();
+        const config = edited(db, (c) => {
+            delete c.columns[2].noJoins;
+            c.columns[2].crossDatabase = elsewhere;
+        });
+        const r = run(db, allow, config);
+        expect(r.code, r.out).toBe(0);
+        expect(r.out).toContain(
+            `cross-database join database=${db} column=public.account.device kind=device other-database=other_db other-column=public.gadget.device present=t`,
+        );
+    });
+
+    it('rolls back when crossDatabase names the scrubbed database', () => {
+        const { db, allow } = freshDb();
+        const config = edited(db, (c) => {
+            delete c.columns[2].noJoins;
+            c.columns[2].crossDatabase = [{ database: db, column: 'gadget.device' }];
+        });
+        rolledBack(run(db, allow, config), db, 'names this database');
     });
 
     it('check passes with a throwaway key', () => {

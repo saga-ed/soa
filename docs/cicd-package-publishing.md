@@ -176,7 +176,7 @@ The publish workflow is `.github/workflows/publish-codeartifact.yml`:
 - **Resolve Version**: validates `single_package` and reads its committed version
 - **Test Package**: lint, type check, test (skippable)
 - **Dependency Preflight**: verifies `workspace:` runtime deps exist in CodeArtifact (runs on dry runs too)
-- **Publish**: CodeArtifact and/or GitHub Packages, OIDC authentication via SOADeployRole
+- **Publish**: CodeArtifact (OIDC via `SOAPublishRole`, `main` only) and/or GitHub Packages (`GITHUB_TOKEN`)
 - **Release Summary**: what was published
 
 For more details, see the workflow file itself.

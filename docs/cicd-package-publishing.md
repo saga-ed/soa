@@ -25,7 +25,7 @@ Options:
 - `-f dry_run=true`: build, test and preflight only, no publish.
 - `-f skip_tests=true`: skip the test job (preflight still runs).
 - `-f publish_target=codeartifact|github|both` (default `codeartifact`).
-- Branch prerelease: commit a `-dev.N` version on the branch and dispatch with `--ref <branch>`.
+- Branch prerelease: CodeArtifact publishes run from `main` only; publish a `-dev.N` version by hand ([CODEARTIFACT_SETUP.md](./CODEARTIFACT_SETUP.md#manual-publishing-dev-versions)).
 
 ## Package Publishing Rules
 

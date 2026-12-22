@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       single_package:
-        description: "Package path to publish (e.g. packages/node/health). Its version must already be committed; bump it in the PR. For a branch prerelease, commit a -dev.N version and dispatch with --ref <branch>."
+        description: "Package path to publish (e.g. packages/node/health). Its version must already be committed; bump it in the PR. CodeArtifact publishes run from main only."
         required: true
         type: string
       publish_target:
@@ -285,7 +285,8 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          # The publish role trusts main only.
+          role-to-assume: ${{ vars.SOA_PUBLISH_ROLE_ARN || vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Get CodeArtifact auth token

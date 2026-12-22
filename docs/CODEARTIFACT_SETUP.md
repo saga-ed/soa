@@ -79,12 +79,12 @@ The workflow:
 3. Preflights `workspace:` runtime dependencies (each must already be in CodeArtifact)
 4. Publishes that one package to the selected targets
 
-### IAM Role
+### IAM Roles
 
-GitHub Actions authenticates via the `SOADeployRole` IAM role (`/github-actions-role/SOADeployRole`), which has:
-- `codeartifact:GetAuthorizationToken` - Get temp auth token
-- `codeartifact:PublishPackageVersion` - Publish packages
-- `codeartifact:PutPackageMetadata` - Update package metadata
+| Role (`/github-actions-role/`) | Trusts | Grants | Variable |
+|---|---|---|---|
+| `SOAPublishRole` | `main` only | read, plus publish on `saga_js` `@saga-ed/*` | `SOA_PUBLISH_ROLE_ARN` (publish job) |
+| `SOADeployRole` | any ref | read | `AWS_ROLE_ARN` (PR CI, tests, preflight) |
 
 ## Manual Publishing (Dev Versions)
 

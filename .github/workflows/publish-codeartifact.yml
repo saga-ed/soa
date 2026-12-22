@@ -69,6 +69,13 @@ jobs:
           echo "new-version=$NEW_VERSION" >> $GITHUB_OUTPUT
           echo "Publishing committed version $NEW_VERSION of $SINGLE_PACKAGE"
 
+      # Fails before either registry is written, so `both` cannot half-publish.
+      - name: Require main for CodeArtifact
+        if: ${{ vars.SOA_PUBLISH_ROLE_ARN != '' && github.ref != 'refs/heads/main' && github.event.inputs.publish_target != 'github' && github.event.inputs.dry_run != 'true' }}
+        run: |
+          echo "::error::CodeArtifact publishes run from main only. Use publish_target=github, or publish a -dev.N version by hand."
+          exit 1
+
   test:
     name: Test Package
     runs-on: ubuntu-latest

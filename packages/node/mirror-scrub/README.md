@@ -122,7 +122,7 @@ mirror-scrub run --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql --keyed
 | Field | Meaning |
 |---|---|
 | `schema` | default `public` |
-| `table`, `column` | plain identifiers; the table needs a primary key |
+| `table`, `column` | plain identifiers; the table needs a primary key whose columns the view shows raw |
 | `kind` | domain string: the same value gets different tokens under different kinds |
 | `normalise` | required; any of `trim` (ASCII whitespace), `lower` (`pg_c_utf8`, Postgres 17+, UTF8); `[]` = exact |
 | `shape` | `text` (default, hex), `uuid` (required for uuid columns), `email` (`<hex>@example.invalid`) |
@@ -135,6 +135,10 @@ All columns of one `kind` need the same `normalise`, `shape` and `length`, in ev
   PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.
 - **Tokens.** Loaded inside the scrub transaction into `<schema>.mirror_keyed_<hash>`, owned by the
   scrub role with no grants, keyed by the source row's primary key. The view reads them from there.
+  A primary key column that is itself keyed, overridden, or neither allow-listed nor of an exempt type is
+  refused. Rows are exported and loaded 10,000 at a time, so the driver's memory does not grow with a table.
+- **Copies.** A copy of a scrubbed database carries the token tables. Once its views are tables, run
+  `psql -v ON_ERROR_STOP=1 -d <copy> -f sql/keyed-drop.sql` before granting anything on it.
 - **Fails closed** (exit 20, rolled back) if a declared column is missing, cannot hold its token, does
   not show its tokens, or any kind is not 1:1 between normalised values and tokens. A 1:1 mapping keeps
   every distinct and join count among that kind's columns.

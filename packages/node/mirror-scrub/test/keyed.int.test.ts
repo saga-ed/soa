@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.resolve(here, '../bin/mirror-scrub');
+const driver = path.resolve(here, '../lib/keyed.mjs');
+const dropSql = path.resolve(here, '../sql/keyed-drop.sql');
 const fixture = path.resolve(here, 'fixture');
 const read = (f: string) => readFileSync(path.join(fixture, f), 'utf8');
 const scrubFile = path.join(fixture, 'keyed.scrub.sql');
@@ -223,6 +225,82 @@ describe('mirror-scrub keyed replacement', () => {
         const c = cliRun(['check', '--db', db, '--scrub', scrubFile, '--allow', allow, '--keyed', configFile, '--key-fd', '3']);
         expect(c.code).toBe(2);
     });
+
+    it('never prints exported rows when psql dies mid-export', () => {
+        // A stand-in psql: opens the export, writes part of one row, then dies.
+        const fake = file(
+            'fake-psql.sh',
+            `while IFS= read -r line; do
+               case "$line" in *"SELECT 'BEGIN-"*) b="\${line#*\\'}"; printf '%s\\n' "\${b%%\\'*}"; printf 'PARTIAL-ROW-7261772d'; exit 3 ;; esac
+             done`,
+        );
+        const r = spawnSync(
+            'bash',
+            ['-c', 'printf %s "$FIXTURE_KEY" | { exec 3<&0; node "$0" run --config "$1" --key-fd 3 -- bash "$2" </dev/null; }', driver, configFile, fake],
+            { env: { ...env, FIXTURE_KEY: KEY }, encoding: 'utf8' },
+        );
+        expect(r.status).toBe(3);
+        expect(r.stdout + r.stderr).not.toContain('PARTIAL-ROW');
+    });
+
+    it('refuses a primary key that is itself a keyed column', () => {
+        const { db, allow } = freshDb('ALTER TABLE invite DROP CONSTRAINT invite_pkey; ALTER TABLE invite ADD PRIMARY KEY (ref_code, seq)');
+        rolledBack(run(db, allow), db, 'is not shown raw');
+    });
+
+    it('refuses an unreviewed primary key', () => {
+        const { db, allow } = freshDb(
+            `ALTER TABLE invite ADD COLUMN login text; UPDATE invite SET login = 'raw-login-' || account_group || seq;
+             ALTER TABLE invite DROP CONSTRAINT invite_pkey; ALTER TABLE invite ADD PRIMARY KEY (login)`,
+        );
+        const r = run(db, allow);
+        rolledBack(r, db, 'is not shown raw');
+        expect(r.out).not.toContain('raw-login-');
+    });
+
+    it('rolls back when the scrub masks a primary key column', () => {
+        const { db, allow } = freshDb();
+        const scrub = file(
+            `${db}.scrub.sql`,
+            read('keyed.scrub.sql').replace("'ref_code', pg_temp.mirror_keyed('public', 'account', 'ref_code'),", "'id', $e$gen_random_uuid()$e$, $&"),
+        );
+        rolledBack(run(db, allow, configFile, KEY, [], scrub), db, 'is not shown raw');
+    });
+
+    it('keyed-drop.sql removes token tables from a clone and refuses while views still use them', () => {
+        const { db, allow } = freshDb();
+        expect(run(db, allow).code).toBe(0);
+        const drop = () => spawnSync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '-d', db, '-f', dropSql], { env, encoding: 'utf8' });
+        expect(drop().status).not.toBe(0);
+        expect(tokenTables(db)).toBe('4');
+        // What a clone does before handing the database on: views become tables.
+        const r = psql(
+            db,
+            ['account', 'invite']
+                .map((t) => `CREATE TABLE ${t}_m AS SELECT * FROM ${t}; DROP VIEW ${t}; DROP TABLE ${t}_real; ALTER TABLE ${t}_m RENAME TO ${t}`)
+                .join('; '),
+        );
+        expect(r.code, r.err).toBe(0);
+        expect(drop().status).toBe(0);
+        expect(tokenTables(db)).toBe('0');
+        expect(psql(db, 'SELECT count(ref_code) FROM account').out).toBe('2');
+    });
+
+    it('loads a large column in bounded memory, over a composite primary key with a collation', () => {
+        const { db, allow } = freshDb(
+            `INSERT INTO account (ref_code) SELECT 'bulk-' || g || repeat('x', 40) FROM generate_series(1, 300000) g;
+             ALTER TABLE invite ADD COLUMN tag text COLLATE "C" NOT NULL DEFAULT 'a';
+             INSERT INTO invite SELECT 3, g, 'bulk-' || g || repeat('x', 40), CASE WHEN g % 2 = 0 THEN 'B' ELSE 'a' END FROM generate_series(1, 25000) g;
+             ALTER TABLE invite DROP CONSTRAINT invite_pkey; ALTER TABLE invite ADD PRIMARY KEY (tag, account_group, seq)`,
+        );
+        writeFileSync(allow, `INSERT INTO pg_temp.mirror_allow (db, tbl, col) VALUES ('${db}', 'invite', 'tag');\n`);
+        const r = cliRun(['run', '--db', db, '--scrub', scrubFile, '--allow', allow, '--keyed', configFile, '--key-fd', '3'], KEY, {
+            NODE_OPTIONS: '--max-old-space-size=40',
+        });
+        expect(r.code, r.out).toBe(0);
+        expect(column(db, 'SELECT count(ref_code) FROM account')).toEqual(['300002']);
+        expect(column(db, 'SELECT count(ref_code) FROM invite')).toEqual(['25004']);
+    }, 240_000);
 
     it('check passes with a throwaway key', () => {
         const { db, allow } = freshDb();

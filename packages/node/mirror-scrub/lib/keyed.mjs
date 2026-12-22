@@ -9,6 +9,7 @@ import process from 'node:process';
 
 const DOMAIN = 'mirror-scrub.keyed.v1';
 const MIN_KEY_BYTES = 32;
+const BATCH_ROWS = 10_000;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const FIELDS = ['schema', 'table', 'column', 'kind', 'normalise', 'shape', 'length', 'optional'];
@@ -108,28 +109,37 @@ async function drive(decls, key, [command, ...args]) {
     const send = (text) => child.stdin.write(text);
 
     const talk = async () => {
-        for (const [i, d] of decls.entries()) {
+        // One batch is held at a time: psql reads the load before it runs the next export.
+        const exportBatch = (i) => {
             const exported = new Promise((resolve) => (onExport = resolve));
             send(
                 [
-                    `SELECT pg_temp.mirror_keyed_prepare($k${nonce}$${JSON.stringify({ ...d, seq: i })}$k${nonce}$::jsonb);`,
                     '\\o',
                     `COPY (SELECT '${begin}') TO STDOUT;`,
-                    `SELECT pg_temp.mirror_keyed_export(${i}) \\gexec`,
+                    `SELECT pg_temp.mirror_keyed_export(${i}, ${BATCH_ROWS}) \\gexec`,
                     `COPY (SELECT '${end}') TO STDOUT;`,
                     '\\o /dev/null',
                     '',
                 ].join('\n'),
             );
-            const got = await exported;
-            if (got.length === 0) continue;
-            send(`COPY ${tokenTable(d)} FROM STDIN;\n`);
-            for (const line of got) {
-                const tab = line.indexOf('\t');
-                const value = Buffer.from(line.slice(0, tab), 'hex');
-                send(`${line.slice(tab + 1)}\t${token(key, d, value)}\n`);
-            }
-            send('\\.\n');
+            return exported;
+        };
+        for (const [i, d] of decls.entries()) {
+            const declared = decls.filter((o) => o.schema === d.schema && o.table === d.table).map((o) => o.column);
+            const spec = JSON.stringify({ ...d, seq: i, declared });
+            send(`SELECT pg_temp.mirror_keyed_prepare($k${nonce}$${spec}$k${nonce}$::jsonb);\n`);
+            let got;
+            do {
+                got = await exportBatch(i);
+                if (got.length === 0) break;
+                send(`COPY ${tokenTable(d)} FROM STDIN;\n`);
+                for (const line of got) {
+                    const tab = line.indexOf('\t');
+                    const value = Buffer.from(line.slice(0, tab), 'hex');
+                    send(`${line.slice(tab + 1)}\t${token(key, d, value)}\n`);
+                }
+                send('\\.\n');
+            } while (got.length === BATCH_ROWS);
         }
         send('\\set keyed_loaded 1\n');
         child.stdin.end();
@@ -141,7 +151,8 @@ async function drive(decls, key, [command, ...args]) {
         child.stdin.end();
     });
     const code = await closed;
-    if (pending) process.stdout.write(pending);
+    // Inside an export, the unfinished line is part of a raw row.
+    if (pending && rows === null) process.stdout.write(pending);
     process.exitCode = code || process.exitCode || 0;
 }
 

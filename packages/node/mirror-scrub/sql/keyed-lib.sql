@@ -56,6 +56,8 @@ DECLARE
   v_need int;
   v_keys text[];
   v_types text[];
+  v_key_colls text[];
+  v_unshown text;
   v_rel oid;
   g record;
 BEGIN
@@ -90,8 +92,11 @@ BEGIN
     RAISE EXCEPTION 'mirror_keyed: % holds % characters but the token needs %', v_name, v_typmod - 4, v_need;
   END IF;
 
-  SELECT array_agg(a.attname::text ORDER BY u.ord), array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY u.ord)
-    INTO v_keys, v_types
+  -- A key column keeps its source collation so both sides order rows the same way.
+  SELECT array_agg(a.attname::text ORDER BY u.ord), array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY u.ord),
+         array_agg(coalesce((SELECT format(' COLLATE %I.%I', n.nspname, c.collname) FROM pg_collation c
+                               JOIN pg_namespace n ON n.oid = c.collnamespace WHERE c.oid = a.attcollation), '') ORDER BY u.ord)
+    INTO v_keys, v_types, v_key_colls
     FROM pg_index i
     CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY u(num, ord)
     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.num
@@ -99,12 +104,25 @@ BEGIN
   IF v_keys IS NULL THEN
     RAISE EXCEPTION 'mirror_keyed: table of % has no primary key', v_name;
   END IF;
+  -- Token tables store the primary key, so it must be a column the view shows as it is.
+  SELECT a.attname::text INTO v_unshown FROM pg_attribute a
+   WHERE a.attrelid = v_src AND a.attname = ANY (v_keys)
+     AND (p -> 'declared' ? a.attname::text
+          OR (NOT pg_temp.mirror_exempt_type(a.atttypid)
+              AND NOT EXISTS (SELECT 1 FROM pg_temp.mirror_allow m
+                               WHERE m.db = current_database() AND m.tbl = v_tbl AND m.col = a.attname
+                                 AND coalesce(m.sch, 'public') = v_sch)))
+   LIMIT 1;
+  IF v_unshown IS NOT NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: %: primary key column % is not shown raw (keyed or unreviewed)', v_name, v_unshown;
+  END IF;
 
   SELECT c.oid INTO v_rel FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE n.nspname = v_sch AND c.relname = v_tok;
   IF v_rel IS NULL THEN
     EXECUTE format('CREATE TABLE %I.%I (%s, token text NOT NULL, PRIMARY KEY (%s))', v_sch, v_tok,
-      (SELECT string_agg(format('k%s %s', i, t), ', ' ORDER BY i) FROM unnest(v_types) WITH ORDINALITY u(t, i)),
+      (SELECT string_agg(format('k%s %s%s', i, v_types[i], v_key_colls[i]), ', ' ORDER BY i)
+         FROM generate_subscripts(v_keys, 1) i),
       (SELECT string_agg('k' || i, ', ' ORDER BY i) FROM generate_subscripts(v_keys, 1) i));
     v_rel := format('%I.%I', v_sch, v_tok)::regclass;
     -- Default privileges may have granted the new table.
@@ -132,14 +150,33 @@ BEGIN
 END;
 $fn$;
 
--- COPY of (hex of the normalised value, row key...) for one declared column.
-CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_export(p_seq int)
-RETURNS SETOF text LANGUAGE sql AS $fn$
-  SELECT format('COPY (SELECT encode(convert_to(%s, ''UTF8''), ''hex''), %s FROM %s WHERE %I IS NOT NULL) TO STDOUT',
-           pg_temp.mirror_keyed_norm(quote_ident(d.col), d.norm),
-           (SELECT string_agg(quote_ident(k), ', ' ORDER BY i) FROM unnest(d.keys) WITH ORDINALITY u(k, i)),
-           pg_temp.mirror_keyed_source(d.sch, d.tbl)::regclass, d.col)
-    FROM pg_temp.mirror_keyed_decl d WHERE d.seq = p_seq AND NOT d.missing;
+-- COPY of the next p_limit rows of (hex of the normalised value, row key...) for one declared column,
+-- in primary key order, starting after the last key already in the token table.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_export(p_seq int, p_limit int)
+RETURNS SETOF text LANGUAGE plpgsql AS $fn$
+DECLARE
+  d pg_temp.mirror_keyed_decl;
+  v_cols text;
+  v_names text;
+  v_desc text;
+  v_after text := '';
+  v_loaded boolean;
+BEGIN
+  SELECT * INTO d FROM pg_temp.mirror_keyed_decl WHERE seq = p_seq AND NOT missing;
+  IF d.seq IS NULL THEN
+    RETURN;
+  END IF;
+  SELECT string_agg(quote_ident(k), ', ' ORDER BY i), string_agg('k' || i, ', ' ORDER BY i),
+         string_agg('k' || i || ' DESC', ', ' ORDER BY i)
+    INTO v_cols, v_names, v_desc FROM unnest(d.keys) WITH ORDINALITY u(k, i);
+  EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I)', d.sch, d.tok) INTO v_loaded;
+  IF v_loaded THEN
+    v_after := format(' AND (%s) > (SELECT %s FROM %I.%I ORDER BY %s LIMIT 1)', v_cols, v_names, d.sch, d.tok, v_desc);
+  END IF;
+  RETURN NEXT format('COPY (SELECT encode(convert_to(%s, ''UTF8''), ''hex''), %s FROM %s WHERE %I IS NOT NULL%s ORDER BY %s LIMIT %s) TO STDOUT',
+    pg_temp.mirror_keyed_norm(quote_ident(d.col), d.norm), v_cols,
+    pg_temp.mirror_keyed_source(d.sch, d.tbl)::regclass, d.col, v_after, v_cols, p_limit);
+END;
 $fn$;
 
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed(p_schema text, p_table text, p_column text)
@@ -181,6 +218,10 @@ BEGIN
     v_real := to_regclass(format('%I.%I', d.sch, d.tbl || '_real'));
     IF v_real IS NULL OR NOT EXISTS (SELECT 1 FROM pg_temp.mirror_created c WHERE c.oid = v_view) THEN
       RAISE EXCEPTION 'mirror_keyed: %.% is declared but its table was not scrubbed', d.sch, d.tbl;
+    END IF;
+    -- The scrub file may override a key column that the column type alone let through.
+    IF string_to_array(substring(obj_description(v_view, 'pg_class') FROM '^mirror-scrub:(.*)$'), ',') && d.keys THEN
+      RAISE EXCEPTION 'mirror_keyed: %.%: a primary key column is not shown raw (overridden by the scrub file)', d.sch, d.tbl;
     END IF;
     v_join := format('%s r LEFT JOIN %I.%I mirror_k ON %s', v_real, d.sch, d.tok, pg_temp.mirror_keyed_on(d.keys, 'r'));
 

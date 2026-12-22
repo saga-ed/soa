@@ -1,0 +1,233 @@
+-- keyed-lib.sql — opt-in keyed replacement. Loaded after mirror-scrub-lib.sql only when --keyed is given.
+-- Body changes need a design review. No function here ever sees the key.
+--
+-- mirror_keyed(schema, table, column)  override expression for <db>.scrub.sql
+-- mirror_keyed_prepare / _export       driven by lib/keyed.mjs
+-- mirror_keyed_verify()                raises unless views show the tokens and each kind maps 1:1
+-- mirror_keyed_prune()                 drops token tables whose source table is gone
+
+CREATE TEMP TABLE IF NOT EXISTS mirror_keyed_decl (
+  seq int PRIMARY KEY, sch text, tbl text, col text, kind text, norm jsonb, missing boolean,
+  tok text, keys text[], key_types text[]
+);
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_table(p_schema text, p_table text, p_column text)
+RETURNS text LANGUAGE sql AS $fn$
+  SELECT 'mirror_keyed_' || left(md5(p_schema || '.' || p_table || '.' || p_column), 24);
+$fn$;
+
+-- The unswapped base table, or <table>_real once swapped.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_source(p_schema text, p_table text)
+RETURNS oid LANGUAGE sql AS $fn$
+  SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = p_schema AND c.relkind = 'r' AND c.relname IN (p_table, p_table || '_real')
+   ORDER BY (c.relname = p_table) DESC LIMIT 1;
+$fn$;
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_norm(p_expr text, p_norm jsonb)
+RETURNS text LANGUAGE plpgsql AS $fn$
+DECLARE
+  v text := format('(%s)::text', p_expr);
+BEGIN
+  IF p_norm ? 'trim' THEN v := format('btrim(%s, E'' \t\n\r\f\u000B'')', v); END IF;
+  -- A fixed builtin collation: the same input lowercases the same way in every database.
+  IF p_norm ? 'lower' THEN v := format('lower(%s COLLATE pg_catalog.pg_c_utf8)', v); END IF;
+  RETURN v;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_on(p_keys text[], p_left text)
+RETURNS text LANGUAGE sql AS $fn$
+  SELECT string_agg(format('mirror_k.k%s = %s.%I', i, p_left, k), ' AND ' ORDER BY i)
+    FROM unnest(p_keys) WITH ORDINALITY u(k, i);
+$fn$;
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_prepare(p jsonb)
+RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_sch text := p ->> 'schema';
+  v_tbl text := p ->> 'table';
+  v_col text := p ->> 'column';
+  v_name text := format('%s.%s.%s', p ->> 'schema', p ->> 'table', p ->> 'column');
+  v_tok text := pg_temp.mirror_keyed_table(p ->> 'schema', p ->> 'table', p ->> 'column');
+  v_src oid := pg_temp.mirror_keyed_source(p ->> 'schema', p ->> 'table');
+  v_type oid;
+  v_typmod int;
+  v_need int;
+  v_keys text[];
+  v_types text[];
+  v_rel oid;
+  g record;
+BEGIN
+  IF v_src IS NULL THEN
+    IF NOT (p ->> 'optional')::boolean THEN
+      RAISE EXCEPTION 'mirror_keyed: table of % does not exist', v_name;
+    END IF;
+    INSERT INTO pg_temp.mirror_keyed_decl (seq, sch, tbl, col, kind, norm, missing)
+      VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', true);
+    RETURN;
+  END IF;
+  PERFORM pg_temp.mirror_adopt((SELECT relowner FROM pg_class WHERE oid = v_src));
+
+  SELECT CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END,
+         CASE WHEN t.typtype = 'd' THEN t.typtypmod ELSE a.atttypmod END
+    INTO v_type, v_typmod
+    FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+   WHERE a.attrelid = v_src AND a.attname = v_col AND a.attnum > 0 AND NOT a.attisdropped;
+  IF v_type IS NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: % does not exist', v_name;
+  END IF;
+  IF v_type = 'uuid'::regtype THEN
+    IF p ->> 'shape' <> 'uuid' THEN
+      RAISE EXCEPTION 'mirror_keyed: % is a uuid column and needs shape "uuid"', v_name;
+    END IF;
+  ELSIF NOT EXISTS (SELECT 1 FROM pg_type WHERE oid = v_type AND typname IN ('text', 'varchar', 'bpchar', 'citext')) THEN
+    RAISE EXCEPTION 'mirror_keyed: % has a type that cannot hold a token', v_name;
+  END IF;
+  v_need := CASE p ->> 'shape' WHEN 'uuid' THEN 36 WHEN 'email' THEN (p ->> 'length')::int + 16 ELSE (p ->> 'length')::int END;
+  -- The view casts to the column type, which would silently truncate a longer token.
+  IF v_type IN ('varchar'::regtype, 'bpchar'::regtype) AND v_typmod >= 0 AND v_typmod - 4 < v_need THEN
+    RAISE EXCEPTION 'mirror_keyed: % holds % characters but the token needs %', v_name, v_typmod - 4, v_need;
+  END IF;
+
+  SELECT array_agg(a.attname::text ORDER BY u.ord), array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY u.ord)
+    INTO v_keys, v_types
+    FROM pg_index i
+    CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY u(num, ord)
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.num
+   WHERE i.indrelid = v_src AND i.indisprimary AND u.ord <= i.indnkeyatts;
+  IF v_keys IS NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: table of % has no primary key', v_name;
+  END IF;
+
+  SELECT c.oid INTO v_rel FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = v_sch AND c.relname = v_tok;
+  IF v_rel IS NULL THEN
+    EXECUTE format('CREATE TABLE %I.%I (%s, token text NOT NULL, PRIMARY KEY (%s))', v_sch, v_tok,
+      (SELECT string_agg(format('k%s %s', i, t), ', ' ORDER BY i) FROM unnest(v_types) WITH ORDINALITY u(t, i)),
+      (SELECT string_agg('k' || i, ', ' ORDER BY i) FROM generate_subscripts(v_keys, 1) i));
+    v_rel := format('%I.%I', v_sch, v_tok)::regclass;
+    -- Default privileges may have granted the new table.
+    FOR g IN
+      SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END AS who
+        FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+       WHERE c.oid = v_rel AND a.grantee <> c.relowner
+    LOOP
+      EXECUTE format('REVOKE ALL ON %I.%I FROM %s', v_sch, v_tok, g.who);
+    END LOOP;
+  ELSIF (SELECT relkind FROM pg_class WHERE oid = v_rel) <> 'r' OR NOT pg_temp.mirror_locked(v_rel) THEN
+    RAISE EXCEPTION 'mirror_keyed: %.% exists and is not a locked token table', v_sch, v_tok;
+  ELSE
+    EXECUTE format('TRUNCATE %I.%I', v_sch, v_tok);
+  END IF;
+  IF NOT pg_temp.mirror_locked(v_rel) THEN
+    RAISE EXCEPTION 'mirror_keyed: %.% is not locked down', v_sch, v_tok;
+  END IF;
+
+  INSERT INTO pg_temp.mirror_allow (db, tbl, col, sch)
+    SELECT current_database(), v_tok, a.attname, v_sch FROM pg_attribute a
+     WHERE a.attrelid = v_rel AND a.attnum > 0 AND NOT a.attisdropped;
+  INSERT INTO pg_temp.mirror_keyed_decl
+    VALUES ((p ->> 'seq')::int, v_sch, v_tbl, v_col, p ->> 'kind', p -> 'normalise', false, v_tok, v_keys, v_types);
+END;
+$fn$;
+
+-- COPY of (hex of the normalised value, row key...) for one declared column.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_export(p_seq int)
+RETURNS SETOF text LANGUAGE sql AS $fn$
+  SELECT format('COPY (SELECT encode(convert_to(%s, ''UTF8''), ''hex''), %s FROM %s WHERE %I IS NOT NULL) TO STDOUT',
+           pg_temp.mirror_keyed_norm(quote_ident(d.col), d.norm),
+           (SELECT string_agg(quote_ident(k), ', ' ORDER BY i) FROM unnest(d.keys) WITH ORDINALITY u(k, i)),
+           pg_temp.mirror_keyed_source(d.sch, d.tbl)::regclass, d.col)
+    FROM pg_temp.mirror_keyed_decl d WHERE d.seq = p_seq AND NOT d.missing;
+$fn$;
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed(p_schema text, p_table text, p_column text)
+RETURNS text LANGUAGE plpgsql AS $fn$
+DECLARE
+  d pg_temp.mirror_keyed_decl;
+  v_src oid;
+BEGIN
+  SELECT * INTO d FROM pg_temp.mirror_keyed_decl WHERE sch = p_schema AND tbl = p_table AND col = p_column;
+  IF d.seq IS NULL THEN
+    RAISE EXCEPTION 'mirror_keyed: %.%.% is not declared in the keyed config', p_schema, p_table, p_column;
+  END IF;
+  IF d.missing THEN
+    RETURN 'NULL';
+  END IF;
+  v_src := pg_temp.mirror_keyed_source(p_schema, p_table);
+  RETURN format('(SELECT mirror_k.token FROM %I.%I mirror_k WHERE %s)', p_schema, d.tok,
+    pg_temp.mirror_keyed_on(d.keys, (SELECT quote_ident(relname) FROM pg_class WHERE oid = v_src)));
+END;
+$fn$;
+
+-- Messages carry counts only, never values.
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_verify()
+RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE
+  d record;
+  k record;
+  v_view regclass;
+  v_real regclass;
+  v_join text;
+  v_bad bigint;
+  v_pairs text[];
+  v_raw bigint;
+  v_tok bigint;
+  v_both bigint;
+BEGIN
+  FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing ORDER BY seq LOOP
+    v_view := to_regclass(format('%I.%I', d.sch, d.tbl));
+    v_real := to_regclass(format('%I.%I', d.sch, d.tbl || '_real'));
+    IF v_real IS NULL OR NOT EXISTS (SELECT 1 FROM pg_temp.mirror_created c WHERE c.oid = v_view) THEN
+      RAISE EXCEPTION 'mirror_keyed: %.% is declared but its table was not scrubbed', d.sch, d.tbl;
+    END IF;
+    v_join := format('%s r LEFT JOIN %I.%I mirror_k ON %s', v_real, d.sch, d.tok, pg_temp.mirror_keyed_on(d.keys, 'r'));
+
+    EXECUTE format('SELECT count(*) FROM %s WHERE r.%I IS NOT NULL AND mirror_k.token IS NULL', v_join, d.col) INTO v_bad;
+    IF v_bad > 0 THEN
+      RAISE EXCEPTION 'mirror_keyed: %.%.%: % row(s) have no token', d.sch, d.tbl, d.col, v_bad;
+    END IF;
+
+    EXECUTE format(
+      'WITH shown AS (SELECT %1$I::text AS t FROM %2$s), want AS (SELECT mirror_k.token AS t FROM %3$s)
+       SELECT count(*) FROM ((SELECT t FROM shown EXCEPT ALL SELECT t FROM want)
+                             UNION ALL (SELECT t FROM want EXCEPT ALL SELECT t FROM shown)) x',
+      d.col, v_view, v_join) INTO v_bad;
+    IF v_bad > 0 THEN
+      RAISE EXCEPTION 'mirror_keyed: %.%.% does not show its tokens (% difference(s)); override it with pg_temp.mirror_keyed()',
+        d.sch, d.tbl, d.col, v_bad;
+    END IF;
+  END LOOP;
+
+  -- A 1:1 value/token mapping over all columns of a kind preserves every distinct and join count among them.
+  FOR k IN SELECT DISTINCT kind FROM pg_temp.mirror_keyed_decl WHERE NOT missing LOOP
+    v_pairs := '{}';
+    FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing AND kind = k.kind LOOP
+      v_pairs := v_pairs || format('SELECT %s AS raw, mirror_k.token AS tok FROM %s r JOIN %I.%I mirror_k ON %s WHERE r.%I IS NOT NULL',
+        pg_temp.mirror_keyed_norm('r.' || quote_ident(d.col), d.norm),
+        to_regclass(format('%I.%I', d.sch, d.tbl || '_real')), d.sch, d.tok, pg_temp.mirror_keyed_on(d.keys, 'r'), d.col);
+    END LOOP;
+    EXECUTE format(
+      'SELECT count(DISTINCT raw COLLATE "C"), count(DISTINCT tok COLLATE "C"), count(DISTINCT (raw COLLATE "C", tok COLLATE "C")) FROM (%s) x',
+      array_to_string(v_pairs, ' UNION ALL ')) INTO v_raw, v_tok, v_both;
+    IF v_raw <> v_tok OR v_raw <> v_both THEN
+      RAISE EXCEPTION 'mirror_keyed: kind %: % distinct value(s), % distinct token(s), % pair(s); not 1:1', k.kind, v_raw, v_tok, v_both;
+    END IF;
+    RAISE NOTICE 'mirror_keyed: kind %: % distinct value(s), 1:1', k.kind, v_raw;
+  END LOOP;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_prune()
+RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE
+  d record;
+BEGIN
+  FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing LOOP
+    IF pg_temp.mirror_keyed_source(d.sch, d.tbl) IS NULL THEN
+      EXECUTE format('DROP TABLE IF EXISTS %I.%I', d.sch, d.tok);
+    END IF;
+  END LOOP;
+END;
+$fn$;

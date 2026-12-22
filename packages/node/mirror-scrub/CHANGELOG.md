@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Opt-in keyed replacement (`--keyed <file.json> --key-fd <n>`, `pg_temp.mirror_keyed()`). Without `--keyed`, behaviour is unchanged.
+
 ## 0.2.0
 
 - `run` drops unreviewed tables, matviews and views (`DROP ... CASCADE`) instead of leaving them raw; the audit now runs inside the transaction and a residue rolls back (exit 20). New exit codes 12 (dropped) and 40 (`--dry-run`); 10 remains for `--on-unreviewed keep`.

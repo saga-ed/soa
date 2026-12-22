@@ -1,0 +1,6 @@
+{ "columns": [
+  { "table": "account", "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
+  { "table": "invite", "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
+  { "table": "account", "column": "device", "kind": "device", "normalise": [], "shape": "uuid" },
+  { "table": "account", "column": "contact", "kind": "contact", "normalise": ["lower"], "shape": "email" }
+] }

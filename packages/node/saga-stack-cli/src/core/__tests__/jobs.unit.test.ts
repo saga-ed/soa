@@ -38,6 +38,21 @@ const source = manifestJobSource();
 const sweep = findJob(source, 'ads-adm-api', 'attendance-sweep');
 
 describe('the job list', () => {
+  it.each(['attendance-sweep-plan', 'attendance-sweep', 'attendance-sweep-audit'])(
+    '%s carries the soa-env local row (it runs without `pnpm dev`)',
+    (id) => {
+      const plan = planJob({ job: findJob(source, 'ads-adm-api', id), ctx: ctx(), readSecret: SECRET });
+      expect(plan.env).toMatchObject({
+        SAGA_LOCAL: '1',
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
+      });
+    },
+  );
+
   it('the manifest carries the three attendance sweep passes on ads-adm-api, and programs-api’s two projection backfills', () => {
     const jobs = listJobs(source);
     expect(jobs.map((j) => `${j.service}/${j.id}`)).toEqual([

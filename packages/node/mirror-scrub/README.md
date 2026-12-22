@@ -125,14 +125,22 @@ mirror-scrub run --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql --keyed
 | `table`, `column` | plain identifiers; the table needs a primary key whose columns the view shows raw |
 | `kind` | domain string: the same value gets different tokens under different kinds |
 | `normalise` | required; any of `trim` (ASCII whitespace), `lower` (`pg_c_utf8`, Postgres 17+, UTF8); `[]` = exact |
-| `shape` | `text` (default, hex), `uuid` (required for uuid columns), `email` (`<hex>@example.invalid`) |
+| `shape` | `text` (default, hex), `uuid` (required for uuid columns; a version 8 UUID), `email` (`<hex>@example.invalid`) |
 | `length` | hex characters for `text` and `email`, 16..64, default 32 |
 | `optional` | `true` skips a missing table |
 
 All columns of one `kind` need the same `normalise`, `shape` and `length`, in every database that must match.
+A `citext` column needs `lower`.
 
-- **Key.** At least 32 bytes, read once from `--key-fd` by the Node driver (`lib/keyed.mjs`, `node` on
-  PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.
+**Joins.** An optional top-level `"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }]`
+(`[schema.]table.column`) lists joins that must survive. Each is counted on the source tables (under the
+declared normalisation) and again on what readers see; the run rolls back if the two pair counts differ.
+Only listed joins are measured, and only within one database.
+
+- **Key.** Exactly 64 hex characters, read once from `--key-fd` by the Node driver (`lib/keyed.mjs`,
+  `node` on PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.
+  A job that scrubs several databases should fetch the key once, by a pinned secret version id, and hand
+  the same bytes to every run. Each run logs `key fingerprint <16 hex>`, which must match across them.
 - **Tokens.** Loaded inside the scrub transaction into `<schema>.mirror_keyed_<hash>`, owned by the
   scrub role with no grants, keyed by the source row's primary key. The view reads them from there.
   A primary key column that is itself keyed, overridden, or neither allow-listed nor of an exempt type is
@@ -140,7 +148,8 @@ All columns of one `kind` need the same `normalise`, `shape` and `length`, in ev
 - **Copies.** A copy of a scrubbed database carries the token tables. Once its views are tables, run
   `psql -v ON_ERROR_STOP=1 -d <copy> -f sql/keyed-drop.sql` before granting anything on it.
 - **Fails closed** (exit 20, rolled back) if a declared column is missing, cannot hold its token, does
-  not show its tokens, or any kind is not 1:1 between normalised values and tokens. A 1:1 mapping keeps
+  not show its tokens, a token table is not locked, a listed join changes its pair count, or any kind is not
+  1:1 between normalised values and tokens. A 1:1 mapping keeps
   every distinct and join count among that kind's columns.
 - **Changing the key** changes every token at the next run; databases scrubbed with different keys no
   longer match each other.

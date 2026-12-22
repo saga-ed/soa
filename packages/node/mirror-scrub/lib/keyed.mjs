@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
 const DOMAIN = 'mirror-scrub.keyed.v1';
-const MIN_KEY_BYTES = 32;
+const KEY_FORMAT = /^[0-9a-fA-F]{64}$/;
 const BATCH_ROWS = 10_000;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
@@ -22,10 +22,12 @@ export function parseConfig(source) {
         throw new Error(`keyed config: ${msg}`);
     };
     if (!Array.isArray(doc?.columns) || doc.columns.length === 0) fail('"columns" must be a non-empty array');
-    if (Object.keys(doc).some((k) => k !== 'columns')) fail('only "columns" is allowed at the top level');
+    if (Object.keys(doc).some((k) => k !== 'columns' && k !== 'joins')) {
+        fail('only "columns" and "joins" are allowed at the top level');
+    }
     const seen = new Set();
     const kinds = new Map();
-    return doc.columns.map((raw, i) => {
+    const columns = doc.columns.map((raw, i) => {
         const at = `columns[${i}]`;
         const unknown = Object.keys(raw).filter((k) => !FIELDS.includes(k));
         if (unknown.length) fail(`${at}: unknown field(s) ${unknown.join(', ')}`);
@@ -51,8 +53,25 @@ export function parseConfig(source) {
         kinds.set(d.kind, form);
         return d;
     });
+    if (doc.joins !== undefined && !Array.isArray(doc.joins)) fail('"joins" must be an array');
+    const joins = (doc.joins ?? []).map((raw, i) => {
+        const side = (name) => {
+            const parts = typeof raw?.[name] === 'string' ? raw[name].split('.') : [];
+            if (parts.length === 2) parts.unshift('public');
+            if (parts.length !== 3 || !parts.every((p) => IDENT.test(p))) {
+                fail(`joins[${i}]: "${name}" must be [schema.]table.column`);
+            }
+            return { schema: parts[0], table: parts[1], column: parts[2] };
+        };
+        if (Object.keys(raw ?? {}).some((k) => k !== 'left' && k !== 'right')) {
+            fail(`joins[${i}]: only "left" and "right" are allowed`);
+        }
+        return { left: side('left'), right: side('right') };
+    });
+    return { columns, joins };
 }
 
+// The "uuid" shape is an RFC 9562 version 8 UUID: 122 bits of the MAC, not a random (v4) one.
 export function token(key, decl, value) {
     if (value.length === 0) return '';
     const mac = createHmac('sha256', key).update(`${DOMAIN}\0${decl.kind}\0`).update(value).digest();
@@ -74,11 +93,14 @@ const tokenTable = (d) =>
 function readKey(fd) {
     let key = readFileSync(fd);
     while (key.length && (key.at(-1) === 0x0a || key.at(-1) === 0x0d)) key = key.subarray(0, -1);
-    if (key.length < MIN_KEY_BYTES) throw new Error(`keyed: the key must be at least ${MIN_KEY_BYTES} bytes`);
+    if (!KEY_FORMAT.test(key.toString('latin1'))) throw new Error('keyed: the key must be exactly 64 hex characters');
     return key;
 }
 
-async function drive(decls, key, [command, ...args]) {
+// Identifies a key across runs; its input cannot collide with a token's.
+const fingerprint = (key) => createHmac('sha256', key).update(`${DOMAIN.replace('.v1', '')}.fingerprint.v1`).digest('hex').slice(0, 16);
+
+async function drive({ columns: decls, joins }, key, [command, ...args]) {
     const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] });
     const nonce = randomBytes(16).toString('hex');
     const begin = `BEGIN-${nonce}`;
@@ -141,6 +163,9 @@ async function drive(decls, key, [command, ...args]) {
                 send('\\.\n');
             } while (got.length === BATCH_ROWS);
         }
+        for (const [i, j] of joins.entries()) {
+            send(`SELECT pg_temp.mirror_keyed_join($k${nonce}$${JSON.stringify({ ...j, seq: i })}$k${nonce}$::jsonb);\n`);
+        }
         send('\\set keyed_loaded 1\n');
         child.stdin.end();
     };
@@ -160,10 +185,12 @@ async function main(argv) {
     const split = argv.indexOf('--');
     const [mode, ...opts] = split < 0 ? argv : argv.slice(0, split);
     const opt = (name) => (opts.includes(name) ? opts[opts.indexOf(name) + 1] : undefined);
-    const decls = parseConfig(readFileSync(opt('--config'), 'utf8'));
+    const config = parseConfig(readFileSync(opt('--config'), 'utf8'));
     if (mode === 'validate') return;
-    const key = opts.includes('--ephemeral-key') ? randomBytes(32) : readKey(Number(opt('--key-fd')));
-    await drive(decls, key, argv.slice(split + 1));
+    const ephemeral = opts.includes('--ephemeral-key');
+    const key = ephemeral ? randomBytes(32) : readKey(Number(opt('--key-fd')));
+    if (!ephemeral) process.stderr.write(`mirror-scrub: keyed: key fingerprint ${fingerprint(key)}\n`);
+    await drive(config, key, argv.slice(split + 1));
 }
 
 main(process.argv.slice(2)).catch((e) => {

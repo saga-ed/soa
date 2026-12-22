@@ -3,13 +3,22 @@
 --
 -- mirror_keyed(schema, table, column)  override expression for <db>.scrub.sql
 -- mirror_keyed_prepare / _export       driven by lib/keyed.mjs
--- mirror_keyed_verify()                raises unless views show the tokens and each kind maps 1:1
+-- mirror_keyed_join                    records a declared join for verify to count
+-- mirror_keyed_verify()                raises unless token tables are locked, views show the tokens,
+--                                      each kind maps 1:1 and each declared join keeps its pair count
 -- mirror_keyed_prune()                 drops token tables whose source table is gone
 
 CREATE TEMP TABLE IF NOT EXISTS mirror_keyed_decl (
   seq int PRIMARY KEY, sch text, tbl text, col text, kind text, norm jsonb, missing boolean,
   tok text, keys text[], key_types text[]
 );
+
+CREATE TEMP TABLE IF NOT EXISTS mirror_keyed_join_decl (seq int PRIMARY KEY, spec jsonb);
+
+CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_join(p jsonb)
+RETURNS void LANGUAGE sql AS $fn$
+  INSERT INTO pg_temp.mirror_keyed_join_decl VALUES ((p ->> 'seq')::int, p);
+$fn$;
 
 CREATE OR REPLACE FUNCTION pg_temp.mirror_keyed_table(p_schema text, p_table text, p_column text)
 RETURNS text LANGUAGE sql AS $fn$
@@ -85,6 +94,9 @@ BEGIN
     END IF;
   ELSIF NOT EXISTS (SELECT 1 FROM pg_type WHERE oid = v_type AND typname IN ('text', 'varchar', 'bpchar', 'citext')) THEN
     RAISE EXCEPTION 'mirror_keyed: % has a type that cannot hold a token', v_name;
+  END IF;
+  IF (SELECT typname FROM pg_type WHERE oid = v_type) = 'citext' AND NOT p -> 'normalise' ? 'lower' THEN
+    RAISE EXCEPTION 'mirror_keyed: % is citext and needs "lower" in normalise', v_name;
   END IF;
   v_need := CASE p ->> 'shape' WHEN 'uuid' THEN 36 WHEN 'email' THEN (p ->> 'length')::int + 16 ELSE (p ->> 'length')::int END;
   -- The view casts to the column type, which would silently truncate a longer token.
@@ -212,7 +224,20 @@ DECLARE
   v_raw bigint;
   v_tok bigint;
   v_both bigint;
+  j record;
+  v_side text;
+  v_rels text[];
+  v_norm jsonb;
+  v_counts bigint[];
+  v_name text;
 BEGIN
+  -- The scrub file runs after the token tables are created, so their locks are checked again.
+  FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing LOOP
+    IF NOT pg_temp.mirror_locked(format('%I.%I', d.sch, d.tok)::regclass) THEN
+      RAISE EXCEPTION 'mirror_keyed: %.% is not locked down', d.sch, d.tok;
+    END IF;
+  END LOOP;
+
   FOR d IN SELECT * FROM pg_temp.mirror_keyed_decl WHERE NOT missing ORDER BY seq LOOP
     v_view := to_regclass(format('%I.%I', d.sch, d.tbl));
     v_real := to_regclass(format('%I.%I', d.sch, d.tbl || '_real'));
@@ -256,6 +281,42 @@ BEGIN
       RAISE EXCEPTION 'mirror_keyed: kind %: % distinct value(s), % distinct token(s), % pair(s); not 1:1', k.kind, v_raw, v_tok, v_both;
     END IF;
     RAISE NOTICE 'mirror_keyed: kind %: % distinct value(s), 1:1', k.kind, v_raw;
+  END LOOP;
+
+  -- Pairs matched by each declared join: on the source tables before, on what readers see after.
+  FOR j IN SELECT * FROM pg_temp.mirror_keyed_join_decl ORDER BY seq LOOP
+    v_name := format('%s.%s.%s = %s.%s.%s', j.spec #>> '{left,schema}', j.spec #>> '{left,table}', j.spec #>> '{left,column}',
+      j.spec #>> '{right,schema}', j.spec #>> '{right,table}', j.spec #>> '{right,column}');
+    IF EXISTS (SELECT 1 FROM pg_temp.mirror_keyed_decl m, unnest(ARRAY['left', 'right']) s
+                WHERE m.missing AND m.sch = j.spec -> s ->> 'schema' AND m.tbl = j.spec -> s ->> 'table') THEN
+      RAISE NOTICE 'mirror_keyed: join %: skipped, an optional table is absent', v_name;
+      CONTINUE;
+    END IF;
+    SELECT coalesce(jsonb_agg(DISTINCT step), '[]') INTO v_norm
+      FROM pg_temp.mirror_keyed_decl m, jsonb_array_elements_text(m.norm) step, unnest(ARRAY['left', 'right']) s
+     WHERE m.sch = j.spec -> s ->> 'schema' AND m.tbl = j.spec -> s ->> 'table' AND m.col = j.spec -> s ->> 'column';
+    v_counts := '{}';
+    FOREACH v_side IN ARRAY ARRAY['before', 'after'] LOOP
+      IF v_side = 'before' AND EXISTS (SELECT 1 FROM unnest(ARRAY['left', 'right']) s
+           WHERE pg_temp.mirror_keyed_source(j.spec -> s ->> 'schema', j.spec -> s ->> 'table') IS NULL) THEN
+        RAISE EXCEPTION 'mirror_keyed: join %: a table does not exist', v_name;
+      END IF;
+      SELECT array_agg(format('SELECT %s COLLATE "C" AS v, count(*) AS n FROM %s WHERE %I IS NOT NULL GROUP BY 1',
+               CASE WHEN v_side = 'before' THEN pg_temp.mirror_keyed_norm(quote_ident(j.spec -> s ->> 'column'), v_norm)
+                    ELSE format('(%I)::text', j.spec -> s ->> 'column') END,
+               CASE WHEN v_side = 'before'
+                    THEN pg_temp.mirror_keyed_source(j.spec -> s ->> 'schema', j.spec -> s ->> 'table')::regclass::text
+                    ELSE format('%I.%I', j.spec -> s ->> 'schema', j.spec -> s ->> 'table') END,
+               j.spec -> s ->> 'column') ORDER BY i)
+        INTO v_rels FROM unnest(ARRAY['left', 'right']) WITH ORDINALITY u(s, i);
+      EXECUTE format('SELECT coalesce(sum(a.n * b.n), 0)::bigint FROM (%s) a JOIN (%s) b USING (v)', v_rels[1], v_rels[2])
+        INTO v_bad;
+      v_counts := v_counts || v_bad;
+    END LOOP;
+    IF v_counts[1] <> v_counts[2] THEN
+      RAISE EXCEPTION 'mirror_keyed: join %: % pair(s) before, % after', v_name, v_counts[1], v_counts[2];
+    END IF;
+    RAISE NOTICE 'mirror_keyed: join %: % pair(s) before, % after', v_name, v_counts[1], v_counts[2];
   END LOOP;
 END;
 $fn$;

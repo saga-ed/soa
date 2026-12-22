@@ -16,7 +16,7 @@ const read = (f: string) => readFileSync(path.join(fixture, f), 'utf8');
 const scrubFile = path.join(fixture, 'keyed.scrub.sql');
 const configFile = path.join(fixture, 'keyed.json');
 const image = process.env.MIRROR_SCRUB_PG_IMAGE ?? 'postgres:18';
-const KEY = 'fixture-key-0123456789abcdef-0123456789';
+const KEY = '0123456789abcdef'.repeat(4);
 
 let pg: StartedPostgreSqlContainer;
 let env: NodeJS.ProcessEnv;
@@ -145,7 +145,7 @@ describe('mirror-scrub keyed replacement', () => {
         const again = run(a.db, a.allow);
         expect(again.code, again.out).toBe(0);
         expect(column(a.db, q)).toEqual(first);
-        const other = 'another-key-0123456789abcdef-012345678';
+        const other = 'fedcba9876543210'.repeat(4);
         expect(run(b.db, b.allow, configFile, other).code).toBe(0);
         expect(column(b.db, q)).not.toEqual(first);
     });
@@ -203,7 +203,7 @@ describe('mirror-scrub keyed replacement', () => {
     it('rolls back with a short key and never echoes it', () => {
         const { db, allow } = freshDb();
         const r = run(db, allow, configFile, 'short-secret');
-        rolledBack(r, db, 'at least 32 bytes');
+        rolledBack(r, db, 'exactly 64 hex characters');
         expect(r.out).not.toContain('short-secret');
     });
 
@@ -301,6 +301,61 @@ describe('mirror-scrub keyed replacement', () => {
         expect(column(db, 'SELECT count(ref_code) FROM account')).toEqual(['300002']);
         expect(column(db, 'SELECT count(ref_code) FROM invite')).toEqual(['25004']);
     }, 240_000);
+
+    it.each([
+        ['63 hex characters', 'a'.repeat(63)],
+        ['64 characters that are not hex', 'g'.repeat(64)],
+        ['more than 64 hex characters', 'a'.repeat(66)],
+    ])('refuses a key of %s', (_name, key) => {
+        const { db, allow } = freshDb();
+        rolledBack(run(db, allow, configFile, key), db, 'exactly 64 hex characters');
+    });
+
+    it('logs a fingerprint that identifies the key without revealing it', () => {
+        const { db, allow } = freshDb();
+        const r = run(db, allow);
+        const print = createHmac('sha256', KEY).update('mirror-scrub.keyed.fingerprint.v1').digest('hex').slice(0, 16);
+        expect(r.out).toContain(`key fingerprint ${print}`);
+        expect(r.out).not.toContain(KEY);
+    });
+
+    const joinConfig = (db: string, change: (c: { columns: { kind: string }[] }) => void = () => {}) => {
+        const config = JSON.parse(read('keyed.json'));
+        config.joins = [{ left: 'invite.ref_code', right: 'public.account.ref_code' }];
+        change(config);
+        return file(`${db}.json`, JSON.stringify(config));
+    };
+
+    it('counts a declared join before and after', () => {
+        const { db, allow } = freshDb();
+        const r = run(db, allow, joinConfig(db));
+        expect(r.code, r.out).toBe(0);
+        expect(r.out).toContain('join public.invite.ref_code = public.account.ref_code: 2 pair(s) before, 2 after');
+    });
+
+    it('rolls back when a declared join loses pairs', () => {
+        const { db, allow } = freshDb();
+        const config = joinConfig(db, (c) => (c.columns[1]!.kind = 'other-ref'));
+        rolledBack(run(db, allow, config), db, '2 pair(s) before, 0 after');
+    });
+
+    it('rolls back a citext column declared without "lower"', () => {
+        const { db, allow } = freshDb('CREATE EXTENSION citext; ALTER TABLE account ALTER COLUMN contact TYPE citext');
+        const config = JSON.parse(read('keyed.json'));
+        config.columns[3].normalise = [];
+        rolledBack(run(db, allow, file(`${db}.json`, JSON.stringify(config))), db, 'needs "lower"');
+    });
+
+    it('rolls back when a token table is granted before commit', () => {
+        const { db, allow } = freshDb();
+        const scrub = file(
+            `${db}.scrub.sql`,
+            `${read('keyed.scrub.sql')}
+DO $g$ BEGIN EXECUTE format('GRANT SELECT ON public.%I TO mirror_check_ro', pg_temp.mirror_keyed_table('public', 'account', 'ref_code')); END $g$;
+`,
+        );
+        rolledBack(run(db, allow, configFile, KEY, [], scrub), db, 'is not locked down');
+    });
 
     it('check passes with a throwaway key', () => {
         const { db, allow } = freshDb();

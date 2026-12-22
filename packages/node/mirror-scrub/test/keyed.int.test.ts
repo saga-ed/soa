@@ -214,7 +214,7 @@ describe('mirror-scrub keyed replacement', () => {
         ['short length', { table: 'account', column: 'ref_code', kind: 'k', normalise: [], length: 8 }],
     ])('exits 2 on a config with %s', (_name, decl) => {
         const { db, allow } = freshDb();
-        const r = run(db, allow, file(`${db}.json`, JSON.stringify({ columns: [decl] })));
+        const r = run(db, allow, file(`${db}.json`, JSON.stringify({ columns: [{ noJoins: 'standalone', ...decl }] })));
         expect(r.code, r.out).toBe(2);
         expect(viewState(db)).toBe('r');
     });
@@ -355,6 +355,26 @@ DO $g$ BEGIN EXECUTE format('GRANT SELECT ON public.%I TO mirror_check_ro', pg_t
 `,
         );
         rolledBack(run(db, allow, configFile, KEY, [], scrub), db, 'is not locked down');
+    });
+
+    const edited = (db: string, change: (c: any) => void) => {
+        const config = JSON.parse(read('keyed.json'));
+        change(config);
+        return file(`${db}.json`, JSON.stringify(config));
+    };
+
+    it.each([
+        ['declares neither a join nor noJoins', (c: any) => delete c.columns[2].noJoins, 'columns[2]: public.account.device'],
+        ['is left out of every join', (c: any) => delete c.joins, 'columns[0]: public.account.ref_code'],
+        ['gives an empty reason', (c: any) => (c.columns[2].noJoins = '  '), '"noJoins" must be a written reason'],
+        ['declares noJoins and is joined', (c: any) => (c.columns[0].noJoins = 'standalone'), 'is in "joins" and also declares "noJoins"'],
+    ])('exits 2 before any load when a keyed column %s', (_name, change, message) => {
+        const { db, allow } = freshDb();
+        const r = run(db, allow, edited(db, change));
+        expect(r.code, r.out).toBe(2);
+        expect(r.out).toContain(message);
+        expect(viewState(db)).toBe('r');
+        expect(tokenTables(db)).toBe('0');
     });
 
     it('check passes with a throwaway key', () => {

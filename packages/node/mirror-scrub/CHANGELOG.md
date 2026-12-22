@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- Opt-in keyed replacement (`--keyed <file.json> --key-fd <n>`, `pg_temp.mirror_keyed()`). Without `--keyed`, behaviour is unchanged.
+- Opt-in keyed replacement (`--keyed <file.json> --key-fd <n>`, `pg_temp.mirror_keyed()`). Without `--keyed`, behaviour is unchanged. Every keyed column is a side of a declared join, or gives a `noJoins` reason.
 
 ## 0.2.0
 

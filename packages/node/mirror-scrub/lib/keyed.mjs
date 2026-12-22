@@ -12,7 +12,7 @@ const KEY_FORMAT = /^[0-9a-fA-F]{64}$/;
 const BATCH_ROWS = 10_000;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
-const FIELDS = ['schema', 'table', 'column', 'kind', 'normalise', 'shape', 'length', 'optional'];
+const FIELDS = ['schema', 'table', 'column', 'kind', 'normalise', 'shape', 'length', 'optional', 'noJoins'];
 const STEPS = ['trim', 'lower'];
 const SHAPES = ['text', 'uuid', 'email'];
 
@@ -43,6 +43,9 @@ export function parseConfig(source) {
         if (!Number.isInteger(d.length) || d.length < 16 || d.length > 64) fail(`${at}: "length" must be 16..64`);
         if (typeof d.optional !== 'boolean') fail(`${at}: "optional" must be a boolean`);
         d.normalise = STEPS.filter((s) => d.normalise.includes(s));
+        if (d.noJoins !== undefined && (typeof d.noJoins !== 'string' || !d.noJoins.trim())) {
+            fail(`${at}: "noJoins" must be a written reason`);
+        }
         const name = `${d.schema}.${d.table}.${d.column}`;
         if (seen.has(name)) fail(`${at}: ${name} is declared twice`);
         seen.add(name);
@@ -67,6 +70,13 @@ export function parseConfig(source) {
             fail(`joins[${i}]: only "left" and "right" are allowed`);
         }
         return { left: side('left'), right: side('right') };
+    });
+    const joined = new Set(joins.flatMap((j) => [j.left, j.right]).map((c) => `${c.schema}.${c.table}.${c.column}`));
+    columns.forEach((d, i) => {
+        const name = `${d.schema}.${d.table}.${d.column}`;
+        const at = `columns[${i}]: ${name}`;
+        if (d.noJoins === undefined && !joined.has(name)) fail(`${at} must be listed in "joins" or give a "noJoins" reason`);
+        if (d.noJoins !== undefined && joined.has(name)) fail(`${at} is in "joins" and also declares "noJoins"`);
     });
     return { columns, joins };
 }

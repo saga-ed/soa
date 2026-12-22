@@ -103,8 +103,10 @@ Without `--keyed` nothing here applies.
 { "columns": [
   { "table": "account", "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
   { "table": "invite",  "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
-  { "table": "account", "column": "device",   "kind": "device", "normalise": [], "shape": "uuid" }
-] }
+  { "table": "account", "column": "device",   "kind": "device", "normalise": [], "shape": "uuid",
+    "noJoins": "no other table holds a device" }
+],
+"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }] }
 ```
 
 In `<db>.scrub.sql`, override each declared column with the token lookup:
@@ -132,10 +134,16 @@ mirror-scrub run --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql --keyed
 All columns of one `kind` need the same `normalise`, `shape` and `length`, in every database that must match.
 A `citext` column needs `lower`.
 
-**Joins.** An optional top-level `"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }]`
-(`[schema.]table.column`) lists joins that must survive. Each is counted on the source tables (under the
-declared normalisation) and again on what readers see; the run rolls back if the two pair counts differ.
-Only listed joins are measured, and only within one database.
+**Joins.** Every keyed column declares its associations, one of two ways; a column that does neither is
+refused (exit 2) before anything is loaded.
+
+- List it as a side of an entry in the top-level `"joins"`:
+  `"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }]` (`[schema.]table.column`).
+- Or give the column `"noJoins": "<reason>"`, a written reason why nothing joins on it.
+
+A column cannot do both. Each listed join is counted on the source tables (under the declared
+normalisation) and again on what readers see, and a different pair count rolls back. Only listed joins
+are measured, and only within one database.
 
 - **Key.** Exactly 64 hex characters, read once from `--key-fd` by the Node driver (`lib/keyed.mjs`,
   `node` on PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.

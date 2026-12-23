@@ -85,13 +85,85 @@ Two files per database, shipped in the service's rules package:
 ```bash
 mirror-scrub run   --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql [--allow-absent]
                    [--dry-run] [--report-dir <dir>] [--exact-counts]
-                   [--on-unreviewed drop|keep --keep-until YYYY-MM-DD --keep-ref <ref>] [-- <psql args>]
-mirror-scrub check --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql [--matrix <file>] [-- <psql args>]
+                   [--on-unreviewed drop|keep --keep-until YYYY-MM-DD --keep-ref <ref>]
+                   [--keyed <db>.keyed.json --key-fd <n>] [-- <psql args>]
+mirror-scrub check --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql [--matrix <file>] [--keyed <file>] [-- <psql args>]
 mirror-scrub lint  <file>...
 ```
 
 Connection comes from `PG*` env vars and/or psql args after `--`; the first connection goes to
 `--maintenance-db` (default `postgres`).
+
+### Keyed replacement (opt-in)
+
+Replaces a column with HMAC-SHA256 tokens, so equal values stay equal across tables and databases.
+Without `--keyed` nothing here applies.
+
+```json
+{ "columns": [
+  { "table": "account", "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
+  { "table": "invite",  "column": "ref_code", "kind": "account-ref", "normalise": ["trim", "lower"] },
+  { "table": "account", "column": "device",   "kind": "device", "normalise": [], "shape": "uuid",
+    "noJoins": "no other table holds a device" }
+],
+"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }] }
+```
+
+In `<db>.scrub.sql`, override each declared column with the token lookup:
+
+```sql
+SELECT pg_temp.mirror_scrub('public', 'account', jsonb_build_object(
+  'ref_code', pg_temp.mirror_keyed('public', 'account', 'ref_code'),
+  'device',   pg_temp.mirror_keyed('public', 'account', 'device')));
+```
+
+```bash
+mirror-scrub run --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql --keyed <db>.keyed.json --key-fd 3 3< <(fetch-the-key)
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | default `public` |
+| `table`, `column` | plain identifiers; the table needs a primary key whose columns the view shows raw |
+| `kind` | domain string: the same value gets different tokens under different kinds |
+| `normalise` | required; any of `trim` (ASCII whitespace), `lower` (`pg_c_utf8`, Postgres 17+, UTF8); `[]` = exact |
+| `shape` | `text` (default, hex), `uuid` (required for uuid columns; a version 8 UUID), `email` (`<hex>@example.invalid`) |
+| `length` | hex characters for `text` and `email`, 16..64, default 32 |
+| `optional` | `true` skips a missing table |
+
+All columns of one `kind` need the same `normalise`, `shape` and `length`, in every database that must match.
+A `citext` column needs `lower`.
+
+**Joins.** Every keyed column declares its associations, one of two ways; a column that does neither is
+refused (exit 2) before anything is loaded.
+
+- List it as a side of an entry in the top-level `"joins"`:
+  `"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }]` (`[schema.]table.column`).
+- Or give the column `"noJoins": "<reason>"`, a written reason why nothing joins on it.
+
+A column cannot do both. Each listed join is counted on the source tables (under the declared
+normalisation) and again on what readers see, and a different pair count rolls back. Only listed joins
+are measured, and only within one database.
+
+- **Key.** Exactly 64 hex characters, read once from `--key-fd` by the Node driver (`lib/keyed.mjs`,
+  `node` on PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.
+  A job that scrubs several databases should fetch the key once, by a pinned secret version id, and hand
+  the same bytes to every run. Each run logs `key fingerprint <16 hex>`, which must match across them.
+- **Tokens.** Loaded inside the scrub transaction into `<schema>.mirror_keyed_<hash>`, owned by the
+  scrub role with no grants, keyed by the source row's primary key. The view reads them from there.
+  A primary key column that is itself keyed, overridden, or neither allow-listed nor of an exempt type is
+  refused. Rows are exported and loaded 10,000 at a time, so the driver's memory does not grow with a table.
+- **Copies.** A copy of a scrubbed database carries the token tables. Once its views are tables, run
+  `psql -v ON_ERROR_STOP=1 -d <copy> -f sql/keyed-drop.sql` before granting anything on it.
+- **Fails closed** (exit 20, rolled back) if a declared column is missing, cannot hold its token, does
+  not show its tokens, a token table is not locked, a listed join changes its pair count, or any kind is not
+  1:1 between normalised values and tokens. A 1:1 mapping keeps
+  every distinct and join count among that kind's columns.
+- **Changing the key** changes every token at the next run; databases scrubbed with different keys no
+  longer match each other.
+
+The new functions live in `sql/keyed-lib.sql` and need their own design review. No body in
+`mirror-scrub-lib.sql` changes.
 
 ### `run` exit codes (iac contract)
 

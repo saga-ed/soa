@@ -4,6 +4,7 @@
 -- Sentinel lines on stdout are the CLI's exit-code contract: MIRROR_SCRUB_COMMITTED / _DROPPED <n> /
 -- _UNREVIEWED <n> / _DRYRUN <n> / _RESIDUE <n> / _ABSENT, and the final verdict MIRROR_SCRUB_EXIT <code>.
 -- Also: report (sql/report-db.sql path).
+-- keyed (0|1); when 1, keyed_lib, and stdin is the command stream of lib/keyed.mjs.
 \set ON_ERROR_STOP on
 \set QUIET on
 \o /dev/null
@@ -11,16 +12,34 @@ SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'db') AS has_db \gset
 \if :has_db
 \connect :"db"
 \i :lib
+\if :keyed
+\i :keyed_lib
+\endif
 \i :allow
 SELECT pg_temp.mirror_expect_db(:'db');
 BEGIN;
+\if :keyed
+\set keyed_loaded 0
+\i -
+\o /dev/null
+\if :keyed_loaded
+\else
+DO $k$ BEGIN RAISE EXCEPTION 'mirror_keyed: the token load did not complete'; END $k$;
+\endif
+\endif
 \i :scrub
+\if :keyed
+SELECT pg_temp.mirror_keyed_verify();
+\endif
 SELECT pg_temp.mirror_plan(:exact = 1) AS n_planned \gset
 SELECT (:'mode' = 'drop')::int AS do_drop \gset
 \if :do_drop
 SELECT pg_temp.mirror_drop_unreviewed() AS n_dropped \gset
 \else
 \set n_dropped 0
+\endif
+\if :keyed
+SELECT pg_temp.mirror_keyed_prune();
 \endif
 SELECT pg_temp.mirror_audit() AS n_resid \gset
 SELECT (:dry = 1)::int AS is_dry, (:do_drop = 1 AND :n_resid > 0)::int AS must_rollback \gset

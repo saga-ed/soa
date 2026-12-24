@@ -70,6 +70,18 @@ describe('initRum', () => {
     expect(datadogRum.init).not.toHaveBeenCalled();
   });
 
+  it('passes beforeSend through to datadogRum.init', () => {
+    const beforeSend = vi.fn(() => true);
+    initRum({ service: 's', applicationId: 'a', clientToken: 'b', env: 'dev', version: '0', beforeSend });
+    expect(datadogRum.init).toHaveBeenCalledWith(expect.objectContaining({ beforeSend }));
+  });
+
+  it('leaves beforeSend unset when the caller gives none', () => {
+    initRum({ service: 's', applicationId: 'a', clientToken: 'b', env: 'dev', version: '0' });
+    const config = vi.mocked(datadogRum.init).mock.calls[0][0];
+    expect('beforeSend' in config).toBe(false);
+  });
+
   it('is idempotent — second call returns true without re-init', () => {
     initRum({ service: 's', applicationId: 'a', clientToken: 'b', env: 'dev', version: '0' });
     initRum({ service: 's', applicationId: 'a', clientToken: 'b', env: 'dev', version: '0' });

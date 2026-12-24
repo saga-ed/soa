@@ -36,6 +36,15 @@ export interface InitRumOptions {
   trackResources?: boolean;
   /** Default true. */
   trackLongTasks?: boolean;
+  /**
+   * Passed straight to `datadogRum.init`. Runs on every RUM event before it
+   * is sent; mutate the event to scrub it, return `false` to drop it. The
+   * place to enforce a PII rule that has to hold whatever the DOM looks like,
+   * e.g. replacing a click action name the SDK took from element text
+   * (`event._dd.action.name_source !== 'custom_attribute'`) for a user whose
+   * name must not leave the browser. Omitted = the SDK default (no hook).
+   */
+  beforeSend?: RumInitConfiguration['beforeSend'];
 }
 
 export interface RumUserPatch {
@@ -78,6 +87,7 @@ export function initRum(opts: InitRumOptions): boolean {
       trackLongTasks: opts.trackLongTasks ?? true,
       defaultPrivacyLevel: opts.defaultPrivacyLevel ?? 'mask',
       allowedTracingUrls: opts.allowedTracingUrls,
+      ...(opts.beforeSend ? { beforeSend: opts.beforeSend } : {}),
     });
     initialized = true;
     service = opts.service;

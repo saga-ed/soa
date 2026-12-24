@@ -13,7 +13,8 @@ export interface LaneViolation {
         | 'ses'
         | 'partner-egress'
         | 'aws-account'
-        | 'amqp-vhost';
+        | 'amqp-vhost'
+        | 'arn-account';
     message: string;
 }
 
@@ -66,6 +67,9 @@ const HOST_VAR_RE = /^(PGHOST|(POSTGRES|PG|REDIS|MONGO|MONGODB|RABBITMQ|AMQP)_?[
 const ANY_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/((?:(?![a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'`<>\\])*)/gi;
 const BARE_HOST_VAR_RE = /(HOST|HOSTNAME|DOMAIN|ENDPOINT)$/i;
 const PARTNER_VAR_RES = [/^CLEVER_/i, /PARTNER.*WEBHOOK|WEBHOOK.*URL/i];
+
+// Account-less ARNs (arn:aws:s3:::bucket) carry no account id and are not checked.
+const ARN_ACCOUNT_RE = /\barn:aws[a-z-]*:[a-z0-9*-]+:[a-z0-9*-]*:(\d{12}):/gi;
 
 const AMQP_URL_RE = /\bamqps?:\/\/[^\s]*/gi;
 
@@ -251,6 +255,12 @@ export function checkLaneSafety(env: Env, opts: LaneGuardOptions = {}): LaneViol
                 if (isProdHost(host)) {
                     v.push({ check: 'prod-host', message: `${name} has a ${m[1]!.toLowerCase()}:// URL with prod-matching host "${host}"` });
                 }
+            }
+        }
+
+        for (const m of value.matchAll(ARN_ACCOUNT_RE)) {
+            if (!allowed.includes(m[1]!)) {
+                v.push({ check: 'arn-account', message: `${name} has an ARN in an account that is not in the allowed set for LANE=${lane}` });
             }
         }
 

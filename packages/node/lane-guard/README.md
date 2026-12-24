@@ -41,8 +41,14 @@ assertLaneSafe(process.env, { accountId });
 | `prod-public-host` | any host equal to or under a prod public apex (default `saga.org`, `sagaops.org`) in a URL of any scheme in any env value, or in a bare-host value of a var named `*HOST`, `*HOSTNAME`, `*DOMAIN` or `*ENDPOINT`. See [Prod public hosts](#prod-public-hosts-030). |
 | `prod-bucket` | S3 bucket matching `prodBucketPatterns` (default: a `prod`/`production` name segment), from `s3://`/`s3a://`/`s3n://` URLs, `arn:aws*:s3:::` ARNs and S3 HTTPS URLs in any value, or bare names (optionally followed by `/path`) in a var whose name contains `BUCKET` and does not end in `_ENV`, `_STAGE`, `_PREFIX`, `_REGION`, `_PATH`, `_PARAM` or `_PARAM_NAME`. Applies in every account. |
 | `amqp-vhost` | `LANE=twin` only: any `amqp(s)://` URL in env whose percent-decoded vhost is empty, `/`, undecodable, or lacks the lane name (`twin`) as a delimited token (case-insensitive; `/twin`, `/authz-twin` pass; `/dev`, `/twinkle` fail). No path = default vhost `/` = fail. Override only via `opts.amqpVhostPattern` (never env); `/` and empty always fail. No AMQP URL = pass. |
+| `arn-account` | any env value containing an ARN with a 12-digit account id (`arn:aws*:<svc>:<region>:<acct>:`) not in `allowedAccountIds`, e.g. a prod KMS signing-key ARN. Account-less ARNs (`arn:aws:s3:::bucket`) are not checked. |
 | `ses` | `MAIL_PROVIDER=ses` or any non-empty `MAIL_SES_*` (no sandbox signal is defined yet) |
 | `partner-egress` | non-empty `CLEVER_*`, `*PARTNER*WEBHOOK*`, or `*WEBHOOK*URL*` |
+
+### 0.5.0
+
+- `arn-account` check: an env ARN whose account is outside `allowedAccountIds` fails boot. Lanes passing cross-account ARNs (e.g. a prod KMS key) now fail.
+- TypeScript consumers with an exhaustive `switch` on `LaneViolation['check']` need a new case.
 
 ### 0.4.0
 

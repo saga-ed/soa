@@ -7801,13 +7801,33 @@
       "examples": [
         "<%= config.bin %> <%= command.id %> --only scheduling-api,sessions-api --dry-run",
         "<%= config.bin %> <%= command.id %> --only scheduling-api,sessions-api",
-        "<%= config.bin %> <%= command.id %> --seed roster --login"
+        "<%= config.bin %> <%= command.id %> --seed roster --login",
+        "<%= config.bin %> <%= command.id %> --for example-web --dry-run",
+        "<%= config.bin %> <%= command.id %> --for example-web --via example-api --allow-missing"
       ],
       "flags": {
+        "allow-missing": {
+          "allowNo": false,
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: start the rest when a closure member has nothing ss can start, and list those members at the end (default: refuse, exit 20)",
+          "name": "allow-missing",
+          "type": "boolean"
+        },
         "allow-primary": {
           "allowNo": false,
           "description": "M13-B escape hatch: let a --set entry point a BUILDABLE repo at the primary $DEV checkout (prep will build your live working copy — tenet 4 says use a clean worktree; the preflight normally refuses).",
           "name": "allow-primary",
+          "type": "boolean"
+        },
+        "browser": {
+          "allowNo": true,
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: browser links out of a front-end target (default on; --no-browser never follows them)",
+          "name": "browser",
           "type": "boolean"
         },
         "coach": {
@@ -7838,11 +7858,65 @@
           "name": "fleek",
           "type": "option"
         },
+        "for": {
+          "description": "start what these systems need according to the service-mesh manifest (`ss mesh build`): the closure `ss mesh closure` prints, mapped to ss services and the stand-ins ss runs, and EXACTLY that (ss's own closure adds nothing). A member ss cannot start refuses the run (exit 20) unless --allow-missing. Repeatable or comma-separated; ss names or manifest member ids. Not with --only/--with/--workspace/--sandbox.",
+          "exclusive": [
+            "only",
+            "with",
+            "workspace",
+            "sandbox"
+          ],
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "for",
+          "type": "option"
+        },
         "forbid-foreign": {
           "allowNo": false,
           "description": "hard-error (instead of warn) when the bring-up ADOPTS an already-up process this CLI did not launch (no pidfile — env unverifiable).",
           "hidden": true,
           "name": "forbid-foreign",
+          "type": "boolean"
+        },
+        "gaps": {
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: the mesh tool's gaps file (default: mesh-gaps.json beside the manifest)",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "gaps",
+          "type": "option"
+        },
+        "include-all-envs": {
+          "allowNo": false,
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: also follow links whose manifest envs lack dev",
+          "name": "include-all-envs",
+          "type": "boolean"
+        },
+        "include-conditional": {
+          "allowNo": false,
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: follow links the manifest marks conditional",
+          "name": "include-conditional",
+          "type": "boolean"
+        },
+        "isolate": {
+          "allowNo": false,
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: the targets alone (as `ss mesh closure --isolate`)",
+          "exclusive": [
+            "via",
+            "without"
+          ],
+          "name": "isolate",
           "type": "boolean"
         },
         "janus": {
@@ -7857,6 +7931,16 @@
           "description": "log in the default persona (dev@saga.org) after launch (NATIVE — mints the headless cookie jar + best-effort opens the vendored browser-login.mjs, no up.sh); use `stack login <email>` to override.",
           "name": "login",
           "type": "boolean"
+        },
+        "manifest": {
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: the mesh.json to read instead of <state-dir>/mesh/mesh.json",
+          "hasDynamicHelp": false,
+          "multiple": false,
+          "name": "manifest",
+          "type": "option"
         },
         "mesh-manifest": {
           "allowNo": true,
@@ -8030,6 +8114,16 @@
           "name": "tunnel",
           "type": "boolean"
         },
+        "via": {
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: keep only what passes through these systems (as `ss mesh closure --via`)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "via",
+          "type": "option"
+        },
         "vishnu": {
           "description": "override path to the vishnu repo checkout",
           "hasDynamicHelp": false,
@@ -8054,6 +8148,16 @@
             "staff-admin",
             "janus-mock"
           ],
+          "type": "option"
+        },
+        "without": {
+          "dependsOn": [
+            "for"
+          ],
+          "description": "--for: drop these systems and what only they pull in (as `ss mesh closure --without`)",
+          "hasDynamicHelp": false,
+          "multiple": true,
+          "name": "without",
           "type": "option"
         },
         "wootmath": {

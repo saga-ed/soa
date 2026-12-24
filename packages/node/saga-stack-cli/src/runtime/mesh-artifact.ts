@@ -96,6 +96,16 @@ export const MESH_CLOSURE_EXIT = {
   usage: 2,
 } as const;
 
+/**
+ * Exit codes of `ss stack up --for` before anything starts: the closure's (a manifest
+ * or target problem exits exactly as `ss mesh closure`), plus one of its own.
+ */
+export const STACK_UP_FOR_EXIT = {
+  ...MESH_CLOSURE_EXIT,
+  /** A closure member maps to nothing ss can start, and `--allow-missing` was not given (also from `--dry-run`, which says it would refuse). */
+  missing: 20,
+} as const;
+
 /** The tool flag a non-strict build passes: skip and list absent / out-of-step repositories. */
 export const MESH_ALLOW_PARTIAL = '--allow-partial';
 

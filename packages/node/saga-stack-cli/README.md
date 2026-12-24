@@ -54,7 +54,7 @@ plus tab-completion work at every level.
 
 | Command | What it does |
 | --- | --- |
-| **`up`** | Bring the stack up. `--only a,b` / `--with <bundle>` boots the minimal dependency **closure** natively (prep → provision → migrate → launch → seed); bare full-stack wraps `up.sh`. `--slot N` runs an isolated concurrent instance. `--dry-run` prints the plan. |
+| **`up`** | Bring the stack up. `--only a,b` / `--with <bundle>` boots the minimal dependency **closure** natively (prep → provision → migrate → launch → seed); bare full-stack wraps `up.sh`. `--slot N` runs an isolated concurrent instance. `--dry-run` prints the plan. `--for <target…>` instead starts what the **mesh manifest** says the targets need (the `mesh closure` set, mapped to ss services and the stand-ins ss runs, never re-expanded; refuses with exit 20 on a member ss cannot start unless `--allow-missing`) — see [docs/mesh-manifest.md](docs/mesh-manifest.md#starting-what-a-target-needs-ss-stack-up---for). |
 | **`down`** | Stop the stack (`--mesh` also tears the mesh down). Native + slot-safe at `--slot N`. |
 | **`status`** | Per-service health, probing manifest-derived endpoints (native, read-only, never exits non-zero). `--only` scopes it. |
 | **`verify`** | Native health gate — exits non-zero if a required service is down. `--only` scopes to a closure; `--tolerate` allows named services down; `--full` delegates the deep data + git-posture checks to `verify.sh`. |

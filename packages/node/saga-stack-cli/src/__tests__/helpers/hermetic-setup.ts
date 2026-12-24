@@ -71,7 +71,7 @@ vi.mock('../../runtime/claim.js', async (importOriginal) => {
   return {
     ...real,
     makeClaimWriter: (deps?: Parameters<typeof real.makeClaimWriter>[0]) =>
-      deps === undefined ? { write: async (): Promise<void> => {} } : real.makeClaimWriter(deps),
+      deps === undefined ? { write: async (): Promise<void> => {}, recordLaunchFor: async (): Promise<void> => {} } : real.makeClaimWriter(deps),
   };
 });
 

@@ -622,6 +622,10 @@ describe('ARN account', () => {
         expect(arnViolations({ B: `x=1,${kms(PROD)};y=2` })).toHaveLength(1);
     });
 
+    it('rejects a wildcard-region ARN pattern', () => {
+        expect(arnViolations({ A: `arn:aws:kms:*:${PROD}:key/*` })).toHaveLength(1);
+    });
+
     it('fires once per offending ARN', () => {
         expect(arnViolations({ A: kms(PROD), B: kms(DEV), C: kms('111111111111') })).toHaveLength(2);
     });

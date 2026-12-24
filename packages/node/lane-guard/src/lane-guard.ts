@@ -69,7 +69,7 @@ const BARE_HOST_VAR_RE = /(HOST|HOSTNAME|DOMAIN|ENDPOINT)$/i;
 const PARTNER_VAR_RES = [/^CLEVER_/i, /PARTNER.*WEBHOOK|WEBHOOK.*URL/i];
 
 // Account-less ARNs (arn:aws:s3:::bucket) carry no account id and are not checked.
-const ARN_ACCOUNT_RE = /\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:(\d{12}):/gi;
+const ARN_ACCOUNT_RE = /\barn:aws[a-z-]*:[a-z0-9*-]+:[a-z0-9*-]*:(\d{12}):/gi;
 
 const AMQP_URL_RE = /\bamqps?:\/\/[^\s]*/gi;
 

@@ -12,9 +12,17 @@ const KEY_FORMAT = /^[0-9a-fA-F]{64}$/;
 const BATCH_ROWS = 10_000;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
-const FIELDS = ['schema', 'table', 'column', 'kind', 'normalise', 'shape', 'length', 'optional', 'noJoins'];
+const FIELDS = ['schema', 'table', 'column', 'kind', 'normalise', 'shape', 'length', 'optional', 'noJoins', 'crossDatabase'];
 const STEPS = ['trim', 'lower'];
 const SHAPES = ['text', 'uuid', 'email'];
+const DATABASE = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/;
+
+function parseColumn(value) {
+    const parts = typeof value === 'string' ? value.split('.') : [];
+    if (parts.length === 2) parts.unshift('public');
+    if (parts.length !== 3 || !parts.every((p) => IDENT.test(p))) return null;
+    return { schema: parts[0], table: parts[1], column: parts[2] };
+}
 
 export function parseConfig(source) {
     const doc = JSON.parse(source);
@@ -46,6 +54,19 @@ export function parseConfig(source) {
         if (d.noJoins !== undefined && (typeof d.noJoins !== 'string' || !d.noJoins.trim())) {
             fail(`${at}: "noJoins" must be a written reason`);
         }
+        if (d.crossDatabase !== undefined) {
+            if (!Array.isArray(d.crossDatabase) || d.crossDatabase.length === 0) {
+                fail(`${at}: "crossDatabase" must be a non-empty array`);
+            }
+            if (d.noJoins !== undefined) fail(`${at}: "noJoins" and "crossDatabase" cannot both be given`);
+            d.crossDatabase = d.crossDatabase.map((raw) => {
+                const other = parseColumn(raw?.column);
+                if (!other || !DATABASE.test(raw.database ?? '') || Object.keys(raw).length !== 2) {
+                    fail(`${at}: each "crossDatabase" entry needs "database" and "column" ([schema.]table.column)`);
+                }
+                return { database: raw.database, column: `${other.schema}.${other.table}.${other.column}` };
+            });
+        }
         const name = `${d.schema}.${d.table}.${d.column}`;
         if (seen.has(name)) fail(`${at}: ${name} is declared twice`);
         seen.add(name);
@@ -58,24 +79,23 @@ export function parseConfig(source) {
     });
     if (doc.joins !== undefined && !Array.isArray(doc.joins)) fail('"joins" must be an array');
     const joins = (doc.joins ?? []).map((raw, i) => {
-        const side = (name) => {
-            const parts = typeof raw?.[name] === 'string' ? raw[name].split('.') : [];
-            if (parts.length === 2) parts.unshift('public');
-            if (parts.length !== 3 || !parts.every((p) => IDENT.test(p))) {
-                fail(`joins[${i}]: "${name}" must be [schema.]table.column`);
-            }
-            return { schema: parts[0], table: parts[1], column: parts[2] };
-        };
+        const side = (name) => parseColumn(raw?.[name]) ?? fail(`joins[${i}]: "${name}" must be [schema.]table.column`);
         if (Object.keys(raw ?? {}).some((k) => k !== 'left' && k !== 'right')) {
             fail(`joins[${i}]: only "left" and "right" are allowed`);
         }
-        return { left: side('left'), right: side('right') };
+        const join = { left: side('left'), right: side('right') };
+        if (['schema', 'table', 'column'].every((f) => join.left[f] === join.right[f])) {
+            fail(`joins[${i}]: "left" and "right" must be two different columns`);
+        }
+        return join;
     });
     const joined = new Set(joins.flatMap((j) => [j.left, j.right]).map((c) => `${c.schema}.${c.table}.${c.column}`));
     columns.forEach((d, i) => {
         const name = `${d.schema}.${d.table}.${d.column}`;
         const at = `columns[${i}]: ${name}`;
-        if (d.noJoins === undefined && !joined.has(name)) fail(`${at} must be listed in "joins" or give a "noJoins" reason`);
+        if (d.noJoins === undefined && d.crossDatabase === undefined && !joined.has(name)) {
+            fail(`${at} must be listed in "joins", declare "crossDatabase" or give a "noJoins" reason`);
+        }
         if (d.noJoins !== undefined && joined.has(name)) fail(`${at} is in "joins" and also declares "noJoins"`);
     });
     return { columns, joins };

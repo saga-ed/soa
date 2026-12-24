@@ -1,6 +1,10 @@
 /**
- * `saga-stack mesh status` — where a stack's or slot's service-mesh manifest
- * artifact is, when it was built, and from which checkouts (soa#605).
+ * `saga-stack mesh status` — which service-mesh manifest the readers (`ss mesh
+ * diff`, `ss mesh closure`) would use (the pulled package at a version, the local
+ * build, or a path), its age and coverage; then where the stack's or slot's local
+ * build artifact is, when it was built, and from which checkouts (soa#605).
+ *
+ * Never fetches: the package side reports only what is cached.
  *
  * Reads only ss's own `ss-mesh-build.json` beside the artifact (never the
  * manifest itself) and each recorded checkout's current HEAD, so it can say
@@ -16,11 +20,21 @@ import { join } from 'node:path';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import { deriveInstance } from '../../core/derive-instance.js';
+import { meshSourceFlag } from '../../mesh-build.js';
 import { MESH_OUTPUT_FILES, meshArtifactDir, meshPartialLine, readMeshProvenance } from '../../runtime/mesh-artifact.js';
+import {
+  MESH_PACKAGE_OLD_DAYS,
+  MeshPackageCache,
+  ageDays,
+  makeRealMeshPackageFetcher,
+  meshSourceLine,
+  resolveMeshManifest,
+} from '../../runtime/mesh-package.js';
+import type { MeshSourceChoice } from '../../runtime/mesh-package.js';
 
 export default class MeshStatus extends BaseCommand {
   static description =
-    "Show where a stack's or slot's service-mesh manifest artifact is, when it was built, from which checkouts, and whether any checkout has moved since (read-only).";
+    "Show which service-mesh manifest `ss mesh diff`/`closure` would read (the pulled package and its version, age and coverage, or the local build), then where the stack's or slot's local build is, when it was built, from which checkouts, and whether any checkout has moved since (read-only; never fetches).";
 
   static examples = [
     '<%= config.bin %> <%= command.id %> --slot 3',
@@ -30,6 +44,7 @@ export default class MeshStatus extends BaseCommand {
   static flags = {
     ...BaseCommand.baseFlags,
     out: Flags.string({ description: 'the artifact dir to report on instead of <state-dir>/mesh' }),
+    source: meshSourceFlag,
   };
 
   protected slotAware(): boolean {
@@ -47,8 +62,37 @@ export default class MeshStatus extends BaseCommand {
     const outDir = flags.out ?? meshArtifactDir(stateDir);
     const p = readMeshProvenance(outDir);
 
+    // Which manifest a reader would use now, resolved exactly as they do but with no fetch.
+    const now = new Date();
+    const cache = MeshPackageCache.fromEnv();
+    const resolved = await resolveMeshManifest({
+      out: flags.out,
+      localBuild: join(meshArtifactDir(stateDir), 'mesh.json'),
+      source: flags.source as MeshSourceChoice,
+      cache,
+      fetcher: makeRealMeshPackageFetcher(),
+      fetch: false,
+      noManifestExit: 0,
+    });
+    const age = resolved.kind === 'package' ? ageDays(resolved.entry.meta.generated_at, now) : null;
+    const old = age !== null && age > MESH_PACKAGE_OLD_DAYS;
+    const source =
+      resolved.kind === 'package'
+        ? { kind: 'package', path: resolved.path, name: resolved.entry.name, version: resolved.entry.version, generatedAt: resolved.entry.meta.generated_at, ageDays: age, old, coverage: resolved.entry.meta.coverage, reposRead: resolved.entry.meta.repos_read, toolsCommit: resolved.entry.meta.tools_commit, pulledAt: cache.current()?.pulledAt ?? null }
+        : resolved.kind === 'none'
+          ? { kind: 'none', message: resolved.message }
+          : { kind: resolved.kind, path: resolved.path, ...(resolved.kind === 'build' && resolved.note ? { note: resolved.note } : {}) };
+    const sourceLines =
+      resolved.kind === 'none'
+        ? [`readers use: nothing (${resolved.message})`]
+        : [
+            `readers use: ${meshSourceLine(resolved, now)}`,
+            ...(old ? [`  older than ${MESH_PACKAGE_OLD_DAYS} days: \`ss mesh pull\` fetches the latest`] : []),
+            ...(resolved.kind === 'build' && resolved.note ? [`  note: ${resolved.note}`] : []),
+          ];
+
     if (p === null) {
-      this.emit(flags, { state: 'absent', outDir }, [`no mesh manifest at ${outDir} — build one with \`ss mesh build\``]);
+      this.emit(flags, { state: 'absent', outDir, source }, [...sourceLines, `local build: none at ${outDir} — build one with \`ss mesh build\``]);
       return;
     }
 
@@ -65,8 +109,9 @@ export default class MeshStatus extends BaseCommand {
 
     this.emit(
       flags,
-      { state, outDir, coverage: p.coverage ?? null, builtAt: p.builtAt, strict: p.strict, exitCode: p.exitCode, countsLine: p.countsLine, findings: p.findings, files, tools: p.tools, slot: p.slot, set: p.set, repos, skipped: p.skipped },
+      { state, outDir, source, coverage: p.coverage ?? null, builtAt: p.builtAt, strict: p.strict, exitCode: p.exitCode, countsLine: p.countsLine, findings: p.findings, files, tools: p.tools, slot: p.slot, set: p.set, repos, skipped: p.skipped },
       [
+        ...sourceLines,
         `mesh manifest: ${state} — ${outDir}`,
         `built:  ${p.builtAt}${p.strict ? ' (--strict)' : ''}, tool exit ${p.exitCode}${p.set ? `, set '${p.set}'` : ''}`,
         ...(p.countsLine ? [`counts: ${p.countsLine}`] : []),

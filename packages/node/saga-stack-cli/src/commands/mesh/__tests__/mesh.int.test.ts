@@ -258,7 +258,10 @@ describe('ss mesh build — partial builds (--allow-partial)', () => {
 describe('ss mesh status', () => {
   it('absent before a build', async () => {
     expect(await run(MeshStatus, ['--state-dir', state, '--output-json', ...repoArgv])).toBe(0);
-    expect(JSON.parse(out.join('\n'))).toEqual({ state: 'absent', outDir: join(state, 'mesh') });
+    const s = JSON.parse(out.join('\n'));
+    expect(s).toMatchObject({ state: 'absent', outDir: join(state, 'mesh'), source: { kind: 'build', path: join(state, 'mesh', 'mesh.json') } });
+    // nothing pulled (the suite's cache is empty): readers fall back to the local build, and say why
+    expect(s.source.note).toMatch(/mesh package: @saga-ed\/mesh-manifest@latest is not cached \(ss mesh pull fetches it\)/);
   });
 
   it('built, then stale once a recorded checkout moves', async () => {
@@ -272,7 +275,8 @@ describe('ss mesh status', () => {
     heads[join(work, 'repos', 'sds')] = '3'.repeat(40);
     out = [];
     await run(MeshStatus, ['--state-dir', state, ...repoArgv]);
-    expect(out[0]).toBe(`mesh manifest: stale — ${join(state, 'mesh')}`);
+    expect(out[0]).toBe(`readers use: local build ${join(state, 'mesh', 'mesh.json')}`);
+    expect(out).toContain(`mesh manifest: stale — ${join(state, 'mesh')}`);
     expect(out.join('\n')).toMatch(/sds\s+feature-x @ 222222222222 → now 333333333333 \(moved\)/);
   });
 });

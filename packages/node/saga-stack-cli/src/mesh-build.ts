@@ -25,6 +25,8 @@ import {
   runMeshBuild,
   writeMeshProvenance,
 } from './runtime/mesh-artifact.js';
+import { MESH_SOURCE_CHOICES, MESH_SOURCE_ENV, MeshPackageCache, makeRealMeshPackageFetcher, meshSourceLine, resolveMeshManifest } from './runtime/mesh-package.js';
+import type { MeshManifestSource, MeshSourceChoice } from './runtime/mesh-package.js';
 import type {
   MeshBuildOutcome,
   MeshCheckout,
@@ -127,4 +129,39 @@ export function meshBuiltLine(r: Extract<MeshBuildResult, { kind: 'built' }>): s
   }
   if (r.outcome.countsLine) return `${r.outcome.countsLine} (tool exit ${r.outcome.code})`;
   return `mesh build failed (tool exit ${r.outcome.code}${r.outcome.lastLine ? `: ${r.outcome.lastLine}` : ''})`;
+}
+
+/** `--source` for the manifest readers (`mesh diff`, `mesh closure`, `mesh status`). */
+export const meshSourceFlag = Flags.string({
+  options: [...MESH_SOURCE_CHOICES],
+  default: 'auto',
+  env: MESH_SOURCE_ENV,
+  description:
+    'which manifest to read when neither --manifest nor --out is given: auto (the pulled package, else the local build), package (only the pulled package; fetched when not cached) or build (only the local build `ss mesh build` wrote). Default: $SAGA_STACK_MESH_SOURCE, else auto',
+});
+
+/**
+ * The manifest a reader uses: `--manifest`, `--out`, then the pulled package (cached
+ * versions need no network), then the slot's local build. Says on stderr which one,
+ * and why when it fell back to the local build. `none` only under `--source package`.
+ */
+export async function resolveReaderManifest(opts: {
+  flags: { manifest?: string; out?: string; source?: string };
+  localBuild: string;
+  noManifestExit: number;
+  stderr: (line: string) => void;
+}): Promise<MeshManifestSource> {
+  const source = await resolveMeshManifest({
+    manifest: opts.flags.manifest,
+    out: opts.flags.out,
+    localBuild: opts.localBuild,
+    source: (opts.flags.source ?? 'auto') as MeshSourceChoice,
+    cache: MeshPackageCache.fromEnv(),
+    fetcher: makeRealMeshPackageFetcher(),
+    fetch: true,
+    noManifestExit: opts.noManifestExit,
+  });
+  if (source.kind === 'package') opts.stderr(`mesh manifest: ${meshSourceLine(source, new Date())}`);
+  if ((source.kind === 'package' || source.kind === 'build') && source.note) opts.stderr(`note: ${source.note}`);
+  return source;
 }

@@ -42,7 +42,7 @@ import { composeSeedPlan } from '../../core/seed/compose-seed-plan.js';
 import { SEED_SCENARIO_NAMES, SeedDatasetError, seedStepLabel } from '../../core/seed/datasets.js';
 import type { SeedScenarioName, SystemSeedDataset } from '../../core/seed/datasets.js';
 import type { SeedAddOn, SeedPlan, SeedProfile, SeedSelection } from '../../core/seed/types.js';
-import { makeStackApi } from '../../stack-api.js';
+import { makeStackApi, seedNoteLines } from '../../stack-api.js';
 
 /** Parse repeatable `--dataset <system>=<name>` values (validated against the manifest). */
 export function parseDatasetFlags(
@@ -209,12 +209,14 @@ export default class StackSeed extends BaseCommand {
         offline: seeded.ran.offline,
         online: seeded.ran.online,
         skipped: seeded.skipped.map((s) => ({ id: s.id, reason: s.reason })),
+        ...(seeded.warnings ? { warnings: seeded.warnings } : {}),
         ...(seeded.failed ? { failed: seeded.failed } : {}),
       },
       [
         `native seed (profile ${profile}${addOns.length ? `, add-ons ${addOns.join(', ')}` : ''}):`,
         `seed offline: ${seeded.ran.offline.join(', ') || '(none)'}`,
         `seed online:  ${seeded.ran.online.join(', ') || '(none)'}`,
+        ...seedNoteLines(seeded),
         seeded.ok ? 'seed: OK' : `seed: FAILED at ${seeded.failed}`,
       ],
     );

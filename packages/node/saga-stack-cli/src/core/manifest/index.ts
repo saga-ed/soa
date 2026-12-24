@@ -7,6 +7,7 @@
  */
 
 import { DATABASES } from './databases.js';
+import { JOBS } from './jobs.js';
 import { MESH } from './mesh.js';
 import { SERVICES } from './services.js';
 import type { DatabaseDef, DbId, Manifest, MeshDef, MeshId, ServiceDef, ServiceId } from './types.js';
@@ -16,6 +17,8 @@ export type {
   DbId,
   DepKind,
   Engine,
+  JobArgDef,
+  JobDef,
   Lane,
   LaneTemplates,
   Manifest,
@@ -24,10 +27,12 @@ export type {
   MigrateSpec,
   RepoKey,
   SeedStepRef,
+  ServiceBind,
   ServiceDef,
   ServiceId,
 } from './types.js';
 export { DATABASES } from './databases.js';
+export { JOBS } from './jobs.js';
 export { MESH } from './mesh.js';
 export { SERVICES } from './services.js';
 
@@ -45,6 +50,7 @@ export const manifest: Manifest = deepFreeze({
   services: SERVICES,
   databases: DATABASES,
   mesh: MESH,
+  jobs: JOBS,
 });
 
 /** Look up a service by id; throws on an unknown id (the union makes that a compile error for literals). */

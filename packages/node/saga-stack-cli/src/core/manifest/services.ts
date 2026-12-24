@@ -55,10 +55,18 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // iam-api genuinely needs redis (lockout / rate-limit / JWT+refresh stores).
     // In mesh[] so a partial `--only iam-api` closure brings redis up; the
     // launch.env below points it at the slot's redis (base 6379 at slot 0).
-    mesh: ['postgres', 'redis'],
+    mesh: ['postgres', 'redis', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
       env: {
+        NODE_ENV: 'development',
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         PORT: '${IAM_PORT}',
         // soa-env R4 (local) capability keys; the service refuses to boot without them.
         DB_CREDENTIAL_SOURCE: 'static',
@@ -89,6 +97,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // and expands to the exact legacy literals at slot 0 (byte-identity).
         DATABASE_URL: '${IAM_DB_URL}',
         PII_DATABASE_URL: '${IAM_PII_DB_URL}',
+        // Same deterministic synthetic-only keys used by the IAM seed profile.
+        PII_CRYPTO_PIIDEKHEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        PII_CRYPTO_PIIHMACKEYHEX: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+        PII_CRYPTO_PIIDEKVERSION: '1',
         // Same class, third instance: iam-api's OutboxRelay reads RABBITMQ_URL
         // with a $ROSTERING/.env.local fallback baking LITERAL :5672 — so at
         // slot > 0 iam.* events published to slot 0's broker while the slot's
@@ -189,6 +201,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sis',
     isFrontend: false,
     optional: false,
+    // soa#605: sis-api binds the mock service verifier under the switch, and
+    // refuses to boot with it unless it is given the loopback listen address —
+    // see authz-api's `adoptEnv` / `bind` notes. A checkout without the mock
+    // reads neither key (docs/service-identity.md, "Compatibility").
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   /**
    * rostering authz-api — the tRPC capabilities/values service (soa#402).
@@ -232,12 +250,13 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['authz_local'],
-    // iam-api is BOTH an s2s edge (authz-api fetches its JWKS to verify the
+    // iam-api is BOTH a synchronous edge (authz-api fetches its JWKS to verify the
     // relayed cookie) and an event source (the iam.* projection over rabbitmq
-    // fills authz_local's projection tables). Declared `s2s` because that is the
-    // synchronous, request-path coupling; the async edge is covered by `mesh`.
+    // fills authz_local's projection tables). Declared `url`: `s2s` means "this
+    // service SENDS its service identity to that one" (core/service-identity.ts),
+    // and authz-api's only iam-api call forwards the staff cookie.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 's2s' },
+    depKinds: { 'iam-api': 'url' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -284,7 +303,17 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // already had authz-api up, presenting as "the CORS fix didn't work".
     // Fingerprinting the key refuses the stale process instead. One-time
     // "stop and re-run" cost, same as iam-api/saga-dash/ads-adm-api paid.
-    adoptEnv: ['CORS_ORIGIN'],
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): an authz-api started without the
+    // switch still refuses every service-only call, and one started with it must
+    // not be adopted into a tunnelled stack — fingerprinted for both reasons.
+    // SAGA_LOCAL_BIND_HOST (soa#605): a process started with the mock switch but
+    // without the loopback bind listens on every interface — never adopted.
+    adoptEnv: ['CORS_ORIGIN', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: authz-api binds the mock service verifier, so it MUST
+    // listen on loopback whenever the switch is on. `ss` sets SAGA_LOCAL_BIND_HOST;
+    // the service has to honour it (main's `app.listen(port)` does not — see
+    // docs/service-identity.md, "Listen address").
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'programs-api': {
     id: 'programs-api',
@@ -294,12 +323,22 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     portEnvVar: 'PORT',
     healthPath: '/health',
     databases: ['programs'],
+    // `s2s`: programs-api calls iam-api's `service.*` surface with its own
+    // service identity. Its authz-api `authz.check` call is not modelled: it is
+    // inert unless AUTHZ_CHECK_MODES turns it on.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
       env: {
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         NODE_ENV: 'development',
         // soa-env R4 (local) capability keys; the service refuses to boot without them.
         DB_CREDENTIAL_SOURCE: 'static',
@@ -349,7 +388,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // `adoptEnv ⊇ tunnelOverlay() rewrite set` invariant test.
     // Same one-time "stop the process and re-run" cost iam-api/saga-dash
     // already pay for processes stamped by an older CLI.
-    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST'],
+    // SAGA_LOCAL_SERVICE_IDENTITY (soa#605): see authz-api's adoptEnv note.
+    adoptEnv: ['CORS_ORIGIN', 'JANUS_LOGIN_HOST', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    // soa#605 listen address: see authz-api's `bind` note.
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'scheduling-api': {
     id: 'scheduling-api',
@@ -365,6 +407,13 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     launch: {
       cmd: 'pnpm dev',
       env: {
+        EVENT_STATS_ENABLED: 'true',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: '${EVENT_STATS_DEPLOYMENT}',
+        EVENT_STATS_BROKER: '${EVENT_STATS_BROKER}',
+        EVENT_STATS_VHOST: '/',
+        EVENT_STATS_REVISION: 'working-tree',
+        EVENT_STATS_INTERVAL_MS: '5000',
         NODE_ENV: 'development',
         // soa-env R4 (local) capability keys; the service refuses to boot without them.
         DB_CREDENTIAL_SOURCE: 'static',
@@ -439,6 +488,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'sessions',
     isFrontend: false,
     optional: false,
+    // soa#605: a mock binder — see sis-api's note.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
   },
   'content-api': {
     id: 'content-api',
@@ -491,12 +543,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // surveys_api_local: the Student Surveys sector's OWN database (sds#495),
     // hosted in this process but never sharing ads_adm's schema.
     databases: ['ads_adm_local', 'ledger_local', 'surveys_api_local'],
-    // programs-api: ads-adm resolves program display NAMES from it (`programs.get`,
-    // a publicProcedure → 'url', not 's2s' like sessions-api's service-gated reads).
-    // sessions-api projects no display strings, so the occurrence wire's programName
-    // is only the programId echo; ads-adm resolves names itself (sds#275).
-    dependsOn: ['iam-api', 'sessions-api', 'programs-api'],
-    depKinds: { 'iam-api': 'url', 'sessions-api': 's2s', 'programs-api': 'url' },
+    // Every edge is `s2s`: each of these calls carries ads-adm-api's service identity.
+    dependsOn: ['iam-api', 'sessions-api', 'programs-api', 'authz-api'],
+    depKinds: { 'iam-api': 's2s', 'sessions-api': 's2s', 'programs-api': 's2s', 'authz-api': 's2s' },
     mesh: ['postgres', 'rabbitmq'],
     launch: {
       cmd: 'pnpm dev',
@@ -506,6 +555,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       // the tokens expand to exactly the old literals (byte-identity holds).
       env: {
         ADS_ADM_SCHEDULE_PROVIDER: 'program-hub',
+        // soa-env R4 (local) capability keys; `run-job` runs `dist/bin` without `pnpm dev`.
+        DB_CREDENTIAL_SOURCE: 'static',
+        DB_TLS: 'off',
+        FAIL_FAST: 'false',
+        TELEMETRY_ENV: 'local',
+        PERMISSIVE_AUTHZ: 'false',
         // Session layer resolves via program-hub's sessions-api (sds e693d82).
         // Without this the DI default falls back to the legacy program-hub
         // provider whose saga_api `ars` bridge is retired and never runs in
@@ -525,6 +580,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         SESSIONS_API_CLIENT_BASEURL: 'http://localhost:${SESSIONS_PORT}',
         PROGRAMS_API_CLIENT_BASEURL: 'http://localhost:${PROGRAMS_PORT}',
         IAM_API_CLIENT_BASEURL: '${IAM_URL}/trpc',
+        // authz-api ORIGIN (the client appends /trpc). Its code default is a
+        // LITERAL http://localhost:3200, so an unset var at slot > 0 dials slot
+        // 0's authz-api.
+        AUTHZ_API_CLIENT_BASEURL: 'http://localhost:${AUTHZ_PORT}',
         IAM_API_URL: '${IAM_URL}',
         // Same iss iam-api stamps — see programs-api's JWT_ISSUER note. Was the
         // prod literal, which 401'd once iam began minting ${IAM_ISSUER} (58d58e4).
@@ -570,7 +629,47 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'ADM_ALLOW_ROSTER_MODE_OVERRIDE',
       'ADS_ADM_SESSION_DATA_PROVIDER',
       'ADS_ADM_MOCK_SESSION_DATA_ENABLED',
+      // soa#605: a process launched before this key existed dials slot 0's authz-api.
+      'AUTHZ_API_CLIENT_BASEURL',
+      // soa#605: a mock binder — see sis-api's note.
+      'SAGA_LOCAL_SERVICE_IDENTITY',
+      'SAGA_LOCAL_BIND_HOST',
     ],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+  },
+  vishnu: {
+    id: 'vishnu',
+    repo: 'VISHNU',
+    subpath: 'apps/web/vishnu',
+    port: 8930,
+    portEnvVar: null,
+    healthPath: '/api/health',
+    databases: ['vishnu'],
+    dependsOn: [],
+    depKinds: {},
+    mesh: ['postgres', 'rabbitmq'],
+    launch: {
+      cmd: 'pnpm dev --strictPort',
+      env: {
+        VISHNU_MODE: 'synthetic',
+        VISHNU_DATABASE_URL: '${VISHNU_DB_URL}',
+        RABBITMQ_URL: '${MESH_MQ}',
+        EVENT_STATS_ENVIRONMENT: 'synthetic',
+        EVENT_STATS_DEPLOYMENT: 'slot-${VISHNU_SLOT}',
+        EVENT_STATS_BROKER: 'soa-s${VISHNU_SLOT}',
+        EVENT_STATS_VHOST: '/',
+        VISHNU_SLOT: '${VISHNU_SLOT}',
+        VISHNU_STATE_DIR: '${VISHNU_STATE_DIR}',
+        VISHNU_SOA_ROOT: '${VISHNU_SOA_ROOT}',
+      },
+    },
+    seed: [],
+    lane: lanes(8930, 'vishnu'),
+    tunnelSlug: 'vishnu',
+    isFrontend: true,
+    optional: true,
+    adoptEnv: ['VISHNU_MODE', 'VISHNU_SLOT', 'VISHNU_SOA_ROOT', 'VISHNU_STATE_DIR'],
+    bind: { kind: 'loopback', by: 'the repo dev script (vite dev --host 127.0.0.1)' },
   },
   'saga-dash': {
     id: 'saga-dash',
@@ -635,6 +734,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // mode's env (soa#305 pattern, like iam-api's JWT_ISSUER; same one-time
     // "stop and re-run" cost for a dash launched by an older CLI with no stamp).
     adoptEnv: ['DASH_CONFIG_LOCAL_JSON'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'connect-api': {
     id: 'connect-api',
@@ -775,6 +875,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       'VITE_DASHBOARD_URL',
       'VITE_SURVEYS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'rtsm-api': {
     id: 'rtsm-api',
@@ -818,8 +919,10 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // coach-api mounts /health at the app ROOT (not under its /coach/v1 basepath).
     healthPath: '/health',
     databases: ['coach_api'],
+    // `s2s`: coach-api calls iam-api's `service.*` procedures with its own
+    // service identity.
     dependsOn: ['iam-api'],
-    depKinds: { 'iam-api': 'url' },
+    depKinds: { 'iam-api': 's2s' },
     // SINGLE-STORE: coach_api pg only (via `databases`). Mongo is RETIRED — coach's
     // curriculum read path is Postgres now (PostgresContentReadStore over
     // content_release), coach-api carries no mongo dependency and reads no MONGO_*
@@ -947,6 +1050,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
       // "one key added" rather than a wholesale reshuffle.
       'PUBLIC_PROGRAMS_API_URL',
     ],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   'transcripts-api': {
     id: 'transcripts-api',
@@ -980,6 +1084,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'transcripts',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'insights-api': {
     id: 'insights-api',
@@ -1013,6 +1123,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'insights',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'chat-api': {
     id: 'chat-api',
@@ -1046,6 +1162,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     tunnelSlug: 'chat',
     isFrontend: false,
     optional: true,
+    // soa#605: a mock binder — see sis-api's note. `callerAllowlistEnv` is its own
+    // caller allow-list, filled from the service-identity links declared into it
+    // (none today: left unset). Fingerprinted so another list is not adopted.
+    adoptEnv: ['SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST', 'INGEST_CLIENT_IDS'],
+    bind: { kind: 'env', key: 'SAGA_LOCAL_BIND_HOST' },
+    callerAllowlistEnv: 'INGEST_CLIENT_IDS',
   },
   'authz-sync': {
     id: 'authz-sync',
@@ -1235,6 +1357,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     // process instead (one-time "stop and re-run"), which is precisely the
     // mixed-stack condition BFF_URL exists to prevent.
     adoptEnv: ['BFF_URL'],
+    bind: { kind: 'loopback', by: 'vite default (server.host unset: localhost)' },
   },
   // ── janus mock signer (local janus_session issuer) ──────────────────────
   // Ephemeral EdDSA JWKS signer for local dev: mints REAL, verifiable
@@ -1297,6 +1420,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: false,
     optional: true,
     adoptEnv: ['AP_AUTH_MODE', 'DATABASE_URL', 'RABBITMQ_URL', 'AP_ORIGINS'],
+    bind: { kind: 'loopback', by: 'launch env AP_HOST=127.0.0.1' },
   },
   'ap-dash': {
     id: 'ap-dash',
@@ -1319,6 +1443,7 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: true,
     optional: true,
     adoptEnv: ['AP_API_TARGET'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
   },
   'ap-student': {
     id: 'ap-student',
@@ -1341,5 +1466,6 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
     isFrontend: true,
     optional: true,
     adoptEnv: ['AP_API_TARGET', 'VITE_AP_API_ENABLED'],
+    bind: { kind: 'loopback', by: 'launch line (vite --host 127.0.0.1)' },
   },
 };

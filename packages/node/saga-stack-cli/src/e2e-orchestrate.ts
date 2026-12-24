@@ -58,6 +58,8 @@ import { healthProbes } from './core/probe-plan.js';
 import type { Lane } from './core/manifest/index.js';
 import type { ScriptPlan } from './core/flag-map.js';
 import type { Runtime, StackApi } from './stack-api.js';
+import type { SlotSecretStore } from './runtime/slot-secret.js';
+import type { MockExposureProbe } from './runtime/service-identity.js';
 import {
   buildRepoEnv,
   loadFlowsFrom,
@@ -206,6 +208,31 @@ export interface StackSeams {
   prepDbGenerateScan?: (repoRoot: string) => string[];
   repoDirExists?: (dir: string) => boolean;
   skipPrep?: boolean;
+  /**
+   * The per-slot sessions read secret store (qboard#967) — `getSlotSecretStore()`.
+   * REQUIRED: `stack up` wires the same store, and a runtime built without it
+   * stamps a different adopt contract on sessions-api and its readers, so each
+   * path would refuse the services the other launched.
+   */
+  slotSecretStore: SlotSecretStore;
+  /**
+   * Is the tunnel attached to this slot's processes (soa#605) —
+   * `this.tunnelAttached(profile.slot)`. REQUIRED so no launch path can leave the
+   * mock service verifier switch on behind a running tunnel by omission.
+   */
+  tunnelAttached: boolean;
+  /**
+   * The post-launch exposure check for services that bind the mock verifier
+   * (soa#605) — `this.getMockExposureProbe()`. REQUIRED so no launch path can
+   * leave a mock-verifying process listening beyond loopback by omission.
+   */
+  mockExposure: MockExposureProbe;
+  /**
+   * Is the tunnel attached NOW (soa#605) — `() => this.tunnelAttached(profile.slot)`.
+   * Asked after each launch wave so a tunnel that attached mid-launch undoes the
+   * mock binders this launch started. Optional only for unit fakes.
+   */
+  tunnelAttachedNow?: () => boolean;
 }
 
 /**
@@ -264,10 +291,10 @@ export function buildStackContext(
   // CRDT/realtime reaches THIS slot's rtsm, not slot 0's. `e2e run` assembles the
   // runtime HERE (not via BaseCommand.buildRuntime — the flagged duplication), so the
   // generation must be mirrored. Best-effort: a null keeps the vendored fleet.
+  const stateDir = (flags['state-dir'] as string | undefined) ?? profile.stateDir;
   let rtsmFleetPath: string | undefined;
   if (profile.slot > 0) {
     const rtsmPort = profile.portOverrides['rtsm-api'];
-    const stateDir = (flags['state-dir'] as string | undefined) ?? profile.stateDir;
     if (rtsmPort !== undefined) {
       rtsmFleetPath =
         generateSlotFleetConfig({
@@ -280,6 +307,9 @@ export function buildStackContext(
   // Thread the slot's port-override map + mesh offset (byte-identical base context
   // at slot 0 — `deriveInstance` guarantees slot-0 overrides resolve the defaults).
   const launchContext = defaultLaunchContext({
+    stateDir,
+    // soa#605: a running frpc makes this a tunnelled launch, flag or no flag.
+    tunnelAttached: seams.tunnelAttached,
     repoRoots,
     vendorDir,
     portOverrides: profile.portOverrides,
@@ -300,6 +330,11 @@ export function buildStackContext(
   const runtime: Runtime = {
     lane: 'stack',
     launchContext,
+    // qboard#967: the SAME lazy seam `BaseCommand.buildNativeRuntime` wires.
+    sessionsReadSecret: () => seams.slotSecretStore(stateDir),
+    // soa#605: the SAME exposure check `BaseCommand.buildNativeRuntime` wires.
+    mockExposure: seams.mockExposure,
+    ...(seams.tunnelAttachedNow ? { tunnelAttachedNow: seams.tunnelAttachedNow } : {}),
     soaRoot: repoRoots.SOA,
     sagaDashRoot: repoRoots.SAGA_DASH,
     launcher: seams.launcher,
@@ -1117,7 +1152,7 @@ export async function executeResolvedFlow(
         deps.log(`==> up: ${union.length} service(s) [${union.join(', ')}] (prerequisite union)`);
         const up = await deps.api.up(union);
         if (!up.ok) {
-          throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}`);
+          throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}${up.failedReason ? ` — ${up.failedReason}` : ''}`);
         }
         restoredDates = await restoreCheckpoint(prereqWithCheckpoint, deps, opts, prereqServices, m);
         deps.log(
@@ -1193,7 +1228,7 @@ export async function executeResolvedFlow(
     deps.log(`==> up: ${services.length} service(s) [${services.join(', ')}]`);
     const up = await deps.api.up(services);
     if (!up.ok) {
-      throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}`);
+      throw new FlowExecError(`native bring-up failed${up.failedAt ? ` at ${up.failedAt}` : ''}${up.failedReason ? ` — ${up.failedReason}` : ''}`);
     }
 
     // #221 coach-deferral (d): honour `up`'s repo-absent skips downstream — the

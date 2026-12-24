@@ -189,6 +189,16 @@ export function logFilePath(stateDir: string, id: string): string {
   return join(stateDir, `${id}.log`);
 }
 
+/**
+ * The exact command that stops the stack recorded under `stateDir`: the slot's
+ * own `--slot N` for a default slot dir, else `--state-dir <dir>`.
+ */
+export function downCommand(stateDir: string): string {
+  if (/^\/tmp\/sds-synthetic\/?$/.test(stateDir)) return 'ss stack down';
+  const slot = /^\/tmp\/sds-synthetic-s(\d+)\/?$/.exec(stateDir)?.[1];
+  return slot !== undefined ? `ss stack down --slot ${slot}` : `ss stack down --state-dir ${stateDir}`;
+}
+
 /** Path to a service's adopt-contract fingerprint under the state dir (soa#305). */
 export function contractFilePath(stateDir: string, id: string): string {
   return join(stateDir, `${id}.env-contract`);
@@ -292,7 +302,10 @@ export function makeRealLauncher(deps: RealLauncherDeps = {}): ServiceLauncher {
             return {
               id: spec.id,
               ok: false,
-              reason: `already up but its launch-env contract can't be verified — refusing to adopt a possibly-drifted process. Expected ${expected}, recorded ${recorded ?? '(none)'}. Stop the foreign process and re-run so this CLI relaunches it with the stamp.`,
+              reason:
+                `already up but its launch-env contract can't be verified — refusing to adopt a possibly-drifted process. Expected ${expected}, recorded ${recorded ?? '(none)'}. ` +
+                `Run \`${downCommand(stateDir)}\`, then re-run this command so it relaunches the stack with the stamp. ` +
+                '(Right after upgrading ss this happens once per running stack: a newer ss stamps more keys than the one that launched it.)',
             };
           }
         }
@@ -430,6 +443,13 @@ export interface StopServiceResult {
  * dir's pids and NO real process/fs is touched.
  */
 export interface StopServicesDeps {
+  /**
+   * Stop ONLY these service ids' recorded processes; every other pidfile under
+   * the dir is left untouched (not read, not signalled, not removed). Absent ⇒
+   * every pidfile. For a per-service restart in a slot whose other services
+   * must keep running.
+   */
+  only?: readonly string[];
   /** List filenames under the state dir. Default `fs.readdirSync`; `[]` when the dir is absent. */
   listDir?: (dir: string) => string[];
   /** Read a pid file's contents. Default `fs.readFileSync`; `null` when absent. */
@@ -535,8 +555,10 @@ export async function stopServices(
   const attempts = Math.max(1, Math.ceil(graceMs / pollIntervalMs));
 
   // Sorted for a deterministic teardown/report order (fs.readdir order is undefined).
+  const only = deps.only === undefined ? undefined : new Set(deps.only);
   const pidFiles = listDir(stateDir)
     .filter((f) => f.endsWith('.pid'))
+    .filter((f) => only === undefined || only.has(f.slice(0, -'.pid'.length)))
     .sort();
 
   const results: StopServiceResult[] = [];
@@ -630,5 +652,8 @@ export async function stopServices(
   return results;
 }
 
-/** A bound native service-stopper: stop everything recorded under one state dir. */
-export type ServiceStopper = (stateDir: string) => Promise<StopServiceResult[]>;
+/**
+ * A bound native service-stopper: stop everything recorded under one state dir —
+ * or, given `only`, just those service ids' recorded processes.
+ */
+export type ServiceStopper = (stateDir: string, only?: readonly string[]) => Promise<StopServiceResult[]>;

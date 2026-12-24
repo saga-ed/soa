@@ -182,6 +182,11 @@ beforeEach(async () => {
     BaseCommand.prototype as unknown as { getRepoDirCheck: () => (dir: string) => boolean },
     'getRepoDirCheck',
   ).mockReturnValue(() => true);
+  // `status` reads the slot's launch record: never the real slot state dir here.
+  vi.spyOn(
+    BaseCommand.prototype as unknown as { getClaimReader: () => { read: () => null } },
+    'getClaimReader',
+  ).mockReturnValue({ read: () => null });
   out = [];
   // Capture (and suppress) the commands' emitted lines. oclif's `this.log` does
   // not route through process.stdout.write, so we spy the inherited `log` on the
@@ -199,6 +204,18 @@ afterEach(() => {
 });
 
 describe('stack status — native, manifest-derived, read-only', () => {
+  it('probes an explicitly selected Vishnu without a bundle flag', async () => {
+    await StackStatus.run(['--only', 'vishnu', ...WS], config);
+    expect(probed).toEqual(['http://localhost:8930/api/health']);
+  });
+
+  it('fails verify when explicitly selected Vishnu is unavailable', async () => {
+    installProber(['http://localhost:8930/api/health']);
+    await expect(StackVerify.run(['--only', 'vishnu', ...WS], config))
+      .rejects.toMatchObject({ oclif: { exit: 1 } });
+    expect(probed).toEqual(['http://localhost:8930/api/health']);
+  });
+
   it('probes every non-optional service INCLUDING content-api :3009 (the closed gap)', async () => {
     await StackStatus.run([...WS], config);
     expect(probed).toContain(CONTENT_URL);

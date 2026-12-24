@@ -510,6 +510,7 @@ and **[worktree-sets.md](./worktree-sets.md)**.
 | `ss set create\|rm\|list\|show\|check` + `--set <name>` | Named worktree sets: create/tear-down a worktree+branch+slot binding, then run `up`/`e2e run`/… against it | [worktree-sets](./worktree-sets.md) |
 | `ss stack overlay\|bootstrap\|login\|tunnel` | Integration workflows (in-flight PRs, one-command bring-up, personas, sharing) | [integration](./integration.md) |
 | `ss stack cold-start [--dry-run] [--all-docker]` | Clean slate: docker wipe (`down -v`) → repos to main → clean build → `.env` → up → verify (destructive; slot-0) | [cold-start](./cold-start.md) |
+| `ss stack jobs` / `run-job <service> <job> [--slot N]` | List / run once a service's short-lived task (e.g. the attendance sweep) in a slot that is up, with the service's env | [jobs](./jobs.md) |
 | `ss stack down [--mesh] [--slot N]` | Stop the stack natively | [slots](./slots.md) |
 
 ---
@@ -521,6 +522,7 @@ and **[worktree-sets.md](./worktree-sets.md)**.
 - **[slots.md](./slots.md)** — `--slot N`: multiple isolated stacks on one box
 - **[worktree-sets.md](./worktree-sets.md)** — `--set <name>`: named repo→worktree maps on slots (parallel dev contexts, per-worktree flows, build-collision guard)
 - **[verify.md](./verify.md)** — the health / data / source-posture checks (and what fails vs warns)
+- **[jobs.md](./jobs.md)** — `stack run-job`: run a service's scheduled task once in a slot, with the service's env
 - **[snapshots.md](./snapshots.md)** — store/restore DB fixtures instead of re-seeding
 - **[e2e.md](./e2e.md)** — flows-as-data, `e2e run`/`list`/`traces`
 - **[develop.md](./develop.md)** — `develop <app>`: concierge stacks that set up + hand off a running app (`develop connect`)

@@ -35,7 +35,7 @@ process.on('SIGTERM', () => drain.startDraining()); // then stop accepting work 
 
 ## Deep readiness (0.2.0, soa#517)
 
-Declare dependencies once; the same probe set drives boot self-test, `/health/ready` (cache only) and `/health/deep`. Design and semantics: [docs/deep-readiness.md](docs/deep-readiness.md).
+Declare dependencies once; the same probe set drives boot self-test, `/health/ready` (cache only) and `/health/deep`. Design and semantics: [docs/deep-readiness.md](docs/deep-readiness.md). Adopting in a service: [docs/adoption-runbook.md](docs/adoption-runbook.md).
 
 ```ts
 const dr = createDeepReadiness({
@@ -53,6 +53,13 @@ mountDeepReadiness(app, dr);
 await dr.boot(); // READINESS_BOOT=block|warn|open
 dr.start();
 ```
+
+### 0.5.0 (soa#578) — broker outage helper
+
+- `rabbitDependency({ connection, isConsuming?, budgetMs?, now?, name?, boot? })` returns two declarations for `createDeepReadiness`, structurally typed against soa-rabbitmq's `ConnectionManager` (`isConnected`, `disconnectedSince`, `reconnectGaveUp`, optional `reconnectBudgetMs`):
+  - `rabbitmq` (`scope: 'shared'`): fails while the broker is down. After first success that is `degraded` (200).
+  - `rabbitmq-task` (`scope: 'task'`): fails when the reconnect gave up, the outage exceeded the budget (default: the manager's, else 15 min), or the broker is up but `isConsuming()` is false: `not_ready` (503).
+  - Before the first successful probe any failure is still 503 (`starting`). Additive; 0.4.x exports are unchanged.
 
 ### 0.4.0 (soa#504) — fresh-connection probe
 

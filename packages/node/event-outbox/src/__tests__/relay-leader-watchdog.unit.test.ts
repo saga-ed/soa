@@ -53,14 +53,14 @@ function makePool(lockState: { locked: boolean }) {
     return { connect: vi.fn(async () => makeClient(lockState)) };
 }
 
-// A connectionManager whose newChannel() always rejects — the "dead channel
+// A connectionManager whose newConfirmChannel() always rejects — the "dead channel
 // that never recovers" scenario from the spec. drainBatch()'s very first
 // line (`ensureChannel()`) then throws on every tick, without ever touching
 // a second pg client, which is all the failure-streak tests need.
 function makeDeadChannelConnectionManager() {
     return {
         ensureConnected: vi.fn(async () => {}),
-        newChannel: vi.fn(async () => {
+        newConfirmChannel: vi.fn(async () => {
             throw new Error('channel dead');
         }),
     };
@@ -174,11 +174,14 @@ describe('OutboxRelay stale-leader watchdog', () => {
         const channel = {
             on: vi.fn(),
             assertExchange: vi.fn(async () => {}),
-            publish: vi.fn(() => true),
+            publish: vi.fn((_e: string, _k: string, _c: Buffer, _o: unknown, cb?: (err: Error | null) => void) => {
+                cb?.(null);
+                return true;
+            }),
         };
         const connectionManager = {
             ensureConnected: vi.fn(async () => {}),
-            newChannel: vi.fn(async () => channel),
+            newConfirmChannel: vi.fn(async () => channel),
         };
         let connectCalls = 0;
         const fatalErr = Object.assign(new Error('permission denied'), { code: '42501' });

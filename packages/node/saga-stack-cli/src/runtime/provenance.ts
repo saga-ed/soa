@@ -33,6 +33,9 @@ import {
 import { foreignCheckTargets, type PortListener } from '../core/foreign-procs.js';
 import type { Manifest, ServiceId } from '../core/manifest/index.js';
 import { makeRealForeignIo, type ForeignIo } from './foreign-procs.js';
+import type { CheckoutState } from '../core/launch-provenance.js';
+import { hasTrackedChanges } from './git.js';
+import { resolveHeadSha } from './prep-stamp.js';
 
 /** Options for {@link Provenance.assess}. */
 export interface AssessProvenanceOptions {
@@ -215,5 +218,58 @@ export function makeRealProvenance(
 
       return classifyProvenance(targets, listeners, origins, expectedRoots, refMovedAt);
     },
+  };
+}
+
+/**
+ * The checkout-state seam `stack status` uses to judge staleness against the
+ * slot's launch record: HEAD, branch, dirty flag and last HEAD movement of the
+ * checkout a running service is serving from. Read-only by construction.
+ */
+export interface CheckoutProbe {
+  /** The checkout's state now; every field folds to `null` when unreadable. NEVER throws. */
+  state(root: string): Promise<CheckoutState>;
+  /** Canonical form of a path (realpath), the input on any failure. */
+  canonical(path: string): string;
+}
+
+/** The branch named by a checkout's HEAD, `''` when detached, `null` when unreadable. */
+export function branchOf(root: string): string | null {
+  const gitDir = gitDirOf(root);
+  if (gitDir === null) return null;
+  try {
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
+    return head.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : '';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Production `CheckoutProbe`. HEAD and branch are read from the git dir with no
+ * spawn; the dirty flag is `git status` with `--no-optional-locks`, so a status
+ * check never rewrites anyone's index, and `--untracked-files=no`, the same
+ * tracked-changes rule the claim writer records at launch.
+ */
+export function makeRealCheckoutProbe(io: ProvenanceIo = makeRealProvenanceIo()): CheckoutProbe {
+  return {
+    async state(root: string): Promise<CheckoutState> {
+      const sha = resolveHeadSha(root);
+      const out = await new Promise<string | null>((done) => {
+        execFile(
+          'git',
+          ['--no-optional-locks', '-C', root, 'status', '--porcelain', '--untracked-files=no'],
+          { encoding: 'utf8' },
+          (err, stdout) => done(err ? null : (stdout ?? '').toString()),
+        );
+      });
+      return {
+        branch: branchOf(root),
+        headSha: sha === '' ? null : sha,
+        dirty: out === null ? null : hasTrackedChanges(out),
+        refMovedAtMs: io.refMovedAt(root),
+      };
+    },
+    canonical: defaultCanonical,
   };
 }

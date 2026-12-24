@@ -40,7 +40,9 @@ const ctx: LaunchContext = defaultLaunchContext({
 // child inherits them. They are not on any `launch_if` line, so the per-service
 // fidelity tests below assert the launch_if-line vars only — we strip the two
 // globals here and cover them separately in the "global PINO logger env" block.
-const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL'] as const;
+// SAGA_LOCAL_BIND_HOST rides with the mock switch on the services that bind the mock
+// (soa#605); it has its own tests in service-identity.unit.test.ts.
+const GLOBAL_KEYS = ['PINO_LOGGER_LEVEL', 'PINO_LOGGER_ISEXPRESSCONTEXT', 'SAGA_LOCAL', 'SAGA_LOCAL_SERVICE_IDENTITY', 'SAGA_LOCAL_BIND_HOST'] as const;
 const rawEnv = (id: ServiceId) => resolveLaunchEnv(id, 'stack', ctx);
 const env = (id: ServiceId) => {
   const e = { ...rawEnv(id) };
@@ -132,6 +134,7 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
     'sessions-api',
     'content-api',
     'coach-api',
+    'ads-adm-api',
   ])('%s carries the soa-env R4 capability keys', (service) => {
     expect(env(service)).toMatchObject({
       DB_CREDENTIAL_SOURCE: 'static',
@@ -144,6 +147,14 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
 
   it('iam-api', () => {
     expect(env('iam-api')).toEqual({
+      NODE_ENV: 'development',
+      PII_CRYPTO_PIIDEKHEX: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      PII_CRYPTO_PIIHMACKEYHEX: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+      PII_CRYPTO_PIIDEKVERSION: '1',
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       PORT: '3010',
       DB_CREDENTIAL_SOURCE: 'static',
       DB_TLS: 'off',
@@ -200,6 +211,10 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
 
   it('programs-api', () => {
     expect(env('programs-api')).toEqual({
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       NODE_ENV: 'development',
       DB_CREDENTIAL_SOURCE: 'static',
       DB_TLS: 'off',
@@ -223,6 +238,10 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
 
   it('scheduling-api', () => {
     expect(env('scheduling-api')).toEqual({
+      EVENT_STATS_ENABLED: 'true', EVENT_STATS_ENVIRONMENT: 'synthetic',
+      EVENT_STATS_DEPLOYMENT: 'slot-0', EVENT_STATS_BROKER: 'soa-s0',
+      EVENT_STATS_VHOST: '/', EVENT_STATS_REVISION: 'working-tree', EVENT_STATS_INTERVAL_MS: '5000',
+
       NODE_ENV: 'development',
       DB_CREDENTIAL_SOURCE: 'static',
       DB_TLS: 'off',
@@ -279,6 +298,11 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
   it('ads-adm-api (tokenized env resolves to exactly up.sh literals at base ports, + PROGRAMS_API_CLIENT_BASEURL)', () => {
     expect(env('ads-adm-api')).toEqual({
       ADS_ADM_SCHEDULE_PROVIDER: 'program-hub',
+      DB_CREDENTIAL_SOURCE: 'static',
+      DB_TLS: 'off',
+      FAIL_FAST: 'false',
+      TELEMETRY_ENV: 'local',
+      PERMISSIVE_AUTHZ: 'false',
       // NOT an up.sh literal — session layer via sessions-api (sds e693d82);
       // the legacy program-hub provider's ars bridge never runs in the mesh,
       // so without this live SESSION rows lose their SLS linkage and render
@@ -301,6 +325,7 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       // is still occurrence — only the override gate opens.
       ADM_ALLOW_ROSTER_MODE_OVERRIDE: 'true',
       IAM_API_CLIENT_BASEURL: 'http://localhost:3010/trpc',
+      AUTHZ_API_CLIENT_BASEURL: 'http://localhost:3200',
       IAM_API_URL: 'http://localhost:3010',
       JWT_ISSUER: 'https://iam.wootdev.com',
       SERVICE_TOKEN_SERVICESLUG: 'ads-adm-api',
@@ -318,11 +343,12 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
     expect(manifest.services['ads-adm-api'].databases).toContain('surveys_api_local');
     // The migrate injects the var surveys-db's prisma.config.ts reads FIRST
     // (SURVEYS_DATABASE_URL — never DATABASE_URL, which its .env-baked value would
-    // not out-rank), and tolerates the package being absent from the checkout.
+    // not out-rank), tolerates the package being absent from the checkout, and goes
+    // through the three-way branch (`db:deploy`) so a history-less DB is replayed.
     const spec = manifest.databases['surveys_api_local'].migrate;
     expect(spec).toMatchObject({
       dir: 'packages/node/surveys-db',
-      cmd: 'prisma migrate deploy',
+      cmd: 'db:deploy',
       migrateEnvVar: 'SURVEYS_DATABASE_URL',
       optionalPackage: true,
     });

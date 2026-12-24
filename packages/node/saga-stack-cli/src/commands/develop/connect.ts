@@ -49,6 +49,7 @@
  *   node bin/dev.js develop connect --tunnel --bootstrap
  */
 
+import { TUNNEL_ATTACHED_NOTICE } from '../../core/service-identity.js';
 import { Flags } from '@oclif/core';
 import { BaseCommand } from '../../base-command.js';
 import type { WorkspaceFlags } from '../../base-command.js';
@@ -178,6 +179,11 @@ export default class DevelopConnect extends BaseCommand {
     return true;
   }
 
+  /** It launches services, so its claim is the slot's launch record (what `stack status` compares against). */
+  protected launchesServices(): boolean {
+    return true;
+  }
+
   async run(): Promise<void> {
     const { argv, flags } = await this.parse(DevelopConnect);
     const passthrough = (argv as string[]).filter((a) => a !== CONNECT_FLOW);
@@ -296,6 +302,11 @@ export default class DevelopConnect extends BaseCommand {
       coachWebFs: this.getCoachWebFs(),
       prober: this.getProber(),
       runner: this.getRunner(),
+      // qboard#967 / soa#605: the same read-secret store and tunnel state `stack up` wires.
+      slotSecretStore: this.getSlotSecretStore(),
+      tunnelAttached: this.tunnelAttached(profile.slot),
+      mockExposure: this.getMockExposureProbe(),
+      tunnelAttachedNow: () => this.tunnelAttached(profile.slot),
       // Native-prep seams: buildStackContext wires them into the runtime at EVERY
       // slot so StackApi.up runs R2 provision + R3 migrate on the slot's offset DBs
       // before launch+seed (mirrors e2e run.ts — required for a slot > 0 bring-up,
@@ -324,6 +335,8 @@ export default class DevelopConnect extends BaseCommand {
     }
 
     const { runtime } = buildStackContext(flags, seams, delegate, profile, tunnelDomain);
+    // soa#605: a tunnel this run did not ask for is attached — say the mock verifier is off.
+    if (runtime.launchContext.tunnelAttached && !runtime.tunnel) this.warn(TUNNEL_ATTACHED_NOTICE);
     const api = makeStackApi(serviceManifest, runtime);
 
     // ── soa#329 --bootstrap: run the two-phase bridge BEFORE the live session.

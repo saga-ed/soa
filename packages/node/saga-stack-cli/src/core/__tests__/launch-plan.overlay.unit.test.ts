@@ -246,7 +246,11 @@ describe('soa#336: tunnel-rewritten keys are covered by the adoption contract', 
   // __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS is exempt: it's the vite dev
   // server's host allow-list (server-plane, not inlined into the browser
   // bundle), and any mode switch that matters flips a guarded key with it.
-  const EXEMPT = new Set(['__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS']);
+  //
+  // SAGA_LOCAL_SERVICE_IDENTITY (soa#605) is forced empty on EVERY service under
+  // a tunnel but only matters on the services that bind a mock verifier; those
+  // are guarded by their own test (service-identity.unit.test.ts).
+  const EXEMPT = new Set(['__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS', 'SAGA_LOCAL_SERVICE_IDENTITY']);
   const TD = 'm1.vms.wootdev.com';
 
   // programs-api joined this list with coach#329: once coach-web's browser calls

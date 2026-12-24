@@ -68,6 +68,8 @@ ss stack up --with dash              # a convenience bundle (dash/connect/coach/
 ss stack up --slot 1                 # an isolated parallel stack (slots 1–9)
 ss stack up --set feat-sched         # boot from a worktree set (owns its slot)
 ss stack status                      # per-service health, read-only (never exits non-zero)
+ss stack status --slot 3             # …plus where each service was started from; ⚠ only if its code changed since start
+ss stack status --set feat-sched     # …and compare against a set's checkouts (⚠ "not the checkout you named")
 ss stack verify --only <svc,…>       # gating health check, scoped to a closure (exits non-zero if down)
 ss stack verify --full               # whole-stack health + data (D1–D5) + source posture
 ss stack down                        # stop services natively (kill-by-pidfile); mesh stays up
@@ -155,6 +157,22 @@ ss set rm feat-sched --and-worktrees --yes         # also remove ss-created work
 A set owns its slot (1–9) — `--set` + a conflicting `--slot` is a hard error. `--set` supplies the
 slot and pins its repo to your worktree; the rest of the closure comes from your default checkouts.
 
+## Service-mesh manifest (local artifact)
+
+```bash
+ss mesh build --slot 3        # tool run against slot 3's checkouts → /tmp/sds-synthetic-s3/mesh/
+ss mesh build --dry-run       # the exact tool command, nothing run
+ss mesh status --slot 3       # built when, from which checkouts, stale?
+ss mesh diff --slot 3         # ss's own lists vs the manifest: drift report, writes nothing
+ss mesh diff --exit-code      # …exit 18 when there is drift within the stack (known-local items are not drift)
+ss mesh closure my-web --slot 3              # what my-web needs, from the manifest, in start order (starts nothing)
+ss mesh closure my-web --via my-api --explain   # only what passes through my-api; every edge followed
+ss stack up --set feat-sched --mesh-manifest   # opt-in build after a healthy up (fail-soft)
+```
+
+Needs a checkout of the mesh tool (`--mesh-tools`, `$SAGA_STACK_MESH_TOOLS`, or the
+conventional sibling checkout under `<dev>`); ss never clones or installs it. → [mesh-manifest](./mesh-manifest.md)
+
 ## Integration workflows (slot-0)
 
 ```bash
@@ -168,6 +186,45 @@ ss stack tunnel                              # share the running stack
 
 ---
 
+## Run a service's job (a scheduled task, by hand)
+
+The slot must already be up; the job gets the service's own env and checkout, and its exit code is
+the command's. `--dry-run` shows the command and env key names (no values). See [jobs](./jobs.md).
+
+```bash
+ss stack jobs --slot 8
+ss stack run-job ads-adm-api attendance-sweep-plan --slot 8
+ss stack run-job ads-adm-api attendance-sweep --slot 8
+ss stack run-job ads-adm-api attendance-sweep --slot 8 --every 15m    # until Ctrl-C, never overlapping
+ss stack run-job programs-api scope-edges-backfill --slot 8           # warm authz-api's programs projection (1 of 2)
+ss stack run-job programs-api school-mapping-snapshot --slot 8        # … (2 of 2); `ss stack verify --slot 8` reports warm/cold
+```
+
+---
+
+## Restart one service (any slot)
+
+```bash
+ss stack restart --slot 8 --only ads-adm-api              # stop it, relaunch it; nothing else is touched
+ss stack restart --slot 8 --only sessions-api,ads-adm-api # several, relaunched in dependency order
+ss stack restart --slot 8 --only ads-adm-api --dry-run    # what would be stopped, and from which checkout
+```
+
+The service comes back with the env the slot's bring-up gives it — the slot's URLs, the
+[mock verifier switch and loopback bind](./service-identity.md), the slot's existing sessions
+read secret, and the `--with` overlay the slot is running. `--slot N` resolves the
+[set](./worktree-sets.md) bound to slot N, so the relaunch is from the slot's checkouts. **No
+other service is stopped or started; no seed, reset, cache clear or pull happens.** It refuses
+(before stopping anything) when a dependency is down, when the service is serving from a
+different checkout than the one resolved, under the tunnel, and for `authz-sync`. The service's
+own migrations and build prep run as on any launch.
+
+Use it after pulling a service's checkout in a slot. The whole-stack `ss stack restart` (no
+`--only`) is still slot 0 only: it takes no set or overlay, and clears caches and pulls
+checkouts that are shared.
+
+---
+
 ## Slots at a glance
 
 | | Slot 0 | Slots 1–9 |
@@ -177,6 +234,7 @@ ss stack tunnel                              # share the running stack
 | Port band | base | base + `N×1000` |
 | State dir | `/tmp/sds-synthetic` | `/tmp/sds-synthetic-sN` |
 | `cold-start`/`restart`/`overlay`/`--tunnel` | ✓ | ✗ (backend sub-stack only) |
+| `restart --only <service>` | ✓ | ✓ |
 
 There's no global "which slots are up" view: `ss set list` (ACTIVE column) covers slots with a
 defined set; `ss stack status --slot N` probes one slot.
@@ -188,6 +246,6 @@ defined set; `ss stack status --slot N` probes one slot.
 [sub-stacks](./sub-stacks-and-bundles.md) · [slots](./slots.md) · [worktree-sets](./worktree-sets.md) ·
 [verify](./verify.md) · [snapshots](./snapshots.md) · [e2e](./e2e.md) · [e2e-flows](./e2e-flows.md) ·
 [integration](./integration.md) · [cold-start](./cold-start.md) ·
-[instrumentation](./instrumentation.md) · [faq](./faq.md)
+[instrumentation](./instrumentation.md) · [jobs](./jobs.md) · [mesh-manifest](./mesh-manifest.md) · [faq](./faq.md)
 </content>
 </invoke>

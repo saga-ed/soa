@@ -169,6 +169,8 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       // token feeds both ends so the `iss` claim cannot drift.
       JWT_ISSUER: 'https://iam.wootdev.com',
       MAIL_FRONTEND_BASE_URL: 'http://localhost:3010/demo',
+      // The /demo page's sis-api URL (code default: a literal :3100).
+      SIS_API_URL: 'http://localhost:3100',
       REDIS_HOST: 'localhost',
       REDIS_PORT: '6379', // slot 0 base — offset-aware (:7379 at slot 1), see launch-plan.slot test
       // Slot-pinned DB URLs (gh_214 acceptance find): without these the SERVER inherits
@@ -233,6 +235,8 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       CORS_ORIGIN: 'http://localhost:8900,http://localhost:8800',
       JANUS_LOGIN_HOST: 'localhost:3010/demo',
       JWT_ISSUER: 'https://iam.wootdev.com',
+      // Peer URL with a literal :3200 code default — set to the slot's authz-api.
+      AUTHZ_API_URL: 'http://localhost:3200',
     });
   });
 
@@ -257,6 +261,7 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       CORS_ORIGIN: 'http://localhost:8900',
       JANUS_LOGIN_HOST: 'localhost:3010/demo',
       JWT_ISSUER: 'https://iam.wootdev.com',
+      AUTHZ_API_URL: 'http://localhost:3200',
     });
   });
 
@@ -275,6 +280,9 @@ describe('resolveLaunchEnv — faithful to up.sh services_up (stack lane)', () =
       JWT_ISSUER: 'https://iam.wootdev.com',
       // soa#402 — tokenized, never authz-api's literal :3200 default.
       AUTHZ_API_URL: 'http://localhost:3200',
+      // Its two other peers (ad-hoc create delegation, pod-tutor fallback).
+      SCHEDULING_API_URL: 'http://localhost:3008',
+      PROGRAMS_API_URL: 'http://localhost:3006',
     });
   });
 

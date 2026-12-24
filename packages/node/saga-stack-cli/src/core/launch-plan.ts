@@ -78,6 +78,18 @@ export interface LaunchTokens {
    *  is only the programId echo (sds#275). Without this token a slot > 0 ads-adm-api
    *  would dial slot 0's programs-api. */
   PROGRAMS_PORT: string;
+  /** scheduling-api port (3008) — sessions-api's `SCHEDULING_API_URL`. sessions-api's
+   *  code default is a LITERAL `http://localhost:3008`, so with no value a slot > 0
+   *  ad-hoc session create called slot 0's scheduling-api (and would have written
+   *  into slot 0's database). See docs/slots.md "Peer URLs". */
+  SCHEDULING_PORT: string;
+  /** transcripts-api port (6302 + the slot's offset) — the staff-admin BFF's
+   *  `TRANSCRIPTS_API_URL`. Offset even though transcripts-api is excluded at
+   *  slot > 0: a peer must never be handed slot 0's port. */
+  TRANSCRIPTS_PORT: string;
+  /** chat-api port (6303 + the slot's offset; excluded like transcripts-api) — the
+   *  staff-admin BFF's `CHAT_API_URL`. */
+  CHAT_PORT: string;
   /** content-api port — up.sh `CONTENT_PORT` (3009; default :3010 collides with iam). */
   CONTENT_PORT: string;
   /** connect-api port — up.sh `CONNECT_API_PORT` (6106). */
@@ -802,6 +814,13 @@ export function defaultLaunchContext(inputs: LaunchContextInputs, m: Manifest = 
     AUTHZ_PORT: String(ports['authz-api']),
     SESSIONS_PORT: String(ports['sessions-api']),
     PROGRAMS_PORT: String(ports['programs-api']),
+    SCHEDULING_PORT: String(ports['scheduling-api']),
+    // Peer-facing ports of two slot-EXCLUDED services: base + the slot's offset,
+    // never `ports[...]` (which keeps their base port at every slot, so a peer
+    // would reach slot 0's). Nothing listens there at slot > 0 — the call fails
+    // on this slot. Identical to the base port at slot 0.
+    TRANSCRIPTS_PORT: String(getService('transcripts-api', m).port + meshOffset),
+    CHAT_PORT: String(getService('chat-api', m).port + meshOffset),
     CONTENT_PORT: String(ports['content-api']),
     CONNECT_API_PORT: String(ports['connect-api']),
     ADS_ADM_PORT: String(ports['ads-adm-api']),

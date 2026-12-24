@@ -59,8 +59,17 @@ const REPO_ROOTS = {
   JANUS: '/dev/janus',
 } as Record<RepoKey, string>;
 
-function ctx(): LaunchContext {
-  return defaultLaunchContext({ repoRoots: REPO_ROOTS, vendorDir: '/dev/vendor' });
+function ctx(slot = 0): LaunchContext {
+  if (slot === 0) return defaultLaunchContext({ repoRoots: REPO_ROOTS, vendorDir: '/dev/vendor' });
+  // A slot > 0 runtime gets ITS slot's ports, as base-command builds it: a slot-0
+  // context under `slot: N` is exactly what the cross-slot launch guard refuses.
+  const profile = deriveInstance({ slot });
+  return defaultLaunchContext({
+    repoRoots: REPO_ROOTS,
+    vendorDir: '/dev/vendor',
+    portOverrides: profile.portOverrides,
+    meshOffset: profile.meshOffset,
+  });
 }
 
 interface Fakes {
@@ -129,7 +138,7 @@ function makeRuntime(overrides: Partial<Runtime> = {}): { runtime: Runtime; fake
 
   const runtime: Runtime = {
     lane: 'stack',
-    launchContext: ctx(),
+    launchContext: ctx(overrides.slot ?? 0),
     soaRoot: REPO_ROOTS.SOA,
     sagaDashRoot: REPO_ROOTS.SAGA_DASH,
     launcher,
@@ -1406,5 +1415,58 @@ describe('StackApi.seed — the programs projection warm-up steps', () => {
     expect(fakes.runs.slice(2).map((r) => r.args)).toEqual(fakes.runs.slice(0, 2).map((r) => r.args));
     // Snapshot re-emits only: no reset, truncate or seed command is among them.
     expect(fakes.runs.every((r) => r.command === 'node' && /backfill-(scope-edges|school-mapping-snapshot)-cli\.js$/.test(r.args[0]!))).toBe(true);
+  });
+});
+
+// ── slot isolation of peer URLs (docs/slots.md "Peer URLs") ─────────────────
+
+describe('StackApi.up — slot > 0 refuses a launch that points at another slot', () => {
+  const SESSIONS_CLOSURE = computeClosure(manifest, ['sessions-api'] as ServiceId[]).services;
+
+  it("slot 8: sessions-api launches with slot 8's scheduling-api and programs-api URLs", async () => {
+    const { runtime, fakes } = makeRuntime({ slot: 8, meshOffset: 8000 });
+    const res = await makeStackApi(manifest, runtime).up(SESSIONS_CLOSURE);
+    expect(res.ok).toBe(true);
+    const sessions = fakes.launches.find((s) => s.id === 'sessions-api')!;
+    expect(sessions.env.SCHEDULING_API_URL).toBe('http://localhost:11008');
+    expect(sessions.env.PROGRAMS_API_URL).toBe('http://localhost:11006');
+    expect(sessions.env.AUTHZ_API_URL).toBe('http://localhost:11200');
+  });
+
+  it('refuses BEFORE anything runs when the shell that ran ss exports a slot-0 peer URL', async () => {
+    const { runtime, fakes } = makeRuntime({
+      slot: 8,
+      meshOffset: 8000,
+      ambientEnv: { SCHEDULING_API_URL: 'http://localhost:3008', UNRELATED_URL: 'https://example.test' },
+    });
+    // ss sets SCHEDULING_API_URL for sessions-api (its value wins), so the ambient one
+    // reaches only the OTHER services in the closure — still a refusal, named per service.
+    await expect(makeStackApi(manifest, runtime).up(SESSIONS_CLOSURE)).rejects.toThrow(
+      /refusing to launch at slot 8[\s\S]*iam-api SCHEDULING_API_URL=http:\/\/localhost:3008 → port 3008 is slot 0's scheduling-api \(inherited from the shell that ran ss\)/,
+    );
+    expect(fakes.launches).toEqual([]);
+    expect(fakes.runs).toEqual([]); // no mesh `make up`, no prep
+  });
+
+  it('refuses a cross-slot value ss itself would set (a manifest bug), naming service and setting', async () => {
+    const def = manifest.services['sessions-api'];
+    const broken = {
+      ...manifest,
+      services: {
+        ...manifest.services,
+        'sessions-api': { ...def, launch: { ...def.launch, env: { ...def.launch.env, SYNTH_PEER_URL: 'http://localhost:3008' } } },
+      },
+    } as typeof manifest;
+    const { runtime, fakes } = makeRuntime({ slot: 8, meshOffset: 8000, manifest: broken });
+    await expect(makeStackApi(broken, runtime).up(SESSIONS_CLOSURE)).rejects.toThrow(
+      /sessions-api SYNTH_PEER_URL=http:\/\/localhost:3008 → port 3008 is slot 0's scheduling-api\n[\s\S]*manifest bug/,
+    );
+    expect(fakes.launches).toEqual([]);
+  });
+
+  it('slot 0 is never refused (the guard is a slot > 0 check)', async () => {
+    const { runtime } = makeRuntime({ ambientEnv: { SCHEDULING_API_URL: 'http://localhost:11008' } });
+    const res = await makeStackApi(manifest, runtime).up(SESSIONS_CLOSURE);
+    expect(res.ok).toBe(true);
   });
 });

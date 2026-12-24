@@ -18,7 +18,10 @@ import {
 } from '../dash-defaults.js';
 import type { DashFs } from '../dash-defaults.js';
 import { getService } from '../../core/manifest/index.js';
-import type { ServiceId } from '../../core/manifest/index.js';
+import type { RepoKey, ServiceId } from '../../core/manifest/index.js';
+import { deriveInstance } from '../../core/derive-instance.js';
+import { defaultLaunchContext } from '../../core/launch-plan.js';
+import { findingLine, launchCrossSlotFindings, peerPorts } from '../../core/slot-isolation.js';
 
 const DASH = '/repo/saga-dash';
 const CFG = dashLocalConfigPath(DASH);
@@ -124,8 +127,11 @@ describe('syncDashLocalDefaults — M7 stack-lane slot config', () => {
     'sis-api': 3100 + offset,
     'content-api': 3009 + offset,
     'connect-api': 6106 + offset,
+    'connect-web': 6210 + offset,
     'ads-adm-api': 5005 + offset,
     'transcripts-api': 6302 + offset,
+    'chat-api': 6303 + offset,
+    'coach-api': 6105 + offset,
     'authz-api': 3200 + offset,
   });
 
@@ -154,7 +160,14 @@ describe('syncDashLocalDefaults — M7 stack-lane slot config', () => {
     expect(parsed.localDefaults.iam).toEqual({ type: 'url', url: 'http://localhost:4010' });
     expect(parsed.localDefaults['program-hub']).toEqual({ type: 'url', url: 'http://localhost:4006' });
     expect(parsed.localDefaults['enrollment-api']).toEqual({ type: 'url', url: 'http://localhost:4006' });
-    expect(parsed.localDefaults.connect).toEqual({ type: 'url', url: 'http://localhost:7106' });
+    // `connect` is the Connect WEB app (join links, config.json :6210), NOT the API;
+    // the API is its own key, `connectv3-api` (config.json :6106).
+    expect(parsed.localDefaults.connect).toEqual({ type: 'url', url: 'http://localhost:7210' });
+    expect(parsed.localDefaults['connectv3-api']).toEqual({ type: 'url', url: 'http://localhost:7106' });
+    // The other dash keys whose config.json defaults are slot 0's ports.
+    expect(parsed.localDefaults.surveys).toEqual({ type: 'url', url: 'http://localhost:6005' });
+    expect(parsed.localDefaults['coach-api']).toEqual({ type: 'url', url: 'http://localhost:7105' });
+    expect(parsed.localDefaults['chat-api']).toEqual({ type: 'url', url: 'http://localhost:7303' });
     // ads-adm + transcripts-api MUST offset too (the browser dials them for real —
     // the split-brain BLOCKER). Base config.json ports (5005 / 6302 = slot 0) must
     // NOT leak through: slot 1 ⇒ 6005 / 7302.
@@ -179,7 +192,7 @@ describe('syncDashLocalDefaults — M7 stack-lane slot config', () => {
   it('stackSlotConfigContents omits a dash key whose backing service has no resolved port', () => {
     const parsed = JSON.parse(stackSlotConfigContents({ 'iam-api': 4010 }));
     expect(parsed.localDefaults.iam).toEqual({ type: 'url', url: 'http://localhost:4010' });
-    expect(parsed.localDefaults.connect).toBeUndefined(); // connect-api port absent → dropped
+    expect(parsed.localDefaults.connect).toBeUndefined(); // connect-web port absent → dropped
   });
 
   it("the dash's authz-api key resolves to the slot's OWN authz-api offset port", () => {
@@ -251,5 +264,26 @@ describe('buildDashLocalDefaultsJson — soa#328 per-instance env JSON', () => {
     const parsed = JSON.parse(out ?? 'null');
     expect(parsed.localDefaults.iam).toEqual({ type: 'url', url: 'http://localhost:4010' });
     expect(parsed.localDefaults['ads-adm']).toEqual({ type: 'url', url: 'http://localhost:6005' });
+  });
+});
+
+describe('slot isolation — the dash routing JSON points only at the slot\'s own ports', () => {
+  it.each([1, 2, 5, 8, 9])('slot %i (slot-excluded transcripts-api / chat-api get the offset port, not slot 0\'s)', (slot) => {
+    const profile = deriveInstance({ slot });
+    const ctx = defaultLaunchContext({
+      repoRoots: new Proxy({} as Record<RepoKey, string>, { get: (_t, k) => `/fake/${String(k)}` }),
+      vendorDir: '/fake/vendor',
+      portOverrides: profile.portOverrides,
+      meshOffset: profile.meshOffset,
+    });
+    const json = buildDashLocalDefaultsJson({ slot, stackPorts: peerPorts(ctx.ports, slot, profile.excludedServices) });
+    expect(json).not.toBeNull();
+    expect(launchCrossSlotFindings(slot, 'saga-dash', { DASH_CONFIG_LOCAL_JSON: json! }, {}).map(findingLine)).toEqual([]);
+    // Without peerPorts, the excluded services' base ports ARE slot 0's: the hole this closes.
+    const raw = buildDashLocalDefaultsJson({ slot, stackPorts: ctx.ports })!;
+    expect(launchCrossSlotFindings(slot, 'saga-dash', { DASH_CONFIG_LOCAL_JSON: raw }, {}).map((f) => f.owner.id).sort()).toEqual([
+      'chat-api',
+      'transcripts-api',
+    ]);
   });
 });

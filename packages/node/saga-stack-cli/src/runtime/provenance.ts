@@ -31,6 +31,7 @@ import {
   type ProvenanceRow,
 } from '../core/provenance.js';
 import { foreignCheckTargets, type PortListener } from '../core/foreign-procs.js';
+import { runningCrossSlotFindings, type CrossSlotFinding } from '../core/slot-isolation.js';
 import type { Manifest, ServiceId } from '../core/manifest/index.js';
 import { makeRealForeignIo, type ForeignIo } from './foreign-procs.js';
 import type { CheckoutState } from '../core/launch-provenance.js';
@@ -271,5 +272,83 @@ export function makeRealCheckoutProbe(io: ProvenanceIo = makeRealProvenanceIo())
       };
     },
     canonical: defaultCanonical,
+  };
+}
+
+/**
+ * A running process's environment from `/proc/<pid>/environ` (Linux; readable
+ * only for the same user), or `null` when it cannot be read (another OS, a
+ * vanished pid, another user's process). NEVER throws.
+ */
+export function readProcEnv(pid: number): Record<string, string> | null {
+  let raw: string;
+  try {
+    raw = readFileSync(`/proc/${pid}/environ`, 'utf8');
+  } catch {
+    return null;
+  }
+  const env: Record<string, string> = {};
+  for (const entry of raw.split('\0')) {
+    const eq = entry.indexOf('=');
+    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
+  }
+  return env;
+}
+
+/** Options for {@link RunningEnvScan.scan}. */
+export interface RunningEnvScanOptions {
+  manifest: Manifest;
+  slot: number;
+  services: ServiceId[];
+  /** The slot's offset ports (`InstanceProfile.portOverrides`). */
+  portOverrides?: Partial<Record<ServiceId, number>>;
+}
+
+/** What a scan saw: the findings, plus the services whose environment could not be read. */
+export interface RunningEnvScanResult {
+  findings: CrossSlotFinding[];
+  /** Listening, but its environment was unreadable (another OS or user). */
+  unreadable: ServiceId[];
+}
+
+/**
+ * Slot isolation of peer URLs for a RUNNING slot (`stack status` / `verify`):
+ * for each service's listener, read its process environment and report any
+ * localhost URL on another slot's port. Report-only.
+ */
+export interface RunningEnvScan {
+  scan(opts: RunningEnvScanOptions): Promise<RunningEnvScanResult>;
+}
+
+/**
+ * Production {@link RunningEnvScan}: the listener on each service port (the same
+ * `ForeignIo` the provenance check uses) and its `/proc/<pid>/environ`.
+ */
+export function makeRealRunningEnvScan(
+  readEnv: (pid: number) => Record<string, string> | null = readProcEnv,
+  foreignIo: ForeignIo = makeRealForeignIo(),
+): RunningEnvScan {
+  return {
+    async scan(opts: RunningEnvScanOptions): Promise<RunningEnvScanResult> {
+      const targets = foreignCheckTargets(opts.manifest, opts.services, opts.portOverrides);
+      const per = await Promise.all(
+        targets.map(async ({ id, port }) => {
+          const pid = await foreignIo.pidOnPort(port);
+          if (pid === null) return { id, env: undefined };
+          return { id, env: readEnv(pid) };
+        }),
+      );
+      const findings: CrossSlotFinding[] = [];
+      const unreadable: ServiceId[] = [];
+      for (const { id, env } of per) {
+        if (env === undefined) continue; // not listening — the health leg reports it
+        if (env === null) {
+          unreadable.push(id);
+          continue;
+        }
+        findings.push(...runningCrossSlotFindings(opts.slot, id, env, opts.manifest));
+      }
+      return { findings, unreadable };
+    },
   };
 }

@@ -82,6 +82,9 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // (coach-web session.ts) — omit it and every coach page 503s on CORS.
         CORS_ORIGIN: '${DASH_URL},${CONNECT_WEB_URL},${COACH_WEB_URL}',
         MAIL_FRONTEND_BASE_URL: 'http://localhost:${IAM_PORT}/demo',
+        // The /demo page hands the browser sis-api's URL from SIS_API_URL ?? a
+        // LITERAL http://localhost:3100 (demo-page.ts) — slot 0's sis-api elsewhere.
+        SIS_API_URL: 'http://localhost:${SIS_PORT}',
         // iam-api assembles its redis URL from REDIS_HOST+REDIS_PORT (localhost ⇒
         // non-TLS redis://). Slot-offset-aware: :6379 at slot 0, :7379 at slot 1.
         // Without these it falls back to a hardcoded localhost:6379 and dials
@@ -370,6 +373,12 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // the rostering-client verifier falls back to the prod issuer and 401s
         // every locally-minted session on authenticated procedures.
         JWT_ISSUER: '${IAM_ISSUER}',
+        // The org-scope district check and authz.check client read
+        // AUTHZ_API_URL ?? a LITERAL http://localhost:3200 — slot 0's authz-api
+        // at any other slot. authz-api is not a declared dependency (the checks
+        // are mode-gated), so at a slot without it this fails closed on its own
+        // port instead of reading another slot's grants.
+        AUTHZ_API_URL: 'http://localhost:${AUTHZ_PORT}',
       },
     },
     seed: ['programs'],
@@ -432,6 +441,8 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         JANUS_LOGIN_HOST: 'localhost:${IAM_PORT}/demo',
         // Same iss iam-api stamps — see programs-api's JWT_ISSUER note.
         JWT_ISSUER: '${IAM_ISSUER}',
+        // Same literal :3200 default as programs-api's — see its AUTHZ_API_URL note.
+        AUTHZ_API_URL: 'http://localhost:${AUTHZ_PORT}',
       },
     },
     seed: [],
@@ -480,6 +491,14 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // so at slot > 0 an unset var would dial SLOT 0's authz-api — the
         // cross-slot braid this manifest exists to prevent.
         AUTHZ_API_URL: 'http://localhost:${AUTHZ_PORT}',
+        // sessions-api's two other peers, both with LITERAL slot-0 code
+        // defaults (inversify.config.ts): SCHEDULING_API_URL ?? :3008 backs the
+        // ad-hoc create / time-override delegation (a WRITE in scheduling-api),
+        // PROGRAMS_API_URL ?? :3006 the pod-tutor fallback. Unset at slot > 0,
+        // an ad-hoc create at slot N called slot 0's scheduling-api and would
+        // have written into slot 0's database (docs/slots.md "Peer URLs").
+        SCHEDULING_API_URL: 'http://localhost:${SCHEDULING_PORT}',
+        PROGRAMS_API_URL: 'http://localhost:${PROGRAMS_PORT}',
       },
     },
     // qtf-demo runs `db:seed:qtf-demo` against the sessions DB (up.sh seed_qtf_demo); add-on, online.
@@ -1291,6 +1310,19 @@ export const SERVICES: Readonly<Record<ServiceId, ServiceDef>> = {
         // Impersonation hands off to the local dash. Slot-correct via the token
         // rather than the BFF's own localhost:8900 default.
         IMPERSONATION_MOCK_DASH_ORIGIN: '${DASH_URL}',
+        // Every other upstream in backend/src/config.ts defaults to a LITERAL
+        // slot-0 port (authz :3200, coach :6105, sessions :3007, connectv3-api
+        // :6106, transcripts :6302, chat :6303, connect web :6210). Unset at
+        // slot > 0, the console called slot 0's services.
+        // Each points at this slot's port whether or not that service runs here:
+        // a service that is not up fails on its own port, never on slot 0's.
+        AUTHZ_API_URL: 'http://localhost:${AUTHZ_PORT}',
+        COACH_API_URL: '${COACH_API_URL}',
+        SESSIONS_API_URL: 'http://localhost:${SESSIONS_PORT}',
+        CONNECTV3_API_URL: '${CONNECT_API_URL}',
+        TRANSCRIPTS_API_URL: 'http://localhost:${TRANSCRIPTS_PORT}',
+        CHAT_API_URL: 'http://localhost:${CHAT_PORT}',
+        CONNECT_URL: '${CONNECT_WEB_URL}',
       },
     },
     seed: [],

@@ -60,8 +60,9 @@ export const DASH_TUNNEL_LABELS: Readonly<Record<string, string>> = {
  * The dash service-key → manifest `ServiceId` whose localhost port backs it (M7
  * stack-lane slot config). A SUPERSET of `DASH_TUNNEL_LABELS`'s keys —
  * `transcripts-api` and `authz-api` are local-only, having no tunnel host to name;
- * `program-hub` and `enrollment-api` both resolve to programs-api, `connect` to
- * connect-api. Used to WRITE a slot's `config.local.json` pointing each dash service
+ * `program-hub` and `enrollment-api` both resolve to programs-api. `connect` is the
+ * Connect WEB app (join/observe links; the dash's own config.json gives it :6210)
+ * and `connectv3-api` its REST API. Used to WRITE a slot's `config.local.json` pointing each dash service
  * at its offset localhost port (else the dash's built-in defaults hit slot 0's base
  * ports, or — for a key absent here entirely — the switchboard's DEPLOYED host).
  */
@@ -73,7 +74,20 @@ export const DASH_LOCAL_SERVICES: Readonly<Record<string, ServiceId>> = {
   'sessions-api': 'sessions-api',
   'sis-api': 'sis-api',
   'content-api': 'content-api',
-  connect: 'connect-api',
+  // `connect` is the Connect FRONTEND (the dash builds join links from it; its
+  // config.json default is connect-web's :6210). It used to map to connect-api,
+  // which sent a slot's join links to the API port. `connectv3-api` is the REST
+  // API the Current Sessions panel polls; with no entry a slot > 0 dash kept
+  // config.json's :6106 — slot 0's connect-api.
+  connect: 'connect-web',
+  'connectv3-api': 'connect-api',
+  // Same hole, three more keys the dash reads whose config.json defaults are
+  // slot 0's ports: `surveys` (ads-adm-api :5005), `coach-api` (:6105) and
+  // `chat-api` (:6303). chat-api, like transcripts-api, is excluded at slot > 0,
+  // so its offset port has nothing listening and the call fails on this slot.
+  surveys: 'ads-adm-api',
+  'coach-api': 'coach-api',
+  'chat-api': 'chat-api',
   // The browser dials these two for REAL (the dash's attendance/transcripts tRPC
   // clients), so a slot's config.local.json MUST offset them too — else a slot > 0
   // dash keeps the base config.json ports (ads-adm 5005 / transcripts 6302 = SLOT

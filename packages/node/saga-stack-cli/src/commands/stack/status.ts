@@ -40,7 +40,8 @@ import { healthProbes } from '../../core/probe-plan.js';
 import { manifest } from '../../core/manifest/index.js';
 import type { RepoKey, ServiceId } from '../../core/manifest/index.js';
 import { REPO_ENV_VAR, repoContextFromFlags, resolveRepoRoot } from '../../runtime/index.js';
-import type { ScriptContext } from '../../runtime/index.js';
+import type { RunningEnvScanResult, ScriptContext } from '../../runtime/index.js';
+import { findingLine } from '../../core/slot-isolation.js';
 import {
   isLaunchProblem,
   judgeLaunchProvenance,
@@ -145,6 +146,14 @@ export default class StackStatus extends BaseCommand {
     const mismatched = provenance.filter((p) => p.mismatch);
     const byId = new Map(provenance.map((p) => [p.id, p]));
 
+    // Slot isolation of peer URLs (docs/slots.md "Peer URLs"): at slot > 0, does a
+    // running service's environment point at another slot's port? Report-only,
+    // like provenance, and never folded into `healthy`.
+    const crossSlot =
+      profile.slot > 0 && probe.length > 0
+        ? await this.getRunningEnvScan().scan({ manifest, slot: profile.slot, services: probe, portOverrides: profile.portOverrides })
+        : null;
+
     if (flags['output-json']) {
       this.log(
         JSON.stringify(
@@ -182,6 +191,21 @@ export default class StackStatus extends BaseCommand {
               requestedRoot: p.requestedRoot,
               restartCommand: p.staleReason !== null ? restartCommand(p, profile.slot) : null,
             })),
+            // Additive: null at slot 0 (not checked there).
+            crossSlot:
+              crossSlot === null
+                ? null
+                : {
+                    findings: crossSlot.findings.map((f) => ({
+                      service: f.service,
+                      key: f.key,
+                      value: f.value,
+                      port: f.port,
+                      ownerSlot: f.owner.slot,
+                      owner: f.owner.id,
+                    })),
+                    unreadable: crossSlot.unreadable,
+                  },
             launchRecord:
               launch === null
                 ? null
@@ -194,6 +218,7 @@ export default class StackStatus extends BaseCommand {
               suspect: problems.length,
               stale: stale.length,
               mismatch: mismatched.length,
+              crossSlot: crossSlot?.findings.length ?? 0,
             },
             healthy,
             provenanceOk: problems.length === 0,
@@ -212,6 +237,10 @@ export default class StackStatus extends BaseCommand {
       for (const p of provenance) if (p.actualRoot !== null) this.log(`source.${p.id}=${p.actualRoot}`);
       this.log(`healthy=${healthy}`);
       this.log(`provenanceOk=${problems.length === 0}`);
+      if (crossSlot !== null) {
+        for (const f of crossSlot.findings) this.log(`crossSlot.${f.service}.${f.key}=${f.port}`);
+        this.log(`crossSlotOk=${crossSlot.findings.length === 0}`);
+      }
       return;
     }
 
@@ -227,8 +256,10 @@ export default class StackStatus extends BaseCommand {
     const canonical = this.getCheckoutProbe().canonical;
     const defaultRoot = (repo: SetRepoKey): string => canonical(resolveRepoRoot(REPO_ENV_VAR[repo], ctx));
     for (const line of sourceBlock(provenance, launch, defaultRoot, typedProvenance)) this.log(line);
+    for (const line of crossSlotLines(crossSlot)) this.log(line);
     this.log(
       `${up}/${rows.length} services up${healthy ? '' : ` (${down} down)`}` +
+        (crossSlot?.findings.length ? ` · ⚠ ${crossSlot.findings.length} setting(s) point at another slot` : '') +
         (notCloned.length ? `, ${notCloned.length} not cloned` : '') +
         (stale.length ? ` · ⚠ ${stale.length} stale (code changed since start)` : '') +
         (mismatched.length ? ` · ⚠ ${mismatched.length} not on the checkout you named` : ''),
@@ -362,6 +393,21 @@ function iso(ms: number | null): string | null {
  * now — the repo path is passed explicitly, so neither a set bound to the slot
  * nor the default checkout can move it onto different code.
  */
+/**
+ * The human lines for a running slot's peer-URL check (shared with `verify`):
+ * one ⚠ line per setting that points at another slot, and a note for services
+ * whose environment could not be read. Nothing at slot 0 or when all is well.
+ */
+export function crossSlotLines(scan: RunningEnvScanResult | null): string[] {
+  if (scan === null) return [];
+  const lines = scan.findings.map((f) => `⚠ cross-slot: ${findingLine(f)}`);
+  if (scan.findings.length > 0) {
+    lines.push('  A running service with such a setting reads or writes another slot: restart it with an ss that sets it (docs/slots.md "Peer URLs").');
+  }
+  if (scan.unreadable.length > 0) lines.push(`· peer URLs not checked (environment unreadable): ${scan.unreadable.join(', ')}`);
+  return lines;
+}
+
 export function restartCommand(p: LaunchProvenanceRow, slot: number): string {
   const repo = SET_KEY_OF[manifest.services[p.id].repo];
   return `ss stack restart${slot > 0 ? ` --slot ${slot}` : ''} --only ${p.id} --${repo} ${p.actualRoot ?? '?'}`;

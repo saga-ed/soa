@@ -1,0 +1,80 @@
+name: Publish to npmjs
+
+# Copies one package version from CodeArtifact to npmjs.com. Run publish-codeartifact.yml first.
+# npm trusts this repository and this file name (trusted publishing), so there is no npm token.
+on:
+  workflow_dispatch:
+    inputs:
+      single_package:
+        description: "Package path (e.g. packages/node/health). Its committed version must already be in CodeArtifact."
+        required: true
+        type: string
+      dry_run:
+        description: "Dry run (download and check only, no publish)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write # OIDC for AWS and for npm trusted publishing
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-west-2
+  NPM_VERSION: "11.18.0" # trusted publishing needs 11.5.1 or later
+
+jobs:
+  publish:
+    name: Publish to npmjs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SINGLE_PACKAGE: ${{ inputs.single_package }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Validate inputs
+        run: |
+          if ! [[ "$SINGLE_PACKAGE" =~ ^(infra|packages/[a-z0-9-]+/[a-z0-9._-]+)$ ]]; then
+            echo "::error::single_package '$SINGLE_PACKAGE' must be infra or packages/<group>/<name>"
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::npm publishes run from main only"
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install npm
+        run: npm install --global "npm@$NPM_VERSION"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to CodeArtifact
+        run: |
+          TOKEN=$(aws codeartifact get-authorization-token --domain saga --domain-owner 531314149529 \
+            --query authorizationToken --output text)
+          echo "::add-mask::$TOKEN"
+          npm config set --location=user \
+            "//saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/:_authToken" "$TOKEN"
+
+      - name: Check and publish
+        run: |
+          args=(release "$SINGLE_PACKAGE")
+          if [ "$DRY_RUN" != "true" ]; then args+=(--publish); fi
+          node scripts/npm-publish/publish.mjs "${args[@]}"

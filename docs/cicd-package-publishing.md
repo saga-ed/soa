@@ -27,6 +27,43 @@ Options:
 - `-f publish_target=codeartifact|github|both` (default `codeartifact`).
 - Branch prerelease: commit a `-dev.N` version on the branch and dispatch with `--ref <branch>`.
 
+## Publishing to npmjs
+
+The packages other repos install are also published to the public `@saga-ed` org on npmjs.com, so a machine with no AWS sign-in can install them. [`scripts/npm-publish/packages.json`](../scripts/npm-publish/packages.json) is the allowlist. CodeArtifact stays the source: `publish.mjs` copies its tarball unchanged, so lockfile integrity hashes match in both registries. Before publishing it checks each tarball for credentials, stray env or key files, and `@saga-ed` dependencies missing from the allowlist.
+
+After a CodeArtifact publish, copy the same version to npmjs:
+
+```bash
+gh workflow run publish-npm.yml -R saga-ed/soa --ref main \
+  -f single_package=packages/<runtime>/<pkg>
+```
+
+Prereleases get the `dev` tag. A published version is effectively permanent: npm restricts unpublishing and never lets a version number be reused.
+
+### First publish of a package
+
+npm can only trust the workflow for a package that already exists, so the first publish is done by an npm org member, with npm 11.18 or later:
+
+1. Add the package and its versions to `packages.json`.
+2. Sign in to both registries: `bash scripts/co-login.sh` and `npm login --registry=https://registry.npmjs.org/`.
+3. Check, then publish. Without `--publish` nothing is uploaded. It skips versions already on npm, so it is safe to re-run.
+
+   ```bash
+   node scripts/npm-publish/publish.mjs backfill --only @saga-ed/<name>
+   node scripts/npm-publish/publish.mjs backfill --only @saga-ed/<name> --publish
+   ```
+
+4. Trust the workflow, so later releases need no npm token:
+
+   ```bash
+   npm trust github @saga-ed/<name> --repo saga-ed/soa --file publish-npm.yml \
+     --allow-publish --yes --registry=https://registry.npmjs.org/
+   ```
+
+### Installing from npmjs
+
+A scope resolves from one registry. A repo can drop the CodeArtifact `@saga-ed:registry` line from its `.npmrc` only when every `@saga-ed` package in its lockfile is on npmjs.
+
 ## Package Publishing Rules
 
 ### What Gets Published

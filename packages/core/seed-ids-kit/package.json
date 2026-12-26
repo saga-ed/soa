@@ -25,6 +25,11 @@
       "import": "./dist/contract.js"
     }
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/saga-ed/soa.git",
+    "directory": "packages/core/seed-ids-kit"
+  },
   "publishConfig": {
     "registry": "https://saga-531314149529.d.codeartifact.us-west-2.amazonaws.com/npm/saga_js/"
   },

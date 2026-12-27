@@ -1,6 +1,7 @@
 {
     "name": "@saga-ed/saga-stack-cli",
     "version": "1.0.0",
+    "license": "MIT",
     "type": "module",
     "description": "Unified CLI for bringing up, seeding, verifying, and e2e-testing the synthetic saga dev stack across all repos. Supersedes mesh-fixture-cli. saga-ed/soa#214.",
     "bin": {

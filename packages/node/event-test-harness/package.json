@@ -1,6 +1,7 @@
 {
     "name": "@saga-ed/soa-event-test-harness",
     "version": "0.1.0-dev.3",
+    "license": "MIT",
     "private": false,
     "type": "module",
     "main": "dist/index.js",

@@ -1,6 +1,7 @@
 {
     "name": "@saga-ed/soa-health",
     "version": "0.5.1",
+    "license": "MIT",
     "private": false,
     "type": "module",
     "main": "dist/index.js",

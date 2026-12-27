@@ -1,6 +1,7 @@
 {
   "name": "@saga-ed/soa-eslint-config",
   "version": "0.0.0",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "exports": {

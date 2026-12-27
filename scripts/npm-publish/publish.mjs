@@ -89,7 +89,7 @@ function download(spec) {
   return { tarball, integrity };
 }
 
-function inspect(tarball, name, version, { requireRepository }) {
+function inspect(tarball, name, version, { release }) {
   const dir = mkdtempSync(join(work, 'x-'));
   const untar = spawnSync('tar', ['-xzf', tarball, '-C', dir], { encoding: 'utf8' });
   if (untar.status !== 0) throw new Error(`cannot unpack: ${untar.stderr.trim()}`);
@@ -119,9 +119,10 @@ function inspect(tarball, name, version, { requireRepository }) {
     if (/^(?:workspace|file|link):/.test(range)) problems.push(`${dep} has local range ${range}`);
   }
   // npm rejects provenance when repository.url is not the publishing repository.
-  if (requireRepository && manifest.repository?.url !== REPO_URL) {
+  if (release && manifest.repository?.url !== REPO_URL) {
     problems.push(`repository.url must be ${REPO_URL}`);
   }
+  if (release && manifest.license !== 'MIT') problems.push('license must be MIT');
   rmSync(dir, { recursive: true });
   if (problems.length > 0) throw new Error(problems.join('; '));
 }
@@ -133,14 +134,14 @@ function tagFor(version, published) {
   return stable.every(v => compareVersions(v, version) < 0) ? 'latest' : 'backfill';
 }
 
-function processVersion(name, version, published, { publish, requireRepository }) {
+function processVersion(name, version, published, { publish, release }) {
   const spec = `${name}@${version}`;
   const { tarball, integrity } = download(spec);
   if (published.includes(version)) {
     if (integrityOf(TARGET, spec) !== integrity) throw new Error('npm has different contents');
     return 'already on npm';
   }
-  inspect(tarball, name, version, { requireRepository });
+  inspect(tarball, name, version, { release });
   const tag = tagFor(version, published);
   if (publish) {
     // Inherit stdio so npm can show its 2FA prompt. The flags override publishConfig.registry.
@@ -182,7 +183,7 @@ if (mode !== 'backfill' && !(mode === 'release' && path)) {
 }
 
 const targets = mode === 'backfill' ? backfillTargets(values.only) : releaseTarget(path);
-const options = { publish: values.publish, requireRepository: mode === 'release' };
+const options = { publish: values.publish, release: mode === 'release' };
 const published = {};
 let failures = 0;
 for (const { name, version } of targets) {

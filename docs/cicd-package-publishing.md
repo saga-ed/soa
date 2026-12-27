@@ -38,6 +38,8 @@ gh workflow run publish-npm.yml -R saga-ed/soa --ref main \
   -f single_package=packages/<runtime>/<pkg>
 ```
 
+New releases must declare `"license": "MIT"`. Backfilled versions are not checked for it: they predate the change to MIT, and editing them would break lockfile hashes.
+
 Prereleases get the `dev` tag. A published version is effectively permanent: npm restricts unpublishing and never lets a version number be reused.
 
 ### First publish of a package

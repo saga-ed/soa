@@ -1,6 +1,7 @@
 {
   "name": "@saga-ed/soa-config",
   "version": "2.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "tsup --watch",

@@ -38,6 +38,7 @@
     "node": ">=24"
   },
   "version": "1.0.0",
+  "license": "MIT",
   "dependencies": {
     "@swc/helpers": "^0.5.17",
     "bunchee": "^6.5.4",

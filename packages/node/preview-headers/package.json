@@ -1,6 +1,7 @@
 {
     "name": "@saga-ed/soa-preview-headers",
     "version": "0.1.0-dev.0",
+    "license": "MIT",
     "private": false,
     "type": "module",
     "main": "dist/index.js",

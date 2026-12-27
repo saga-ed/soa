@@ -1,6 +1,7 @@
 {
     "name": "@saga-ed/soa-event-envelope",
     "version": "0.1.0-dev.6",
+    "license": "MIT",
     "private": false,
     "type": "module",
     "main": "dist/index.js",

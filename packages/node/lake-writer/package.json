@@ -1,6 +1,7 @@
 {
   "name": "@saga-ed/soa-lake-writer",
   "version": "0.6.0",
+  "license": "MIT",
   "private": false,
   "type": "module",
   "main": "dist/index.js",

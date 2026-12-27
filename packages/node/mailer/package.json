@@ -1,6 +1,7 @@
 {
   "name": "@saga-ed/soa-mailer",
   "version": "1.2.0",
+  "license": "MIT",
   "private": false,
   "scripts": {
     "dev": "tsup --watch",

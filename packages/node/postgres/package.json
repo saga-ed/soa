@@ -2,6 +2,7 @@
   "name": "@saga-ed/soa-postgres",
   "type": "module",
   "version": "0.3.1",
+  "license": "MIT",
   "scripts": {
     "dev": "tsup --watch",
     "build": "tsup",

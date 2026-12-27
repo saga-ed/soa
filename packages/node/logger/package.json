@@ -1,6 +1,7 @@
 {
   "name": "@saga-ed/soa-logger",
   "version": "2.3.0",
+  "license": "MIT",
   "private": false,
   "scripts": {
     "dev": "tsup --watch",

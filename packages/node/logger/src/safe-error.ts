@@ -57,16 +57,22 @@ const LEADING_LIST = /^\s{0,20}\[\s{0,20}\{/;
 const ISSUE_LIST = /\[\s{0,20}\{\s{0,20}"/;
 const ISSUE_KEY = /"(?:path|code|received|expected)"/;
 
-// The URL rules run on every logged error: each pattern reads a word once, so they stay linear.
-const AFTER_SCHEME = /:\/\/\S+/g;
-/** A host and optional port with nothing before them. Anything else in that place can be a user or password. */
-const PLAIN_HOST = /^(?:\[[\da-f:.]+\]|[\w.-]*)(?::\d{0,5})?(?=$|[/?#"'`<>,;(){}[\]|\\])/i;
-const TRAILING_MARKS: ReadonlySet<string> = new Set('.:!…');
-/** An apostrophe inside a word belongs to it: `?name=O'Brien`. */
-const WORD = /(?:[^\s'"`<>]|'(?=\w))+/g;
+/** Zod 3 and 4. Any other code comes from the caller. */
+const ISSUE_CODES: ReadonlySet<string> = new Set([
+  'custom', 'invalid_arguments', 'invalid_date', 'invalid_element', 'invalid_enum_value', 'invalid_format',
+  'invalid_intersection_types', 'invalid_key', 'invalid_literal', 'invalid_return_type', 'invalid_string',
+  'invalid_type', 'invalid_union', 'invalid_union_discriminator', 'invalid_value', 'not_finite',
+  'not_multiple_of', 'too_big', 'too_small', 'unrecognized_keys',
+]);
+
+// The URL rules run on every logged error, so each pattern has to stay linear.
+const WORD = /\S+/g;
+/** `name:` after a scheme, when no port follows: a user and password cut off before the `@`. */
+const CUT_OFF_USERINFO = /:\/\/(?!\[)[^\s:/?#"'`,<>]*:(?!\d{1,5}(?!\w)|[.:!…]*(?:\s|$))\S*/g;
+const ONLY_PUNCTUATION = /^[?#.,;:!)\]}'"`>]*$/;
 
 export const OMITTED_MESSAGE = 'message omitted';
-const OMITTED_URL = '[omitted]';
+const OMITTED_PART = '[omitted]';
 
 export interface SafeErrorFields {
   type: string;
@@ -106,18 +112,19 @@ export function repeatsInput(err: unknown): boolean {
   }
 }
 
-/** The same rules for errors that were already flattened to text, such as a recorded span event. */
-export function safeErrorText(
+/**
+ * The same summary for an error that was already flattened to text, such as a recorded span event. Undefined when
+ * the text can stay; the caller still has to clean the message it gets.
+ */
+export function summariseErrorText(
   type: string | undefined,
   message: string,
   stack = '',
-): { message: string; stack: string; omitted: boolean } {
+): { message: string; stack: string } | undefined {
   const summary = summarise(type, message);
-  const safe = summary ?? cleanUrls(message);
-  if (summary === undefined && !QUOTING_TEXT.test(stack)) {
-    return { message: safe, stack: cleanUrls(stack), omitted: false };
-  }
-  return { message: safe, stack: header(type ?? 'Error', safe, stackFrames(stack, message)), omitted: true };
+  if (summary === undefined && !QUOTING_TEXT.test(stack)) return undefined;
+  const safe = summary ?? message;
+  return { message: safe, stack: header(type ?? 'Error', safe, stackFrames(stack, message)) };
 }
 
 /** Code locations only. A message can imitate a frame, so the stack header must match the message exactly. */
@@ -219,7 +226,7 @@ function issueSummary(issues: unknown[]): string {
     const code = property(issue, 'code');
     const path = property(issue, 'path');
     const field: unknown = Array.isArray(path) ? path[0] : undefined;
-    const safeCode = typeof code === 'string' && SAFE_NAME.test(code) ? code : 'invalid';
+    const safeCode = typeof code === 'string' && ISSUE_CODES.has(code) ? code : 'invalid';
     return typeof field === 'string' && SAFE_NAME.test(field) ? `${safeCode} at ${field}` : safeCode;
   });
   const more = issues.length > MAX_ISSUES ? `, and ${issues.length - MAX_ISSUES} more` : '';
@@ -239,33 +246,29 @@ function property(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
-function cleanUrls(text: string): string {
-  // User and password first: a password can hold the `?` or `#` that starts a query.
-  return text
-    .replace(AFTER_SCHEME, (urls) => urls.split('://').map((part, i) => (i === 0 ? part : cutUserinfo(part))).join('://'))
-    .replace(WORD, cutQuery);
+/** Removes user info and queries from every URL in a text. Only ever removes, so it can follow another filter. */
+export function cleanUrls(text: string): string {
+  return text.replace(WORD, cutUserinfo).replace(CUT_OFF_USERINFO, `://${OMITTED_PART}`).replace(WORD, cutQuery);
 }
 
-/** Takes what follows `://`. */
-function cutUserinfo(rest: string): string {
-  let end = rest.length;
-  while (end > 0 && TRAILING_MARKS.has(rest[end - 1]!)) end--;
-  if (PLAIN_HOST.test(rest.slice(0, end))) return rest;
-  const at = rest.lastIndexOf('@');
-  if (at === -1) return rest.includes(':') ? OMITTED_URL : rest;
-  const pathStart = rest.search(/[/?#]/);
-  // An `@` after the path start is either part of the path or of the password.
-  return pathStart === -1 || at < pathStart ? rest.slice(at + 1) : OMITTED_URL;
+/** Up to the last `@`: a password can hold any separator, so nothing before it is safe to keep. */
+function cutUserinfo(word: string): string {
+  const scheme = word.indexOf('://');
+  const at = word.lastIndexOf('@');
+  if (scheme === -1 || at < scheme) return word;
+  // Stack frames: `file:///` has no host, so no user info either.
+  if (word.startsWith('file:///', scheme - 4) && word.lastIndexOf('://') === scheme) return word;
+  return `${word.slice(0, scheme + 3)}${OMITTED_PART}${word.slice(at)}`;
 }
 
-/** Cuts from the first `?` or `#` after a slash, or from any that starts `name=` or `&` pairs. */
+/** Drops the rest of the word from the first `?` or `#` after a slash, or from any that starts `name=` or `&` pairs. */
 function cutQuery(word: string): string {
   const mark = word.search(/[?#]/);
   if (mark === -1) return word;
   if (/[=&]/.test(word.slice(mark + 1))) return word.slice(0, mark);
   const slash = word.indexOf('/');
-  const query = slash === -1 ? -1 : slash + word.slice(slash).search(/[?#]/);
-  return query >= slash && slash !== -1 && /[\w%]/.test(word.slice(query + 1)) ? word.slice(0, query) : word;
+  const query = slash === -1 ? -1 : word.slice(slash).search(/[?#]/);
+  return query === -1 || ONLY_PUNCTUATION.test(word.slice(slash + query)) ? word : word.slice(0, slash + query);
 }
 
 function header(type: string, message: string, frames: string[]): string {

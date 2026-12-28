@@ -167,6 +167,11 @@ describe('validation errors', () => {
 });
 
 describe('URLs in error text', () => {
+  it('shows only issue codes that Zod defines', () => {
+    const text = `[{"code":"${MARK}","path":["role"]},{"code":"too_big","path":["name"]}]`;
+    expect(describeError(new Error(text)).message).toBe('validation failed: invalid at role, too_big at name');
+  });
+
   it.each([
     ['/login?flag&code=S3', '/login'],
     ['/login?S3', '/login'],
@@ -175,6 +180,9 @@ describe('URLs in error text', () => {
     [`/login?${'n'.repeat(200)}=S3`, '/login'],
     [`/login?name=O'S3`, '/login'],
     ['login?flag&code=S3', 'login'],
+    ['/login?a=1"&token=S3', '/login'],
+    ['/search?q=<S3>', '/search'],
+    ['/search?"S3"', '/search'],
   ])('cuts the query of %s', (url, kept) => {
     expect(describeError(new Error(`GET ${url} failed`)).message).toBe(`GET ${kept} failed`);
   });
@@ -184,21 +192,22 @@ describe('URLs in error text', () => {
   });
 
   it.each([
-    ['https://user:S3@a.test/x', 'https://a.test/x'],
-    ['postgres://user:S3@db.test:5432/main', 'postgres://db.test:5432/main'],
-    ['postgres://user:S3@S3@db.test:5432/main', 'postgres://db.test:5432/main'],
-    ['amqp://user:S3@mq.test', 'amqp://mq.test'],
-    ['redis://:S3@cache.test:6379', 'redis://cache.test:6379'],
-    ['mongodb+srv://user:S3@c.test/db?w=1', 'mongodb+srv://c.test/db'],
-    ['mongodb://user:S3@a.test:1,b.test:2/db', 'mongodb://a.test:1,b.test:2/db'],
-    ['https://S3@a.test/x', 'https://a.test/x'],
-    ['postgres://user:S3"S3@db.test/main', 'postgres://db.test/main'],
-    ['postgres://user:S3/S3@db.test/main', 'postgres://[omitted]'],
-    ['postgres://user:S3?S3@db.test/main', 'postgres://[omitted]'],
-    ['postgres://user:S3#S3@db.test/main', 'postgres://[omitted]'],
-    ['postgres://user:S3@S3/S3@db.test/main', 'postgres://[omitted]'],
+    ['https://user:S3@a.test/x', 'https://[omitted]@a.test/x'],
+    ['postgres://user:S3@S3@db.test:5432/main', 'postgres://[omitted]@db.test:5432/main'],
+    ['amqp://user:S3@mq.test', 'amqp://[omitted]@mq.test'],
+    ['redis://:S3@cache.test:6379', 'redis://[omitted]@cache.test:6379'],
+    ['mongodb+srv://user:S3@c.test/db?w=1', 'mongodb+srv://[omitted]@c.test/db'],
+    ['https://S3@a.test/x', 'https://[omitted]@a.test/x'],
+    ...['"', '/', '?', '#', '(', ')', ',', ';', '{', '|', '\\', '<', '`', "'", '12345/', '1#', ':', '://'].map((mark) => [
+      `postgres://user:${mark}S3@db.test/main`,
+      'postgres://[omitted]@db.test/main',
+    ]),
+    ['http://CORP\\S3:S3@proxy.test:80/x', 'http://[omitted]@proxy.test:80/x'],
+    ['redis://a.test,redis://:S3@b.test', 'redis://[omitted]@b.test'],
+    ['file:///x,redis://:S3@b.test', 'file://[omitted]@b.test'],
+    ['https://a.test/x?q=S3&to=me@b.test', 'https://[omitted]@b.test'],
     ['postgres://user:S3', 'postgres://[omitted]'],
-    ['redis://a.test,redis://:S3@b.test', 'redis://a.test,redis://b.test'],
+    ['postgres://user:(S3', 'postgres://[omitted]'],
   ])('removes user and password from %s', (url, kept) => {
     const err = new Error(`connect ${url} failed`);
     expect(describeError(err).message).toBe(`connect ${kept} failed`);
@@ -208,9 +217,12 @@ describe('URLs in error text', () => {
   it.each([
     'connect ECONNREFUSED http://localhost:4000: refused',
     'GET http://[::1]:3000/x failed',
-    'see https://registry.test:4873/@scope/pkg for details',
+    'proxy http://host:4000->http://b:5000 closed',
+    'GET http://m\u00fcnchen.test:80/x failed',
+    'listen on https://a.test:443, https://b.test: retry',
+    'file "/a/b"? or (/a/b?)',
     'at run (file:///app/node_modules/.pnpm/@scope+pkg@1.2.3/node_modules/@scope/pkg/x.js:1:2)',
-    '{"url":"https://a.test","owner":"team@b.test"}',
+    '{"url":"https://a.test","owner":"team"}',
     'is it on? yes, and/or? no',
     "Cannot read properties of undefined (reading 'x') at Foo.#bar",
     'handled in soa#515 by team@b.test',
@@ -257,7 +269,7 @@ describe('detail operators need', () => {
     expect(JSON.parse(logged(new Error('Unexpected token type: refresh'))).err.message).toBe('Unexpected token type: refresh');
   });
 
-  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a', '/a?b', '://', '://a:b@', '://a.', '@', '://[', '.', "a'", ':', '?', '/'])('stays fast on a long run of %s', (piece) => {
+  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a', '/a?b', '://', '://a:b@', '://a.', '@', '://[', '://a:1', ':(', '\u2026', '.', "a'", ':', '?', '/'])('stays fast on a long run of %s', (piece) => {
     const started = performance.now();
     describeError(new Error(piece.repeat(200_000)));
     describeError(new Error(`x://a${piece.repeat(200_000)}~`));

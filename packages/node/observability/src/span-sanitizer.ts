@@ -1,7 +1,7 @@
 import { diag, type Attributes } from '@opentelemetry/api';
 import type { SpanExporter, ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { ExportResultCode, type ExportResult } from '@opentelemetry/core';
-import { OMITTED_MESSAGE, safeErrorText } from '@saga-ed/soa-logger/safe-error';
+import { cleanUrls, OMITTED_MESSAGE, summariseErrorText } from '@saga-ed/soa-logger/safe-error';
 
 /**
  * PII span sanitizer.
@@ -425,7 +425,7 @@ function sanitizeEvents(span: ReadableSpan): void {
             try {
                 const val = event.attributes[key];
                 if (typeof val === 'string') {
-                    event.attributes[key] = sanitizeText(val);
+                    event.attributes[key] = cleanUrls(sanitizeText(val));
                 }
             } catch (err) {
                 if (firstError === undefined) firstError = err;
@@ -442,25 +442,27 @@ function sanitizeEvents(span: ReadableSpan): void {
     if (firstError !== undefined) throw firstError;
 }
 
-/** Cleans exception text. True when it repeated the request, such as a JSON parse error, and was replaced. */
+/** Replaces exception text that repeats the request, such as a JSON parse error. True when it did. */
 function omitRepeatedInput(attributes: Attributes): boolean {
     const { 'exception.type': type, 'exception.message': message, 'exception.stacktrace': stack } = attributes;
-    if (typeof message !== 'string' && typeof stack !== 'string') return false;
-    const safe = safeErrorText(
+    const safe = summariseErrorText(
         typeof type === 'string' ? type : undefined,
         typeof message === 'string' ? message : '',
         typeof stack === 'string' ? stack : undefined,
     );
-    if (message !== undefined) attributes['exception.message'] = safe.message;
-    if (stack !== undefined) attributes['exception.stacktrace'] = safe.stack;
-    return safe.omitted;
+    if (safe === undefined) return false;
+    if (typeof message === 'string') attributes['exception.message'] = safe.message;
+    if (typeof stack === 'string') attributes['exception.stacktrace'] = safe.stack;
+    return true;
 }
 
 /** Instrumentations copy the raw error message into the span status as well. */
 function sanitizeStatus(span: ReadableSpan, omitted: boolean): void {
     const message = span.status?.message;
     if (typeof message !== 'string') return;
-    const safe = omitted ? OMITTED_MESSAGE : sanitizeText(safeErrorText(undefined, message).message);
+    const safe = omitted
+        ? OMITTED_MESSAGE
+        : cleanUrls(sanitizeText(summariseErrorText(undefined, message)?.message ?? message));
     if (safe !== message) span.status.message = safe;
 }
 

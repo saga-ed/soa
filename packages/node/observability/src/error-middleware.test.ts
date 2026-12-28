@@ -232,6 +232,14 @@ describe('spanSafeError', () => {
         expect(safe.stack).not.toContain(MARK);
     });
 
+    it.each([[Symbol('s')], [Object.create(null) as object]])(
+        'ignores a status that is neither number nor string',
+        status => {
+            const err = Object.assign(new Error('db down'), { status });
+            expect(spanSafeError(err)).toBe(err);
+        }
+    );
+
     it('returns an ordinary server error unchanged', () => {
         const err = Object.assign(new Error('pool exhausted'), { status: 503 });
         expect(spanSafeError(err)).toBe(err);

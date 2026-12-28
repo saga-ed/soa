@@ -84,6 +84,7 @@ function safeCode(err: unknown): string | undefined {
 
 function errorStatus(err: unknown): number | undefined {
     return [property(err, 'status'), property(err, 'statusCode')]
+        .filter(status => typeof status === 'number' || typeof status === 'string')
         .map(Number)
         .find(status => Number.isInteger(status) && status >= 400 && status <= 599);
 }

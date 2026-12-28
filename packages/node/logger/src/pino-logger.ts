@@ -65,10 +65,35 @@ const REDACT_PATHS = [
 /** Shared so both pino construction paths (prod stdout + transport) redact identically. */
 export const redact = { paths: [...REDACT_PATHS], censor: '[REDACTED]' };
 
-const serializeError = (value: unknown): unknown => (value instanceof Error ? describeError(value) : value);
+const MAX_WALK = 3;
 
-/** Errors logged as `err` or `error` keep a fixed set of fields; clients hang requests and headers off them. */
-export const serializers = { err: serializeError, error: serializeError };
+/** Errors anywhere in log data keep a fixed set of fields; clients hang requests and headers off them. */
+export const formatters = {
+  log: (data: Record<string, unknown>): Record<string, unknown> =>
+    replaceErrors(data, 0) as Record<string, unknown>,
+};
+
+/** pino's default `err` serializer would rewrite the fields that `formatters` already made safe. */
+export const serializers = {
+  err: (value: unknown): unknown => (value instanceof Error ? describeError(value) : value),
+};
+
+function replaceErrors(value: unknown, depth: number): unknown {
+  if (value instanceof Error) return describeError(value);
+  if (typeof value !== 'object' || value === null || depth > MAX_WALK) return value;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => replaceErrors(item, depth + 1));
+    return items.some((item, i) => item !== value[i]) ? items : value;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  let copy: Record<string, unknown> | undefined;
+  for (const [key, item] of Object.entries(value)) {
+    const safe = replaceErrors(item, depth + 1);
+    if (safe !== item) (copy ??= { ...value })[key] = safe;
+  }
+  return copy ?? value;
+}
 
 /**
  * Merges the active OTel span's trace/span IDs into every log line so
@@ -222,7 +247,7 @@ export class PinoLogger implements ILogger {
     if (useDirectStdout) {
       const dest = pinoFn.destination({ dest: logFile ?? 1, sync: false });
       this.logger = pinoFn(
-        { level: config.level, redact, serializers, base, mixin: traceCorrelationMixin },
+        { level: config.level, redact, formatters, serializers, base, mixin: traceCorrelationMixin },
         dest,
       );
       this.logger.info(`Logger initialized with level ${config.level}`);
@@ -310,6 +335,7 @@ export class PinoLogger implements ILogger {
     this.logger = pinoFn({
       level: config.level,
       redact,
+      formatters,
       serializers,
       base,
       mixin: traceCorrelationMixin,

@@ -34,8 +34,24 @@ const QUOTING_BODY_PARSER_TYPES: ReadonlySet<string> = new Set([
 /** Postgres class 22, data exception: `invalid input syntax for type uuid: "..."`. */
 const QUOTING_SQLSTATE = /^22[0-9A-Z]{3}$/;
 /** The same messages after another error has wrapped them. */
-const QUOTING_TEXT = /is not valid JSON|in JSON at position|Unexpected token|Failed to decode param/;
-const URL_QUERY = /(\bhttps?:\/\/[^\s?#'"`<>]+)[?#][^\s'"`<>]*/gi;
+const QUOTING_TEXT = new RegExp(
+  [
+    'is not valid JSON',
+    'in JSON at position',
+    'Failed to decode param',
+    'invalid input (?:syntax|value) for ',
+    'out of range for type ',
+    'field value out of range',
+    'Key \\([^)]{1,200}\\)=\\(',
+    'Code: `22[0-9A-Z]{3}`',
+    'Invalid enum value\\. Expected',
+    'Unrecognized key',
+  ].join('|'),
+);
+const ISSUE_LIST = /\[\s{0,20}\{\s{0,20}"/;
+// Both are linear: this runs on every logged error.
+const URL_TEXT = /\bhttps?:\/\/[^\s'"`<>]+/gi;
+const QUERY_TEXT = /[?#][\w.%[\]-]{1,100}=[^\s'"`<>]*/g;
 
 export const OMITTED_MESSAGE = 'message omitted';
 
@@ -44,6 +60,7 @@ export interface SafeErrorFields {
   message: string;
   stack: string;
   cause?: SafeErrorFields;
+  errors?: SafeErrorFields[];
   [detail: string]: unknown;
 }
 
@@ -114,6 +131,7 @@ function describe(err: unknown, depth: number): SafeErrorFields {
   const summary = err instanceof Error ? quoteSummary(err) : undefined;
   const stack = err instanceof Error && typeof err.stack === 'string' ? err.stack : '';
   const strict = summary !== undefined || QUOTING_TEXT.test(stack);
+  const errors = property(err, 'errors');
   const safe = summary ?? stripQueries(message);
   return {
     type,
@@ -121,17 +139,21 @@ function describe(err: unknown, depth: number): SafeErrorFields {
     stack: strict ? header(type, safe, stackFrames(stack, message)) : stripQueries(stack),
     ...details(err),
     ...(cause instanceof Error && depth < MAX_CAUSES && { cause: describe(cause, depth + 1) }),
+    ...(err instanceof AggregateError &&
+      Array.isArray(errors) &&
+      depth < MAX_CAUSES && { errors: errors.slice(0, MAX_CAUSES).map((one) => describe(one, depth + 1)) }),
   };
 }
 
 function build(fields: SafeErrorFields): Error {
-  const { type, message, stack, cause, ...rest } = fields;
+  const { type, message, stack, cause, errors, ...rest } = fields;
   // Named so that a serializer which reads `constructor.name` still reports the original type.
   const Named = { [type]: class extends Error {} }[type]!;
   const safe = new Named(message);
   Object.defineProperty(safe, 'name', { value: type, configurable: true, writable: true });
   safe.stack = stack;
   if (cause) Object.defineProperty(safe, 'cause', { value: build(cause), configurable: true, writable: true });
+  if (errors) Object.defineProperty(safe, 'errors', { value: errors.map(build), configurable: true, writable: true });
   return Object.assign(safe, rest);
 }
 
@@ -141,7 +163,7 @@ function summarise(type: string | undefined, message: string, err?: unknown): st
   if (issues) return issueSummary(issues);
   const code = property(err, 'code');
   const quotes =
-    (type !== undefined && QUOTING_TYPES.has(type)) ||
+    (type !== undefined && (QUOTING_TYPES.has(type) || QUOTING_SQLSTATE.test(type))) ||
     err instanceof SyntaxError ||
     err instanceof URIError ||
     QUOTING_BODY_PARSER_TYPES.has(property(err, 'type') as string) ||
@@ -167,16 +189,17 @@ function causeSummary(message: string, cause: unknown, depth: number): string | 
 function issuesOf(message: string, err: unknown): unknown[] | undefined {
   const own = property(err, 'issues');
   if (Array.isArray(own)) return own;
-  if (!/^\s*\[\s*\{/.test(message)) return undefined;
+  const start = message.search(ISSUE_LIST);
+  if (start === -1 || !message.includes('"path"') || !message.includes('"code"')) return undefined;
   try {
-    const parsed: unknown = JSON.parse(message);
+    const parsed: unknown = JSON.parse(message.slice(start, message.lastIndexOf(']') + 1));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-/** Issue code and top-level field only: deeper path segments can be keys the caller chose. */
+/** Issue code and top-level field only. The field is a caller's key when the whole input is a record. */
 function issueSummary(issues: unknown[]): string {
   const parts = issues.slice(0, MAX_ISSUES).map((issue) => {
     const code = property(issue, 'code');
@@ -203,7 +226,7 @@ function property(value: unknown, key: string): unknown {
 }
 
 function stripQueries(text: string): string {
-  return text.replace(URL_QUERY, '$1');
+  return text.replace(URL_TEXT, (url) => url.split(/[?#]/, 1)[0]!).replace(QUERY_TEXT, '');
 }
 
 function header(type: string, message: string, frames: string[]): string {

@@ -87,6 +87,21 @@ describe.each(['express', 'express5'])('exported spans with real instrumentation
     });
 });
 
+it.each([
+    ['status only', undefined],
+    ['an event typed by its SQLSTATE', '22P02'],
+])('a database value error is replaced: %s', (_label, type) => {
+    const message = type ? `bad value ${MARK}` : `invalid input syntax for type uuid: "${MARK}"`;
+    const span = provider.getTracer('test').startSpan('pg.query');
+    if (type) span.recordException({ code: type, message });
+    span.setStatus({ code: 2, message });
+    span.end();
+
+    expect(
+        JSON.stringify(memory.getFinishedSpans().map(({ status, events }) => ({ status, events })))
+    ).not.toContain(MARK);
+});
+
 it('Express 4 is instrumented, so its own spans are covered', async () => {
     const spans = await exportedSpans('express', '/users/1', post(MARK));
 

@@ -3,13 +3,13 @@ import { Writable } from 'node:stream';
 import pino from 'pino';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { redact, serializers } from '../pino-logger.js';
+import { formatters, redact, serializers } from '../pino-logger.js';
 import { describeError, repeatsInput, toSafeError } from '../safe-error.js';
 
 const MARK = 'MADEUP';
 
 /** What reaches the log stream when an error is logged as `err`. */
-function logged(err: unknown, key = 'err'): string {
+function logged(err: unknown, wrap: (err: unknown) => object = (one) => ({ err: one })): string {
   let line = '';
   const sink = new Writable({
     write(chunk, _enc, cb) {
@@ -17,7 +17,7 @@ function logged(err: unknown, key = 'err'): string {
       cb();
     },
   });
-  pino({ redact, serializers }, sink).error({ [key]: err }, 'failed');
+  pino({ redact, formatters, serializers }, sink).error(wrap(err), 'failed');
   return line;
 }
 
@@ -43,12 +43,14 @@ describe('errors that carry request content', () => {
     ['a deeper cause', () => new Error('outer', { cause: new Error('middle', { cause: parseError() }) })],
     ['a Postgres value error', () => Object.assign(new Error(`invalid input syntax for type uuid: "${MARK}"`), { code: '22P02' })],
     ['a Postgres unique violation', () => Object.assign(new Error('duplicate key'), { code: '23505', detail: `Key (email)=(${MARK}) already exists.` })],
+    ['a wrapped Postgres value error', () => new Error(`query failed: invalid input syntax for type uuid: "${MARK}"`)],
+    ['a Prisma raw query error', () => Object.assign(new Error(`Raw query failed. Code: \`22P02\`. Message: \`${MARK}\``), { code: 'P2010' })],
+    ['a relative URL', () => new TypeError(`Failed to parse URL from /login?code=${MARK}`)],
     ['a message that imitates a frame', () => new SyntaxError(`${MARK}\n    at ${MARK} (x.js:1:1)`)],
   ])('logs %s without the content', (_label, make) => {
     const err = make();
     expect(logged(err)).not.toContain(MARK);
     expect(logged(toSafeError(err))).not.toContain(MARK);
-    expect(logged(err, 'error')).not.toContain(MARK);
   });
 });
 
@@ -73,6 +75,28 @@ describe('errors from failed service calls', () => {
       expect(line).toContain('ERR_BAD_REQUEST');
     },
   );
+});
+
+describe('errors under other keys', () => {
+  const err = Object.assign(new Error('no'), { config: { headers: MARK } });
+
+  it.each([
+    ['error', (one: unknown) => ({ error: one })],
+    ['reason', (one: unknown) => ({ reason: one })],
+    ['nested', (one: unknown) => ({ ctx: { err: one } })],
+    ['a list', (one: unknown) => ({ errors: [one] })],
+  ])('are treated the same: %s', (_label, wrap) => {
+    const line = logged(err, wrap);
+    expect(line).not.toContain(MARK);
+    expect(line).toContain('"message":"no"');
+  });
+
+  it('leaves the data of the caller and other values unchanged', () => {
+    const data = { at: new Date(0), list: [1], ctx: { err } };
+    const line = JSON.parse(logged(data, (one) => one as object));
+    expect(line).toMatchObject({ at: '1970-01-01T00:00:00.000Z', list: [1] });
+    expect(data.ctx.err).toBe(err);
+  });
 });
 
 describe('validation errors', () => {
@@ -106,6 +130,14 @@ describe('validation errors', () => {
     expect(describeError(new Error(cause.message, { cause })).message).toContain('invalid_value at role');
   });
 
+  it.each([
+    ['a prefixed issue list', () => new Error(`Validation failed: ${zod3}`)],
+    ['one copied enum message', () => new Error(`Invalid enum value. Expected 'a' | 'b', received '${MARK}'`)],
+    ['a wrapper that prefixes its cause', () => { const cause = issues(); return new Error(`Bad: ${cause.message}`, { cause }); }],
+  ])('omits the values of %s', (_label, make) => {
+    expect(logged(make())).not.toContain(MARK);
+  });
+
   it('does not trust a truncated issue list', () => {
     expect(logged(new Error(zod3.slice(0, -4)))).not.toContain(MARK);
   });
@@ -135,6 +167,24 @@ describe('ordinary errors', () => {
 
   it('leaves values that are not errors alone', () => {
     expect(JSON.parse(logged({ reason: 'closed' })).err).toEqual({ reason: 'closed' });
+  });
+});
+
+describe('detail operators need', () => {
+  it('keeps the errors of an AggregateError', () => {
+    const err = new AggregateError([Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })]);
+    expect(JSON.parse(logged(err)).err.errors[0]).toMatchObject({ message: 'connect ECONNREFUSED 127.0.0.1:1' });
+    expect(JSON.parse(logged(toSafeError(err))).err.message).toBe('');
+  });
+
+  it('keeps messages that only look like a parse error', () => {
+    expect(JSON.parse(logged(new Error('Unexpected token type: refresh'))).err.message).toBe('Unexpected token type: refresh');
+  });
+
+  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'"])('stays fast on a long run of %s', (piece) => {
+    const started = performance.now();
+    describeError(new Error(piece.repeat(200_000)));
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

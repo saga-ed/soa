@@ -42,6 +42,10 @@ const QUOTING_TEXT = new RegExp(
     'invalid input (?:syntax|value) for ',
     'out of range for type ',
     'field value out of range',
+    'malformed \\w+ literal',
+    'time zone "[^"]*" not recognized',
+    'invalid value "',
+    'syntax error in tsquery',
     'Key \\([^)]{1,200}\\)=\\(',
     'Code: `22[0-9A-Z]{3}`',
     'Invalid enum value\\. Expected',
@@ -139,8 +143,9 @@ function describe(err: unknown, depth: number): SafeErrorFields {
     stack: strict ? header(type, safe, stackFrames(stack, message)) : stripQueries(stack),
     ...details(err),
     ...(cause instanceof Error && depth < MAX_CAUSES && { cause: describe(cause, depth + 1) }),
-    ...(err instanceof AggregateError &&
-      Array.isArray(errors) &&
+    ...(Array.isArray(errors) &&
+      errors.length > 0 &&
+      errors.every((one) => one instanceof Error) &&
       depth < MAX_CAUSES && { errors: errors.slice(0, MAX_CAUSES).map((one) => describe(one, depth + 1)) }),
   };
 }

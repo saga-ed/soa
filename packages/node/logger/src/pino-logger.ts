@@ -67,7 +67,7 @@ export const redact = { paths: [...REDACT_PATHS], censor: '[REDACTED]' };
 
 const MAX_WALK = 3;
 
-/** Errors anywhere in log data keep a fixed set of fields; clients hang requests and headers off them. */
+/** Errors in log data, up to four levels of plain objects and arrays down, keep a fixed set of fields; clients hang requests and headers off them. */
 export const formatters = {
   log: (data: Record<string, unknown>): Record<string, unknown> =>
     replaceErrors(data, 0) as Record<string, unknown>,
@@ -79,6 +79,14 @@ export const serializers = {
 };
 
 function replaceErrors(value: unknown, depth: number): unknown {
+  try {
+    return walk(value, depth);
+  } catch {
+    return '[unreadable]';
+  }
+}
+
+function walk(value: unknown, depth: number): unknown {
   if (value instanceof Error) return describeError(value);
   if (typeof value !== 'object' || value === null || depth > MAX_WALK) return value;
   if (Array.isArray(value)) {

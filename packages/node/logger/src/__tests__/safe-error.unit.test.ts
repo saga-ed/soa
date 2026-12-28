@@ -45,6 +45,10 @@ describe('errors that carry request content', () => {
     ['a Postgres unique violation', () => Object.assign(new Error('duplicate key'), { code: '23505', detail: `Key (email)=(${MARK}) already exists.` })],
     ['a wrapped Postgres value error', () => new Error(`query failed: invalid input syntax for type uuid: "${MARK}"`)],
     ['a Prisma raw query error', () => Object.assign(new Error(`Raw query failed. Code: \`22P02\`. Message: \`${MARK}\``), { code: 'P2010' })],
+    ['a malformed array', () => new Error(`malformed array literal: "${MARK}"`)],
+    ['a bad time zone', () => new Error(`time zone "${MARK}" not recognized`)],
+    ['a bad date part', () => new Error(`invalid value "${MARK}" for "YYYY"`)],
+    ['a bad search query', () => new Error(`syntax error in tsquery: "${MARK}"`)],
     ['a relative URL', () => new TypeError(`Failed to parse URL from /login?code=${MARK}`)],
     ['a message that imitates a frame', () => new SyntaxError(`${MARK}\n    at ${MARK} (x.js:1:1)`)],
   ])('logs %s without the content', (_label, make) => {
@@ -89,6 +93,14 @@ describe('errors under other keys', () => {
     const line = logged(err, wrap);
     expect(line).not.toContain(MARK);
     expect(line).toContain('"message":"no"');
+  });
+
+  it('still logs when a value cannot be read', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const ctx = { get x() { throw new Error(MARK); } };
+    const line = JSON.parse(logged(err, () => ({ ctx, proxy, route: '/x' })));
+    expect(line).toMatchObject({ ctx: '[unreadable]', proxy: '[unreadable]', route: '/x', msg: 'failed' });
   });
 
   it('leaves the data of the caller and other values unchanged', () => {
@@ -174,7 +186,7 @@ describe('detail operators need', () => {
   it('keeps the errors of an AggregateError', () => {
     const err = new AggregateError([Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })]);
     expect(JSON.parse(logged(err)).err.errors[0]).toMatchObject({ message: 'connect ECONNREFUSED 127.0.0.1:1' });
-    expect(JSON.parse(logged(toSafeError(err))).err.message).toBe('');
+    expect(JSON.parse(logged(toSafeError(err))).err.errors[0].code).toBe('ECONNREFUSED');
   });
 
   it('keeps messages that only look like a parse error', () => {

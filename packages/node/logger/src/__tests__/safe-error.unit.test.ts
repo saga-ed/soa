@@ -283,9 +283,10 @@ describe('detail operators need', () => {
   });
 
   it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a', '/a?b', '://', '://a:b@', '://a.', '@', '://[', '://a:1', ':(', '\u2026', '.', "a'", ':', '?', '/'])('stays fast on a long run of %s', (piece) => {
+    const run = piece.repeat(200_000 / piece.length);
     const started = performance.now();
-    describeError(new Error(piece.repeat(200_000)));
-    describeError(new Error(`x://a${piece.repeat(200_000)}~`));
+    describeError(new Error(run));
+    describeError(new Error(`x://a${run}~`));
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

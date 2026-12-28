@@ -134,16 +134,35 @@ mirror-scrub run --db <db> --scrub <db>.scrub.sql --allow <db>.allow.sql --keyed
 All columns of one `kind` need the same `normalise`, `shape` and `length`, in every database that must match.
 A `citext` column needs `lower`.
 
-**Joins.** Every keyed column declares its associations, one of two ways; a column that does neither is
-refused (exit 2) before anything is loaded.
+**Joins.** Every keyed column declares its associations; a column that declares none is refused (exit 2)
+before anything is loaded.
 
 - List it as a side of an entry in the top-level `"joins"`:
   `"joins": [{ "left": "invite.ref_code", "right": "account.ref_code" }]` (`[schema.]table.column`).
-- Or give the column `"noJoins": "<reason>"`, a written reason why nothing joins on it.
+- Give the column `"crossDatabase"` when another database joins on it, naming each other side:
+  `[{ "database": "billing", "column": "public.customer.ref_code" }]`. It may also be in `"joins"`.
+- Or give the column `"noJoins": "<reason>"`, a written reason why nothing joins on it. It excludes the
+  other two.
 
-A column cannot do both. Each listed join is counted on the source tables (under the declared
-normalisation) and again on what readers see, and a different pair count rolls back. Only listed joins
-are measured, and only within one database.
+A join names two different columns. Each listed join is counted on the source tables (under the declared
+normalisation) and again on what readers see, and a different pair count rolls back. The log also gives the
+raw (exact text) pair count. Only listed joins are measured here, and only within one database.
+`crossDatabase` joins are logged for the caller to measure.
+
+**Constraints.** Both sides of a foreign key that touches a keyed column are declared with the same
+`kind`, and a `noJoins` column is in no foreign key. A unique index that names a keyed column keeps as many
+distinct values after normalisation as before.
+
+**Definitions.** A declared table's indexes and statistics objects may only use `pg_catalog` code, enums
+and `citext`; anything else refuses the run before the table is read. A table on which row-level security
+would apply to the scrubbing role is refused too.
+
+**Log lines.** Stable text, printed as psql notices, for a caller to compare across databases:
+
+```
+mirror_keyed: form database=<db> kind=<kind> normalise=<steps|none> shape=<shape> length=<n>
+mirror_keyed: cross-database join database=<db> column=<s.t.c> kind=<kind> other-database=<db> other-column=<s.t.c> present=<t|f>
+```
 
 - **Key.** Exactly 64 hex characters, read once from `--key-fd` by the Node driver (`lib/keyed.mjs`,
   `node` on PATH). It never reaches SQL, Postgres, argv, env or a file. `check` uses a random throwaway key.
@@ -156,8 +175,8 @@ are measured, and only within one database.
 - **Copies.** A copy of a scrubbed database carries the token tables. Once its views are tables, run
   `psql -v ON_ERROR_STOP=1 -d <copy> -f sql/keyed-drop.sql` before granting anything on it.
 - **Fails closed** (exit 20, rolled back) if a declared column is missing, cannot hold its token, does
-  not show its tokens, a token table is not locked, a listed join changes its pair count, or any kind is not
-  1:1 between normalised values and tokens. A 1:1 mapping keeps
+  not show its tokens, a token table is not locked, a listed join changes its pair count, a constraint rule
+  above does not hold, or any kind is not 1:1 between normalised values and tokens. A 1:1 mapping keeps
   every distinct and join count among that kind's columns.
 - **Changing the key** changes every token at the next run; databases scrubbed with different keys no
   longer match each other.

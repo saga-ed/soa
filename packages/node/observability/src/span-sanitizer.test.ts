@@ -491,6 +491,67 @@ describe('PiiSanitizingSpanExporter', () => {
     });
 });
 
+describe('PiiSanitizingSpanExporter error text', () => {
+    function exported(message: string) {
+        const event: Record<string, unknown> = {
+            'exception.type': 'Error',
+            'exception.message': message,
+            'exception.stacktrace': `Error: ${message}\n    at run (/app/main.js:1:2)`,
+        };
+        const status = { code: 2, message };
+        const span = { attributes: {}, events: [{ attributes: event }], status } as unknown as ReadableSpan;
+        const inner = { export: () => {}, shutdown: async () => {} } as unknown as SpanExporter;
+        new PiiSanitizingSpanExporter(inner).export([span], () => {});
+        return { event, status };
+    }
+
+    it('cleans a URL in the event and the status and keeps the rest of the text', () => {
+        const { event, status } = exported('connect postgres://user:S3@S3@db.test/main refused');
+        expect(JSON.stringify([event, status])).not.toContain('S3');
+        expect(event['exception.message']).toBe('connect postgres://[omitted]@db.test/main refused');
+        expect(event['exception.stacktrace']).toContain('main.js');
+        expect(status.message).toBe(event['exception.message']);
+    });
+
+    it('leaves a message that is not text alone', () => {
+        const { event } = exported(5 as unknown as string);
+        expect(event['exception.message']).toBe(5);
+    });
+
+    // `sanitizeText` alone is the floor: the error rules may only remove more.
+    it('never shows a value that sanitizeText removes', () => {
+        const values = ['12345', 'a1@b.test', 'a1%40b.test', '0f8fad5b-d9cb-469f-a165-70867728950e', 'S3cret'];
+        const shapes = [
+            (v: string) => `/login?a=1"&token=${v}`,
+            (v: string) => `/search?q=<${v}>`,
+            (v: string) => `/search?q='x'${v}`,
+            (v: string) => `/users/${v}?flag`,
+            (v: string) => `/users/${v}#top`,
+            (v: string) => `x/y?a=1,/users/${v}`,
+            (v: string) => `https://u:${v}@h.test/users/${v}?t=${v}`,
+            (v: string) => `https://u:(${v}@h.test/x`,
+            (v: string) => `https://h.test:80/@s/${v}`,
+            (v: string) => `file:///app/${v}/x.js:1:2`,
+            (v: string) => `[{"code":"custom","path":["${v}"]}]`,
+            (v: string) => `mailto:${v},${v}`,
+            (v: string) => `"${v}" (${v}) <${v}>`,
+        ];
+        for (const value of values) {
+            for (const shape of shapes) {
+                const text = `failed ${shape(value)} end`;
+                if (sanitizeText(text).includes(value)) continue;
+                expect(JSON.stringify(exported(text)), text).not.toContain(value);
+            }
+        }
+    });
+
+    it('omits the event text and the status when the message repeats input', () => {
+        const { event, status } = exported('Failing row contains (1, S3, null).');
+        expect(JSON.stringify([event, status])).not.toContain('S3');
+        expect(status.message).toBe('message omitted');
+    });
+});
+
 describe('PiiSanitizingSpanExporter degradation granularity', () => {
     const noopInner = {
         export: () => {},
@@ -596,5 +657,13 @@ describe('resolveResourceAttributes (service.version)', () => {
         process.env.OTEL_SERVICE_VERSION = 'sha-otel';
         const attrs = resolveResourceAttributes('iam-api');
         expect(attrs['service.version']).toBe('sha-otel');
+    });
+});
+
+describe('sanitizeText on long input', () => {
+    it.each(['!', '(', '@', '/', 'a.', '%40', 'a@b.c;'])('stays fast on a long run of %s', piece => {
+        const started = performance.now();
+        sanitizeText(piece.repeat(100_000) + 'a"');
+        expect(performance.now() - started).toBeLessThan(2000);
     });
 });

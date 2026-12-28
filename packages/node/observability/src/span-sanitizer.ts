@@ -135,7 +135,7 @@ const WHITESPACE_RUN = /(\s+)/;
 // Stripped from both ends before sanitizing and restored after, so an id never
 // stays fused to a bracket or sentence period.
 const LEADING_PUNCTUATION = /^[('"[{<]+/;
-const TRAILING_PUNCTUATION = /[.,;:!?)\]}'">]+$/;
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set('.,;:!?)]}\'">');
 
 // A token is path-shaped if it carries a scheme (`file:///…`, `https://…`,
 // `prisma://…`) or contains a slash at all. Scheme-agnostic by design: matching
@@ -185,8 +185,11 @@ export function sanitizeText(text: string): string {
 function sanitizeToken(token: string): string {
     const lead = LEADING_PUNCTUATION.exec(token)?.[0] ?? '';
     const withoutLead = token.slice(lead.length);
-    const trail = TRAILING_PUNCTUATION.exec(withoutLead)?.[0] ?? '';
-    const core = trail ? withoutLead.slice(0, -trail.length) : withoutLead;
+    // Scanned from the end: an end-anchored regex is quadratic on a long run of punctuation.
+    let end = withoutLead.length;
+    while (end > 0 && TRAILING_PUNCTUATION.has(withoutLead[end - 1]!)) end--;
+    const trail = withoutLead.slice(end);
+    const core = withoutLead.slice(0, end);
 
     if (core === '') {
         return token;

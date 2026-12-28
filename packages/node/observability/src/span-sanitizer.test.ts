@@ -598,3 +598,11 @@ describe('resolveResourceAttributes (service.version)', () => {
         expect(attrs['service.version']).toBe('sha-otel');
     });
 });
+
+describe('sanitizeText on long input', () => {
+    it.each(['!', '(', '@', '/', 'a.', '%40', 'a@b.c;'])('stays fast on a long run of %s', piece => {
+        const started = performance.now();
+        sanitizeText(piece.repeat(100_000) + 'a"');
+        expect(performance.now() - started).toBeLessThan(2000);
+    });
+});

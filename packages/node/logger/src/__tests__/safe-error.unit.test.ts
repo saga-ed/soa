@@ -45,6 +45,7 @@ describe('errors that carry request content', () => {
     ['a Postgres unique violation', () => Object.assign(new Error('duplicate key'), { code: '23505', detail: `Key (email)=(${MARK}) already exists.` })],
     ['a wrapped Postgres value error', () => new Error(`query failed: invalid input syntax for type uuid: "${MARK}"`)],
     ['a Prisma raw query error', () => Object.assign(new Error(`Raw query failed. Code: \`22P02\`. Message: \`${MARK}\``), { code: 'P2010' })],
+    ['a copied unique violation detail', () => new Error(`Key (lower(email))=(${MARK}) already exists.`)],
     ['a malformed array', () => new Error(`malformed array literal: "${MARK}"`)],
     ['a bad time zone', () => new Error(`time zone "${MARK}" not recognized`)],
     ['a bad date part', () => new Error(`invalid value "${MARK}" for "YYYY"`)],
@@ -193,7 +194,7 @@ describe('detail operators need', () => {
     expect(JSON.parse(logged(new Error('Unexpected token type: refresh'))).err.message).toBe('Unexpected token type: refresh');
   });
 
-  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'"])('stays fast on a long run of %s', (piece) => {
+  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a'])('stays fast on a long run of %s', (piece) => {
     const started = performance.now();
     describeError(new Error(piece.repeat(200_000)));
     expect(performance.now() - started).toBeLessThan(1000);

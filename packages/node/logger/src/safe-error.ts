@@ -46,7 +46,7 @@ const QUOTING_TEXT = new RegExp(
     'time zone "[^"]*" not recognized',
     'invalid value "',
     'syntax error in tsquery',
-    'Key \\([^)]{1,200}\\)=\\(',
+    '\\)=\\(',
     'Code: `22[0-9A-Z]{3}`',
     'Invalid enum value\\. Expected',
     'Unrecognized key',

@@ -491,6 +491,35 @@ describe('PiiSanitizingSpanExporter', () => {
     });
 });
 
+describe('PiiSanitizingSpanExporter error text', () => {
+    function exported(message: string) {
+        const event: Record<string, unknown> = {
+            'exception.type': 'Error',
+            'exception.message': message,
+            'exception.stacktrace': `Error: ${message}\n    at run (/app/main.js:1:2)`,
+        };
+        const status = { code: 2, message };
+        const span = { attributes: {}, events: [{ attributes: event }], status } as unknown as ReadableSpan;
+        const inner = { export: () => {}, shutdown: async () => {} } as unknown as SpanExporter;
+        new PiiSanitizingSpanExporter(inner).export([span], () => {});
+        return { event, status };
+    }
+
+    it('cleans a URL in the event and the status and keeps the rest of the text', () => {
+        const { event, status } = exported('connect postgres://user:S3@S3@db.test/main refused');
+        expect(JSON.stringify([event, status])).not.toContain('S3');
+        expect(event['exception.message']).toMatch(/^connect postgres:.*db\.test.* refused$/);
+        expect(event['exception.stacktrace']).toContain('main.js');
+        expect(status.message).toBe(event['exception.message']);
+    });
+
+    it('omits the event text and the status when the message repeats input', () => {
+        const { event, status } = exported('Failing row contains (1, S3, null).');
+        expect(JSON.stringify([event, status])).not.toContain('S3');
+        expect(status.message).toBe('message omitted');
+    });
+});
+
 describe('PiiSanitizingSpanExporter degradation granularity', () => {
     const noopInner = {
         export: () => {},

@@ -46,6 +46,9 @@ describe('errors that carry request content', () => {
     ['a wrapped Postgres value error', () => new Error(`query failed: invalid input syntax for type uuid: "${MARK}"`)],
     ['a Prisma raw query error', () => Object.assign(new Error(`Raw query failed. Code: \`22P02\`. Message: \`${MARK}\``), { code: 'P2010' })],
     ['a copied unique violation detail', () => new Error(`Key (lower(email))=(${MARK}) already exists.`)],
+    ['a wrapped constraint error', () => new Error(`Raw query failed. Code: \`23502\`. Message: \`${MARK}\``)],
+    ['a wrapped constraint error without marks', () => new Error(`query failed. Code: 23514 ${MARK}`)],
+    ['a copied failing row', () => new Error(`Failing row contains (1, ${MARK}, null).`)],
     ['a malformed array', () => new Error(`malformed array literal: "${MARK}"`)],
     ['a bad time zone', () => new Error(`time zone "${MARK}" not recognized`)],
     ['a bad date part', () => new Error(`invalid value "${MARK}" for "YYYY"`)],
@@ -151,8 +154,68 @@ describe('validation errors', () => {
     expect(logged(make())).not.toContain(MARK);
   });
 
-  it('does not trust a truncated issue list', () => {
-    expect(logged(new Error(zod3.slice(0, -4)))).not.toContain(MARK);
+  it.each([
+    ['cut off at the end', zod3.slice(0, -4)],
+    ['cut off after the first value', `[{"received":"${MARK}","co`],
+    ['cut off with a prefix and one known key', `Validation failed: [{"received":"${MARK}","co`],
+    ['of an unknown shape', `[{"${MARK}":"${MARK}"}]`],
+    ['with other quotes', `[ { ${MARK}: '${MARK}' } ]`],
+  ])('omits a list %s', (_label, text) => {
+    expect(logged(new Error(text))).not.toContain(MARK);
+    expect(describeError(new Error(text)).message).toBe('message omitted');
+  });
+});
+
+describe('URLs in error text', () => {
+  it.each([
+    ['/login?flag&code=S3', '/login'],
+    ['/login?S3', '/login'],
+    ['/reset#S3', '/reset'],
+    ['https://a.test/cb?flag&code=S3', 'https://a.test/cb'],
+    [`/login?${'n'.repeat(200)}=S3`, '/login'],
+    [`/login?name=O'S3`, '/login'],
+    ['login?flag&code=S3', 'login'],
+  ])('cuts the query of %s', (url, kept) => {
+    expect(describeError(new Error(`GET ${url} failed`)).message).toBe(`GET ${kept} failed`);
+  });
+
+  it('cuts a query that stands alone', () => {
+    expect(describeError(new Error('bad query ?&code=S3 here')).message).toBe('bad query  here');
+  });
+
+  it.each([
+    ['https://user:S3@a.test/x', 'https://a.test/x'],
+    ['postgres://user:S3@db.test:5432/main', 'postgres://db.test:5432/main'],
+    ['postgres://user:S3@S3@db.test:5432/main', 'postgres://db.test:5432/main'],
+    ['amqp://user:S3@mq.test', 'amqp://mq.test'],
+    ['redis://:S3@cache.test:6379', 'redis://cache.test:6379'],
+    ['mongodb+srv://user:S3@c.test/db?w=1', 'mongodb+srv://c.test/db'],
+    ['mongodb://user:S3@a.test:1,b.test:2/db', 'mongodb://a.test:1,b.test:2/db'],
+    ['https://S3@a.test/x', 'https://a.test/x'],
+    ['postgres://user:S3"S3@db.test/main', 'postgres://db.test/main'],
+    ['postgres://user:S3/S3@db.test/main', 'postgres://[omitted]'],
+    ['postgres://user:S3?S3@db.test/main', 'postgres://[omitted]'],
+    ['postgres://user:S3#S3@db.test/main', 'postgres://[omitted]'],
+    ['postgres://user:S3@S3/S3@db.test/main', 'postgres://[omitted]'],
+    ['postgres://user:S3', 'postgres://[omitted]'],
+    ['redis://a.test,redis://:S3@b.test', 'redis://a.test,redis://b.test'],
+  ])('removes user and password from %s', (url, kept) => {
+    const err = new Error(`connect ${url} failed`);
+    expect(describeError(err).message).toBe(`connect ${kept} failed`);
+    expect(logged(err)).not.toContain('S3');
+  });
+
+  it.each([
+    'connect ECONNREFUSED http://localhost:4000: refused',
+    'GET http://[::1]:3000/x failed',
+    'see https://registry.test:4873/@scope/pkg for details',
+    'at run (file:///app/node_modules/.pnpm/@scope+pkg@1.2.3/node_modules/@scope/pkg/x.js:1:2)',
+    '{"url":"https://a.test","owner":"team@b.test"}',
+    'is it on? yes, and/or? no',
+    "Cannot read properties of undefined (reading 'x') at Foo.#bar",
+    'handled in soa#515 by team@b.test',
+  ])('keeps %s', (text) => {
+    expect(describeError(new Error(text)).message).toBe(text);
   });
 });
 
@@ -194,9 +257,10 @@ describe('detail operators need', () => {
     expect(JSON.parse(logged(new Error('Unexpected token type: refresh'))).err.message).toBe('Unexpected token type: refresh');
   });
 
-  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a'])('stays fast on a long run of %s', (piece) => {
+  it.each(['http://', '?a=', '[{"', 'Key (', '[ ', "'", 'malformed a', 'time zone "', '?a', '/a?b', '://', '://a:b@', '://a.', '@', '://[', '.', "a'", ':', '?', '/'])('stays fast on a long run of %s', (piece) => {
     const started = performance.now();
     describeError(new Error(piece.repeat(200_000)));
+    describeError(new Error(`x://a${piece.repeat(200_000)}~`));
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

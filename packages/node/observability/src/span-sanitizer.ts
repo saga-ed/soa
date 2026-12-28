@@ -442,7 +442,7 @@ function sanitizeEvents(span: ReadableSpan): void {
     if (firstError !== undefined) throw firstError;
 }
 
-/** Replaces exception text that repeats the request, such as a JSON parse error. True when it did. */
+/** Cleans exception text. True when it repeated the request, such as a JSON parse error, and was replaced. */
 function omitRepeatedInput(attributes: Attributes): boolean {
     const { 'exception.type': type, 'exception.message': message, 'exception.stacktrace': stack } = attributes;
     if (typeof message !== 'string' && typeof stack !== 'string') return false;
@@ -451,10 +451,9 @@ function omitRepeatedInput(attributes: Attributes): boolean {
         typeof message === 'string' ? message : '',
         typeof stack === 'string' ? stack : undefined,
     );
-    if (!safe.changed) return false;
     if (message !== undefined) attributes['exception.message'] = safe.message;
     if (stack !== undefined) attributes['exception.stacktrace'] = safe.stack;
-    return true;
+    return safe.omitted;
 }
 
 /** Instrumentations copy the raw error message into the span status as well. */

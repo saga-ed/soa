@@ -47,17 +47,26 @@ const QUOTING_TEXT = new RegExp(
     'invalid value "',
     'syntax error in tsquery',
     '\\)=\\(',
-    'Code: `22[0-9A-Z]{3}`',
+    'Failing row contains',
+    'Code: `?2[23][0-9A-Z]{3}\\b',
     'Invalid enum value\\. Expected',
     'Unrecognized key',
   ].join('|'),
 );
+const LEADING_LIST = /^\s{0,20}\[\s{0,20}\{/;
 const ISSUE_LIST = /\[\s{0,20}\{\s{0,20}"/;
-// Both are linear: this runs on every logged error.
-const URL_TEXT = /\bhttps?:\/\/[^\s'"`<>]+/gi;
-const QUERY_TEXT = /[?#][\w.%[\]-]{1,100}=[^\s'"`<>]*/g;
+const ISSUE_KEY = /"(?:path|code|received|expected)"/;
+
+// The URL rules run on every logged error: each pattern reads a word once, so they stay linear.
+const AFTER_SCHEME = /:\/\/\S+/g;
+/** A host and optional port with nothing before them. Anything else in that place can be a user or password. */
+const PLAIN_HOST = /^(?:\[[\da-f:.]+\]|[\w.-]*)(?::\d{0,5})?(?=$|[/?#"'`<>,;(){}[\]|\\])/i;
+const TRAILING_MARKS: ReadonlySet<string> = new Set('.:!…');
+/** An apostrophe inside a word belongs to it: `?name=O'Brien`. */
+const WORD = /(?:[^\s'"`<>]|'(?=\w))+/g;
 
 export const OMITTED_MESSAGE = 'message omitted';
+const OMITTED_URL = '[omitted]';
 
 export interface SafeErrorFields {
   type: string;
@@ -97,18 +106,18 @@ export function repeatsInput(err: unknown): boolean {
   }
 }
 
-/** The same rule for errors that were already flattened to text, such as a recorded span event. */
+/** The same rules for errors that were already flattened to text, such as a recorded span event. */
 export function safeErrorText(
   type: string | undefined,
   message: string,
   stack = '',
-): { message: string; stack: string; changed: boolean } {
+): { message: string; stack: string; omitted: boolean } {
   const summary = summarise(type, message);
+  const safe = summary ?? cleanUrls(message);
   if (summary === undefined && !QUOTING_TEXT.test(stack)) {
-    return { message, stack, changed: false };
+    return { message: safe, stack: cleanUrls(stack), omitted: false };
   }
-  const safe = summary ?? message;
-  return { message: safe, stack: header(type ?? 'Error', safe, stackFrames(stack, message)), changed: true };
+  return { message: safe, stack: header(type ?? 'Error', safe, stackFrames(stack, message)), omitted: true };
 }
 
 /** Code locations only. A message can imitate a frame, so the stack header must match the message exactly. */
@@ -136,11 +145,11 @@ function describe(err: unknown, depth: number): SafeErrorFields {
   const stack = err instanceof Error && typeof err.stack === 'string' ? err.stack : '';
   const strict = summary !== undefined || QUOTING_TEXT.test(stack);
   const errors = property(err, 'errors');
-  const safe = summary ?? stripQueries(message);
+  const safe = summary ?? cleanUrls(message);
   return {
     type,
     message: safe,
-    stack: strict ? header(type, safe, stackFrames(stack, message)) : stripQueries(stack),
+    stack: strict ? header(type, safe, stackFrames(stack, message)) : cleanUrls(stack),
     ...details(err),
     ...(cause instanceof Error && depth < MAX_CAUSES && { cause: describe(cause, depth + 1) }),
     ...(Array.isArray(errors) &&
@@ -165,7 +174,7 @@ function build(fields: SafeErrorFields): Error {
 /** A replacement for a message that repeats input; undefined when the message can stay. */
 function summarise(type: string | undefined, message: string, err?: unknown): string | undefined {
   const issues = issuesOf(message, err);
-  if (issues) return issueSummary(issues);
+  if (issues) return issues.length > 0 ? issueSummary(issues) : OMITTED_MESSAGE;
   const code = property(err, 'code');
   const quotes =
     (type !== undefined && (QUOTING_TYPES.has(type) || QUOTING_SQLSTATE.test(type))) ||
@@ -195,10 +204,10 @@ function issuesOf(message: string, err: unknown): unknown[] | undefined {
   const own = property(err, 'issues');
   if (Array.isArray(own)) return own;
   const start = message.search(ISSUE_LIST);
-  if (start === -1 || !message.includes('"path"') || !message.includes('"code"')) return undefined;
+  if (!LEADING_LIST.test(message) && (start === -1 || !ISSUE_KEY.test(message))) return undefined;
   try {
     const parsed: unknown = JSON.parse(message.slice(start, message.lastIndexOf(']') + 1));
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) && typeof property(parsed[0], 'code') === 'string' ? parsed : [];
   } catch {
     return [];
   }
@@ -230,8 +239,33 @@ function property(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
-function stripQueries(text: string): string {
-  return text.replace(URL_TEXT, (url) => url.split(/[?#]/, 1)[0]!).replace(QUERY_TEXT, '');
+function cleanUrls(text: string): string {
+  // User and password first: a password can hold the `?` or `#` that starts a query.
+  return text
+    .replace(AFTER_SCHEME, (urls) => urls.split('://').map((part, i) => (i === 0 ? part : cutUserinfo(part))).join('://'))
+    .replace(WORD, cutQuery);
+}
+
+/** Takes what follows `://`. */
+function cutUserinfo(rest: string): string {
+  let end = rest.length;
+  while (end > 0 && TRAILING_MARKS.has(rest[end - 1]!)) end--;
+  if (PLAIN_HOST.test(rest.slice(0, end))) return rest;
+  const at = rest.lastIndexOf('@');
+  if (at === -1) return rest.includes(':') ? OMITTED_URL : rest;
+  const pathStart = rest.search(/[/?#]/);
+  // An `@` after the path start is either part of the path or of the password.
+  return pathStart === -1 || at < pathStart ? rest.slice(at + 1) : OMITTED_URL;
+}
+
+/** Cuts from the first `?` or `#` after a slash, or from any that starts `name=` or `&` pairs. */
+function cutQuery(word: string): string {
+  const mark = word.search(/[?#]/);
+  if (mark === -1) return word;
+  if (/[=&]/.test(word.slice(mark + 1))) return word.slice(0, mark);
+  const slash = word.indexOf('/');
+  const query = slash === -1 ? -1 : slash + word.slice(slash).search(/[?#]/);
+  return query >= slash && slash !== -1 && /[\w%]/.test(word.slice(query + 1)) ? word.slice(0, query) : word;
 }
 
 function header(type: string, message: string, frames: string[]): string {

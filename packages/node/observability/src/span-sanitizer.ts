@@ -1,6 +1,7 @@
 import { diag, type Attributes } from '@opentelemetry/api';
 import type { SpanExporter, ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { ExportResultCode, type ExportResult } from '@opentelemetry/core';
+import { OMITTED_MESSAGE, safeErrorText } from '@saga-ed/soa-logger/safe-error';
 
 /**
  * PII span sanitizer.
@@ -403,8 +404,15 @@ function sanitizeEvents(span: ReadableSpan): void {
     if (!Array.isArray(span.events)) return;
 
     let firstError: unknown;
+    let omitted = false;
     for (const event of span.events) {
         if (!event.attributes) continue;
+        try {
+            omitted = omitRepeatedInput(event.attributes) || omitted;
+        } catch (err) {
+            omitted = true;
+            if (firstError === undefined) firstError = err;
+        }
         for (const key of EXCEPTION_TEXT_ATTR_KEYS) {
             // Per-KEY, per-EVENT isolation — see `sanitizeAttributes`. A frozen
             // event[0] used to abort the loop and ship event[1]'s message
@@ -422,7 +430,36 @@ function sanitizeEvents(span: ReadableSpan): void {
         }
     }
 
+    try {
+        sanitizeStatus(span, omitted);
+    } catch (err) {
+        if (firstError === undefined) firstError = err;
+    }
+
     if (firstError !== undefined) throw firstError;
+}
+
+/** Replaces exception text that repeats the request, such as a JSON parse error. True when it did. */
+function omitRepeatedInput(attributes: Attributes): boolean {
+    const { 'exception.type': type, 'exception.message': message, 'exception.stacktrace': stack } = attributes;
+    if (typeof message !== 'string' && typeof stack !== 'string') return false;
+    const safe = safeErrorText(
+        typeof type === 'string' ? type : undefined,
+        typeof message === 'string' ? message : '',
+        typeof stack === 'string' ? stack : undefined,
+    );
+    if (!safe.changed) return false;
+    if (message !== undefined) attributes['exception.message'] = safe.message;
+    if (stack !== undefined) attributes['exception.stacktrace'] = safe.stack;
+    return true;
+}
+
+/** Instrumentations copy the raw error message into the span status as well. */
+function sanitizeStatus(span: ReadableSpan, omitted: boolean): void {
+    const message = span.status?.message;
+    if (typeof message !== 'string') return;
+    const safe = omitted ? OMITTED_MESSAGE : sanitizeText(safeErrorText(undefined, message).message);
+    if (safe !== message) span.status.message = safe;
 }
 
 // Detectability of a persistent sanitize failure must NOT depend on whether a

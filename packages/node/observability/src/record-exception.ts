@@ -1,4 +1,5 @@
 import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { repeatsInput, toSafeError } from '@saga-ed/soa-logger/safe-error';
 import { sanitizeText, warnSanitizeFailure } from './span-sanitizer.js';
 
 /**
@@ -35,7 +36,8 @@ export function recordSpanException(err: unknown, span?: Span): void {
         // object or a poisoned `toString`/`Symbol.toPrimitive`, and callers drop
         // this into arbitrary catch blocks on the strength of the never-throw
         // contract above.
-        const error = err instanceof Error ? err : new Error(String(err));
+        const thrown = err instanceof Error ? err : new Error(String(err));
+        const error = repeatsInput(thrown) ? toSafeError(thrown) : thrown;
         const { exception, message } = sanitizeException(error);
 
         target.recordException(exception);

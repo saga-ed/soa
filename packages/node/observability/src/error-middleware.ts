@@ -1,7 +1,12 @@
-import type { ErrorRequestHandler, Request } from 'express';
+import type { ErrorRequestHandler } from 'express';
 import type { ILogger } from '@saga-ed/soa-logger';
 import { recordSpanException } from './record-exception.js';
-import { describeRequestError, spanSafeError } from './request-error.js';
+import { describeRequestError } from './request-error.js';
+
+export interface StructuredErrorOptions {
+    /** Answer a 4xx error with its own status, as Express does by default, instead of 500. */
+    keepClientStatus?: boolean;
+}
 
 /**
  * Express error middleware that routes `next(err)` calls through the
@@ -19,21 +24,23 @@ import { describeRequestError, spanSafeError } from './request-error.js';
  *
  * Register AFTER all routes via `app.use(structuredErrorMiddleware(logger))`.
  */
-export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler {
+export function structuredErrorMiddleware(
+    logger: ILogger,
+    options: StructuredErrorOptions = {}
+): ErrorRequestHandler {
     return (err, req, res, _next) => {
         // Everything before the response is best-effort. A throw here would be
         // a throw from inside an error handler, which Express hands to
         // `finalhandler` — the client would get a raw stack trace instead of
-        // the opaque 500 below, and the error would never reach the log
-        // pipeline. Reading a thrown value can itself throw (a getter, a proxy),
-        // so that is guarded too.
+        // the opaque 500 below.
+        let status = 500;
         try {
-            recordSpanException(spanSafeError(err));
-        } catch {
-            // The log line below still has to go out.
-        }
-        try {
-            logger.error('unhandled request error', undefined, requestErrorFields(err, req));
+            recordSpanException(err);
+            const fields = describeRequestError(err, req);
+            if (options.keepClientStatus && fields.statusCode && fields.statusCode < 500) {
+                status = fields.statusCode;
+            }
+            logger.error('unhandled request error', undefined, fields);
         } catch {
             // The logger itself failed. Still send the response below.
         }
@@ -41,14 +48,8 @@ export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler 
         if (res.headersSent) {
             return;
         }
-        res.status(500).json({ error: 'internal server error' });
+        res.status(status).json({
+            error: status === 500 ? 'internal server error' : 'bad request',
+        });
     };
-}
-
-function requestErrorFields(err: unknown, req: Request): object {
-    try {
-        return describeRequestError(err, req);
-    } catch {
-        return { errorName: 'Unreadable', method: req.method };
-    }
 }

@@ -19,7 +19,8 @@ export {
     type EmfReporter,
     type EmfReporterOptions,
 } from './emf-reporter.js';
-export { structuredErrorMiddleware } from './error-middleware.js';
+export { structuredErrorMiddleware, type StructuredErrorOptions } from './error-middleware.js';
+export { describeRequestError, type RequestErrorFields } from './request-error.js';
 export { recordSpanException } from './record-exception.js';
 export {
     recordTRPCSpanException,

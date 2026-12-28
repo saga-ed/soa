@@ -4,6 +4,7 @@ import pino, { Logger, TransportTargetOptions } from 'pino';
 import { trace } from '@opentelemetry/api';
 import { ILogger } from './i-logger.js';
 import type { PinoLoggerConfig } from './pino-logger-schema.js';
+import { describeError } from './safe-error.js';
 
 /**
  * Fleet-wide PII redaction for structured log fields. Defense-in-depth so a
@@ -63,6 +64,11 @@ const REDACT_PATHS = [
 
 /** Shared so both pino construction paths (prod stdout + transport) redact identically. */
 export const redact = { paths: [...REDACT_PATHS], censor: '[REDACTED]' };
+
+const serializeError = (value: unknown): unknown => (value instanceof Error ? describeError(value) : value);
+
+/** Errors logged as `err` or `error` keep a fixed set of fields; clients hang requests and headers off them. */
+export const serializers = { err: serializeError, error: serializeError };
 
 /**
  * Merges the active OTel span's trace/span IDs into every log line so
@@ -216,7 +222,7 @@ export class PinoLogger implements ILogger {
     if (useDirectStdout) {
       const dest = pinoFn.destination({ dest: logFile ?? 1, sync: false });
       this.logger = pinoFn(
-        { level: config.level, redact, base, mixin: traceCorrelationMixin },
+        { level: config.level, redact, serializers, base, mixin: traceCorrelationMixin },
         dest,
       );
       this.logger.info(`Logger initialized with level ${config.level}`);
@@ -304,6 +310,7 @@ export class PinoLogger implements ILogger {
     this.logger = pinoFn({
       level: config.level,
       redact,
+      serializers,
       base,
       mixin: traceCorrelationMixin,
       transport: {

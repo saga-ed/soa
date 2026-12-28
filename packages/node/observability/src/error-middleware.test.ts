@@ -4,8 +4,8 @@ import express, { type Express } from 'express';
 import { trace, type Span } from '@opentelemetry/api';
 import type { ILogger } from '@saga-ed/soa-logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { structuredErrorMiddleware } from './error-middleware.js';
-import { describeRequestError, spanSafeError } from './request-error.js';
+import { structuredErrorMiddleware, type StructuredErrorOptions } from './error-middleware.js';
+import { describeRequestError } from './request-error.js';
 
 const MARK = 'MADEUP';
 let server: Server | undefined;
@@ -157,7 +157,12 @@ describe('structuredErrorMiddleware output', () => {
 
         expect(res.status).toBe(500);
         expect(lines.map(l => JSON.parse(l))).toEqual([
-            { msg: 'unhandled request error', errorName: 'Unreadable', method: 'GET' },
+            {
+                msg: 'unhandled request error',
+                errorName: 'Unreadable',
+                method: 'GET',
+                route: 'unknown',
+            },
         ]);
     });
 
@@ -170,6 +175,32 @@ describe('structuredErrorMiddleware output', () => {
         expect(lines[0]).not.toContain(MARK);
         expect(traced()).not.toContain(MARK);
     });
+});
+
+describe('keepClientStatus', () => {
+    const answer = (options: StructuredErrorOptions | undefined, err: unknown) => {
+        const { logger } = capture();
+        const res = { headersSent: false, status: vi.fn().mockReturnThis(), json: vi.fn() };
+        const req = { method: 'GET', headers: {} };
+        structuredErrorMiddleware(logger, options)(err, req as never, res as never, vi.fn());
+        return [res.status.mock.calls[0]?.[0], res.json.mock.calls[0]?.[0]];
+    };
+    const client = Object.assign(new SyntaxError(MARK), { status: 400 });
+
+    it('answers a 4xx error with its own status only when asked', () => {
+        expect(answer({ keepClientStatus: true }, client)).toEqual([400, { error: 'bad request' }]);
+        expect(answer(undefined, client)).toEqual([500, { error: 'internal server error' }]);
+    });
+
+    it.each([[new Error('x')], [Object.assign(new Error('x'), { status: 503 })]])(
+        'still answers 500 to a server error',
+        err => {
+            expect(answer({ keepClientStatus: true }, err)).toEqual([
+                500,
+                { error: 'internal server error' },
+            ]);
+        }
+    );
 });
 
 describe('describeRequestError', () => {
@@ -219,29 +250,5 @@ describe('describeRequestError', () => {
             method: 'GET',
             route: 'unmatched',
         });
-    });
-});
-
-describe('spanSafeError', () => {
-    it.each([
-        ['a non-numeric status', { status: 'fail', statusCode: 400 }],
-        ['a numeric string status', { status: '400' }],
-    ])('replaces the message of a client error with %s', (_label, fields) => {
-        const safe = spanSafeError(Object.assign(new Error(MARK), fields)) as Error;
-        expect(safe.message).toBe('status 400, message omitted');
-        expect(safe.stack).not.toContain(MARK);
-    });
-
-    it.each([[Symbol('s')], [Object.create(null) as object]])(
-        'ignores a status that is neither number nor string',
-        status => {
-            const err = Object.assign(new Error('db down'), { status });
-            expect(spanSafeError(err)).toBe(err);
-        }
-    );
-
-    it('returns an ordinary server error unchanged', () => {
-        const err = Object.assign(new Error('pool exhausted'), { status: 503 });
-        expect(spanSafeError(err)).toBe(err);
     });
 });

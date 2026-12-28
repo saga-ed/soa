@@ -92,3 +92,35 @@ describe('createTRPCErrorLogger', () => {
         expect(span.recordException).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('createTRPCErrorLogger input safety', () => {
+    const MARK = 'MADEUP';
+    const parse = () => {
+        try {
+            return JSON.parse(MARK) as never;
+        } catch (err) {
+            return err as Error;
+        }
+    };
+    const issues = [{ code: 'invalid_enum_value', path: ['role'], received: MARK }];
+    const zod = Object.assign(new Error(JSON.stringify(issues)), { name: 'ZodError', issues });
+    const upstream = Object.assign(new Error('Unauthorized'), {
+        meta: { response: { headers: MARK } },
+        config: { headers: { authorization: MARK } },
+    });
+
+    it.each([
+        ['an unparseable input', 'PARSE_ERROR', parse(), 'message omitted'],
+        ['a rejected input', 'BAD_REQUEST', zod, 'validation failed: invalid_enum_value at role'],
+        ['a failed service call', 'INTERNAL_SERVER_ERROR', upstream, 'Unauthorized'],
+    ])('logs %s without its content', (_label, code, cause, expected) => {
+        const log = sink();
+
+        createTRPCErrorLogger(log)({ error: trpcError(code, cause.message, cause), path: 'pods.list' });
+
+        const [message, error] = log.error.mock.calls[0] as [string, Error];
+        expect(message).toBe(`tRPC error on pods.list [${code}]: ${expected}`);
+        const everything = Object.getOwnPropertyNames(error).map(key => [key, (error as never)[key]]);
+        expect(JSON.stringify([message, everything])).not.toContain(MARK);
+    });
+});

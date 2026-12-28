@@ -1,3 +1,4 @@
+import { safeErrorMessage, toSafeError } from '@saga-ed/soa-logger/safe-error';
 import { recordTRPCSpanException, type TRPCFormattableError } from './record-trpc-exception.js';
 
 export interface TRPCErrorLogSink {
@@ -22,6 +23,7 @@ export const TRPC_PER_REQUEST_CODES: ReadonlySet<string> = new Set(['UNAUTHORIZE
  * Codes in `perRequestCodes` log at most once per request per code: tRPC calls
  * `onError` once per procedure, so one rejected batch is otherwise N lines.
  * Every other code logs once per procedure, with the underlying cause.
+ * Messages that repeat the caller's input are replaced by a summary.
  */
 export function createTRPCErrorLogger(
     logger: TRPCErrorLogSink,
@@ -44,8 +46,8 @@ export function createTRPCErrorLogger(
 
         const underlying = error.cause instanceof Error ? error.cause : error;
         logger.error(
-            `tRPC error on ${path ?? 'unknown'} [${error.code}]: ${error.message}`,
-            underlying instanceof Error ? underlying : undefined,
+            `tRPC error on ${path ?? 'unknown'} [${error.code}]: ${safeErrorMessage(error)}`,
+            underlying instanceof Error ? toSafeError(underlying) : undefined,
         );
     };
 }

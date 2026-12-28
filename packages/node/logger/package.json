@@ -1,6 +1,6 @@
 {
   "name": "@saga-ed/soa-logger",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "license": "MIT",
   "private": false,
   "scripts": {
@@ -13,6 +13,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./safe-error": {
+      "types": "./dist/safe-error.d.ts",
+      "default": "./dist/safe-error.js"
     },
     "./mocks": {
       "types": "./dist/mocks/mock-logger.d.ts",

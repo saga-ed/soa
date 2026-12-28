@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import type { ILogger } from '@saga-ed/soa-logger';
 import { recordSpanException } from './record-exception.js';
+import { describeRequestError, spanSafeError } from './request-error.js';
 
 /**
  * Express error middleware that routes `next(err)` calls through the
@@ -14,6 +15,8 @@ import { recordSpanException } from './record-exception.js';
  * corresponding span reaches Datadog flagged as an error but empty, since
  * OTel derives the error flag from the status code alone.
  *
+ * Logs the fields of `RequestErrorFields` only. Don't add the error object, its message or the URL.
+ *
  * Register AFTER all routes via `app.use(structuredErrorMiddleware(logger))`.
  */
 export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler {
@@ -22,14 +25,11 @@ export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler 
         // a throw from inside an error handler, which Express hands to
         // `finalhandler` — the client would get a raw stack trace instead of
         // the opaque 500 below, and the error would never reach the log
-        // pipeline. `String(err)` alone can throw, for a null-prototype object
-        // or a poisoned `toString`, so the coercion must be guarded too.
+        // pipeline. Reading a thrown value can itself throw (a getter, a proxy),
+        // so that is guarded too.
         try {
-            recordSpanException(err);
-            logger.error(
-                `unhandled error on ${req.method} ${req.originalUrl}`,
-                toError(err),
-            );
+            recordSpanException(spanSafeError(err));
+            logger.error('unhandled request error', undefined, describeRequestError(err, req));
         } catch {
             // Nothing safe left to log with — the logger or the value itself is
             // the thing that failed. Still send the response below.
@@ -40,15 +40,4 @@ export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler 
         }
         res.status(500).json({ error: 'internal server error' });
     };
-}
-
-function toError(err: unknown): Error {
-    if (err instanceof Error) {
-        return err;
-    }
-    try {
-        return new Error(String(err));
-    } catch {
-        return new Error('unstringifiable thrown value');
-    }
 }

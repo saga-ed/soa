@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       single_package:
-        description: "Package path to publish (e.g. packages/node/health). Its version must already be committed; bump it in the PR. For a branch prerelease, commit a -dev.N version and dispatch with --ref <branch>."
+        description: "Package path to publish (e.g. packages/node/health). Its version must already be committed; bump it in the PR. CodeArtifact publishes run from main only."
         required: true
         type: string
       publish_target:
@@ -68,6 +68,13 @@ jobs:
           NEW_VERSION=$(jq -r '.version' "$SINGLE_PACKAGE/package.json")
           echo "new-version=$NEW_VERSION" >> $GITHUB_OUTPUT
           echo "Publishing committed version $NEW_VERSION of $SINGLE_PACKAGE"
+
+      # Fails before either registry is written, so `both` cannot half-publish.
+      - name: Require main for CodeArtifact
+        if: ${{ vars.SOA_PUBLISH_ROLE_ARN != '' && github.ref != 'refs/heads/main' && github.event.inputs.publish_target != 'github' && github.event.inputs.dry_run != 'true' }}
+        run: |
+          echo "::error::CodeArtifact publishes run from main only. Use publish_target=github, or publish a -dev.N version by hand."
+          exit 1
 
   test:
     name: Test Package
@@ -285,7 +292,8 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          # The publish role trusts main only.
+          role-to-assume: ${{ vars.SOA_PUBLISH_ROLE_ARN || vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Get CodeArtifact auth token

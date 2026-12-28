@@ -167,6 +167,14 @@ describe('validation errors', () => {
 });
 
 describe('URLs in error text', () => {
+  it('omits a message that was changed after a stack that repeats input', () => {
+    const err = new Error(`Failing row contains (${MARK})`);
+    void err.stack;
+    err.message = 'https://a.test/users/5';
+    expect(describeError(err).message).toBe('message omitted');
+    expect(logged(err)).not.toContain(MARK);
+  });
+
   it('shows only issue codes that Zod defines', () => {
     const text = `[{"code":"${MARK}","path":["role"]},{"code":"too_big","path":["name"]}]`;
     expect(describeError(new Error(text)).message).toBe('validation failed: invalid at role, too_big at name');
@@ -198,14 +206,19 @@ describe('URLs in error text', () => {
     ['redis://:S3@cache.test:6379', 'redis://[omitted]@cache.test:6379'],
     ['mongodb+srv://user:S3@c.test/db?w=1', 'mongodb+srv://[omitted]@c.test/db'],
     ['https://S3@a.test/x', 'https://[omitted]@a.test/x'],
-    ...['"', '/', '?', '#', '(', ')', ',', ';', '{', '|', '\\', '<', '`', "'", '12345/', '1#', ':', '://'].map((mark) => [
+    ['postgres://user:S3?S3@db.test/main', 'postgres://[omitted]'],
+    ['postgres://user:#S3@db.test/main', 'postgres://[omitted]'],
+    ...['"', '/', '(', ')', ',', ';', '{', '|', '\\', '<', '`', "'", '12345/', ':', '://'].map((mark) => [
       `postgres://user:${mark}S3@db.test/main`,
       'postgres://[omitted]@db.test/main',
     ]),
     ['http://CORP\\S3:S3@proxy.test:80/x', 'http://[omitted]@proxy.test:80/x'],
     ['redis://a.test,redis://:S3@b.test', 'redis://[omitted]@b.test'],
     ['file:///x,redis://:S3@b.test', 'file://[omitted]@b.test'],
-    ['https://a.test/x?q=S3&to=me@b.test', 'https://[omitted]@b.test'],
+    ['https://a.test/x?q=S3&to=me@b.test', 'https://[omitted]'],
+    ['https://a.test/x?to=me@b.test&code=S3', 'https://[omitted]'],
+    ['https://a.test/x#me@b.test/S3', 'https://[omitted]'],
+    ['https://user:S3@a.test/x?to=me@b.test&code=S3', 'https://[omitted]'],
     ['postgres://user:S3', 'postgres://[omitted]'],
     ['postgres://user:(S3', 'postgres://[omitted]'],
   ])('removes user and password from %s', (url, kept) => {

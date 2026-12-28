@@ -112,10 +112,7 @@ export function repeatsInput(err: unknown): boolean {
   }
 }
 
-/**
- * The same summary for an error that was already flattened to text, such as a recorded span event. Undefined when
- * the text can stay; the caller still has to clean the message it gets.
- */
+/** The same summary for an error that is already text, such as a recorded span event. Undefined when it can stay. */
 export function summariseErrorText(
   type: string | undefined,
   message: string,
@@ -123,7 +120,7 @@ export function summariseErrorText(
 ): { message: string; stack: string } | undefined {
   const summary = summarise(type, message);
   if (summary === undefined && !QUOTING_TEXT.test(stack)) return undefined;
-  const safe = summary ?? message;
+  const safe = summary ?? OMITTED_MESSAGE;
   return { message: safe, stack: header(type ?? 'Error', safe, stackFrames(stack, message)) };
 }
 
@@ -152,7 +149,7 @@ function describe(err: unknown, depth: number): SafeErrorFields {
   const stack = err instanceof Error && typeof err.stack === 'string' ? err.stack : '';
   const strict = summary !== undefined || QUOTING_TEXT.test(stack);
   const errors = property(err, 'errors');
-  const safe = summary ?? cleanUrls(message);
+  const safe = summary ?? (strict ? OMITTED_MESSAGE : cleanUrls(message));
   return {
     type,
     message: safe,
@@ -258,7 +255,9 @@ function cutUserinfo(word: string): string {
   if (scheme === -1 || at < scheme) return word;
   // Stack frames: `file:///` has no host, so no user info either.
   if (word.startsWith('file:///', scheme - 4) && word.lastIndexOf('://') === scheme) return word;
-  return `${word.slice(0, scheme + 3)}${OMITTED_PART}${word.slice(at)}`;
+  // After a `?` or `#` the `@` can be part of a query, and then so is what follows it.
+  const kept = /[?#]/.test(word.slice(scheme, at)) ? '' : word.slice(at);
+  return `${word.slice(0, scheme + 3)}${OMITTED_PART}${kept}`;
 }
 
 /** Drops the rest of the word from the first `?` or `#` after a slash, or from any that starts `name=` or `&` pairs. */

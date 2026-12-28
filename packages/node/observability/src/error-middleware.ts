@@ -1,4 +1,4 @@
-import type { ErrorRequestHandler } from 'express';
+import type { ErrorRequestHandler, Request } from 'express';
 import type { ILogger } from '@saga-ed/soa-logger';
 import { recordSpanException } from './record-exception.js';
 import { describeRequestError, spanSafeError } from './request-error.js';
@@ -29,10 +29,13 @@ export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler 
         // so that is guarded too.
         try {
             recordSpanException(spanSafeError(err));
-            logger.error('unhandled request error', undefined, describeRequestError(err, req));
         } catch {
-            // Nothing safe left to log with — the logger or the value itself is
-            // the thing that failed. Still send the response below.
+            // The log line below still has to go out.
+        }
+        try {
+            logger.error('unhandled request error', undefined, requestErrorFields(err, req));
+        } catch {
+            // The logger itself failed. Still send the response below.
         }
 
         if (res.headersSent) {
@@ -40,4 +43,12 @@ export function structuredErrorMiddleware(logger: ILogger): ErrorRequestHandler 
         }
         res.status(500).json({ error: 'internal server error' });
     };
+}
+
+function requestErrorFields(err: unknown, req: Request): object {
+    try {
+        return describeRequestError(err, req);
+    } catch {
+        return { errorName: 'Unreadable', method: req.method };
+    }
 }

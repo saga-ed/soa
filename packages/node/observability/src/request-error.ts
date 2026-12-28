@@ -11,7 +11,8 @@ const MAX_FRAMES = 50;
 export interface RequestErrorFields {
     errorName: string;
     errorCode?: string;
-    status?: number;
+    /** Not `status`: Datadog reads that attribute as the log level. */
+    statusCode?: number;
     method: string;
     /** Registered pattern (`/users/:id`), relative to its router; never the requested URL. */
     route: string;
@@ -22,13 +23,13 @@ export interface RequestErrorFields {
 
 export function describeRequestError(err: unknown, req: Request): RequestErrorFields {
     const errorCode = safeCode(err);
-    const status = errorStatus(err);
+    const statusCode = errorStatus(err);
     const bodyLength = requestBodyLength(err, req);
     const frames = stackFrames(err);
     return {
         errorName: errorName(err),
         ...(errorCode !== undefined && { errorCode }),
-        ...(status !== undefined && { status }),
+        ...(statusCode !== undefined && { statusCode }),
         method: req.method,
         route: routePattern(req),
         ...(bodyLength !== undefined && { bodyLength }),
@@ -48,9 +49,7 @@ export function spanSafeError(err: unknown): unknown {
     const status = errorStatus(err);
     const code = safeCode(err);
     const standIn = new Error(
-        status === undefined
-            ? 'request could not be read'
-            : `request rejected with status ${status}`
+        status === undefined ? 'message omitted' : `status ${status}, message omitted`
     );
     standIn.name = name;
     standIn.stack = [`${name}: ${standIn.message}`, ...stackFrames(err)].join('\n');
@@ -84,10 +83,9 @@ function safeCode(err: unknown): string | undefined {
 }
 
 function errorStatus(err: unknown): number | undefined {
-    const status = property(err, 'status') ?? property(err, 'statusCode');
-    return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
-        ? status
-        : undefined;
+    return [property(err, 'status'), property(err, 'statusCode')]
+        .map(Number)
+        .find(status => Number.isInteger(status) && status >= 400 && status <= 599);
 }
 
 function routePattern(req: Request): string {
@@ -107,7 +105,7 @@ function requestBodyLength(err: unknown, req: Request): number | undefined {
     return header !== undefined && /^\d{1,15}$/.test(header) ? Number(header) : undefined;
 }
 
-/** A message can span lines and imitate a frame: frames count only when the current message is exactly the header's. */
+/** A message can span lines and imitate a frame, so frames are kept only when the stack header matches the message. */
 function stackFrames(err: unknown): string[] {
     if (
         !(err instanceof Error) ||

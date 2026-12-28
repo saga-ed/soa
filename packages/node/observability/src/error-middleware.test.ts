@@ -87,7 +87,7 @@ describe('structuredErrorMiddleware output', () => {
         expect(JSON.parse(lines[0]!)).toMatchObject({
             msg: 'unhandled request error',
             errorName: 'SyntaxError',
-            status: 400,
+            statusCode: 400,
             method: 'POST',
             route: 'unmatched',
             bodyLength: Buffer.byteLength(body),
@@ -140,9 +140,25 @@ describe('structuredErrorMiddleware output', () => {
 
         await send(logger, app => app.all('/users/:id', (_q, s) => void s.end()), path, init);
 
-        expect(JSON.parse(lines[0]!)).toMatchObject({ status });
+        expect(JSON.parse(lines[0]!)).toMatchObject({ statusCode: status });
         expect(lines[0]).not.toContain(MARK);
         expect(traced().toUpperCase()).not.toContain(MARK);
+    });
+
+    it('still logs one line when the error cannot be read', async () => {
+        const { logger, lines } = capture();
+        const fail = Object.defineProperty(new Error(MARK), 'status', {
+            get() {
+                throw new Error(MARK);
+            },
+        });
+
+        const res = await send(logger, app => app.get('/x', (_q, _s, next) => next(fail)), '/x');
+
+        expect(res.status).toBe(500);
+        expect(lines.map(l => JSON.parse(l))).toEqual([
+            { msg: 'unhandled request error', errorName: 'Unreadable', method: 'GET' },
+        ]);
     });
 
     it('treats a parse failure inside a route the same way', async () => {
@@ -207,6 +223,15 @@ describe('describeRequestError', () => {
 });
 
 describe('spanSafeError', () => {
+    it.each([
+        ['a non-numeric status', { status: 'fail', statusCode: 400 }],
+        ['a numeric string status', { status: '400' }],
+    ])('replaces the message of a client error with %s', (_label, fields) => {
+        const safe = spanSafeError(Object.assign(new Error(MARK), fields)) as Error;
+        expect(safe.message).toBe('status 400, message omitted');
+        expect(safe.stack).not.toContain(MARK);
+    });
+
     it('returns an ordinary server error unchanged', () => {
         const err = Object.assign(new Error('pool exhausted'), { status: 503 });
         expect(spanSafeError(err)).toBe(err);

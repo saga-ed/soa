@@ -262,7 +262,7 @@ export class PostgresProvider {
       connectionTimeoutMs: config.connectionTimeoutMs,
       statementTimeoutMs: config.statementTimeoutMs,
       lockTimeoutMs: config.lockTimeoutMs,
-      queryTimeoutMs: config.queryTimeoutMs,
+      queryTimeoutMs: config.queryTimeoutMs ?? POOL_DEFAULTS.queryTimeoutMs,
       idleInTransactionSessionTimeoutMs: config.idleInTransactionSessionTimeoutMs,
     };
   }

@@ -74,16 +74,24 @@ export function queryTimeoutClient(timeoutMs: number): new () => ClientBase {
         if (!hasCallback) void Promise.resolve(result).then(settled, settled);
         return result;
       } catch (err) {
-        settled();
+        this.remove(entry, entry);
         throw err;
       }
     }
 
+    /** A finished query shows that streams before it have ended, but not while a timed one is ahead. */
     private settled(entry: Entry): void {
-      const at = this.entries.indexOf(entry);
-      if (at < 0) return;
-      this.entries.splice(0, at + 1);
-      this.restart();
+      const firstTimed = this.entries.find((e) => e.timed);
+      this.remove(firstTimed === entry ? this.entries[0]! : entry, entry);
+    }
+
+    private remove(from: Entry, to: Entry): void {
+      const end = this.entries.indexOf(to);
+      if (end < 0) return;
+      const oldest = this.entries[0];
+      const start = this.entries.indexOf(from);
+      this.entries.splice(start, end - start + 1);
+      if (this.entries[0] !== oldest) this.restart();
     }
 
     /** Gives the oldest query the full time from now, unless it is a stream or cursor. */

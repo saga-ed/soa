@@ -152,7 +152,29 @@ it('a query that throws at once is not counted', async () => {
   expect(() => client.query(null as never)).toThrow(TypeError);
   await new Promise((r) => setTimeout(r, 200));
   await client.query('wait 0');
+  const hang = client.query('hang');
+  expect(() => client.query(null as never)).toThrow(TypeError);
+  await expect(hang).rejects.toMatchObject(timeout);
   client.release();
+  await provider.disconnect();
+});
+
+it("a queued query that ends by pg's own query_timeout does not stop the timer of the running one", async () => {
+  const provider = await connect(200);
+  const client = await provider.getPool().connect();
+  const hang = client.query('hang');
+  await expect(client.query({ text: 'wait 0', query_timeout: 50 } as never)).rejects.toThrow('Query read timeout');
+  await expect(hang).rejects.toMatchObject(timeout);
+  client.release();
+  await provider.disconnect();
+});
+
+it('a config built without the schema and without the option connects, with the timeout off', async () => {
+  const config = { ...PostgresProviderSchema.parse({ instanceName: 't', host: '127.0.0.1', port, database: 'd', username: 'u', password: 'p' }) };
+  delete (config as { queryTimeoutMs?: number }).queryTimeoutMs;
+  const provider = new PostgresProvider(config);
+  await provider.connect();
+  expect((provider.getPool() as Pool & { options: { Client?: unknown } }).options.Client).toBeUndefined();
   await provider.disconnect();
 });
 

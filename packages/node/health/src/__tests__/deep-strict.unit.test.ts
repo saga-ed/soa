@@ -181,7 +181,7 @@ describe('deepReport strict', () => {
     expect('strict' in (await dr.deepReport())).toBe(false);
   });
 
-  it('a flood shares one run and starts at most one per deepCacheMs', async () => {
+  it('concurrent callers share one run, and a new one starts after deepCacheMs', async () => {
     const { dr, calls } = setup();
     await Promise.all(Array.from({ length: 20 }, () => dr.deepReport('public', { strict: true })));
     await dr.deepReport('public', { strict: true });
@@ -201,7 +201,7 @@ describe('deepReport strict', () => {
     ['onEvent', { onEvent: boom }],
     ['onProbeError', { onProbeError: boom }],
     ['isDraining', { isDraining: boom }],
-  ] as const)('a throwing %s does not lift the limit', async (_name, opts) => {
+  ] as const)('a throwing %s still counts as a run', async (_name, opts) => {
     const { dr, now, calls } = setup(opts);
     now.probe = fails(coded('ECONNREFUSED'));
     const ask = () => dr.deepReport('public', { strict: true }).then((r) => r.httpStatus, () => 503);
@@ -210,6 +210,62 @@ describe('deepReport strict', () => {
     await vi.advanceTimersByTimeAsync(5000);
     await ask();
     expect(calls.probe).toBe(2);
+  });
+
+  it.each(['probe', 'schema', 'fresh'] as const)('an unsettled %s call is a timeout and is not started again', async (kind) => {
+    const { dr, now, calls } = setup({ fresh: true });
+    let release = (): void => undefined;
+    now[kind] = () => new Promise<void>((r) => (release = r));
+    const ask = () => settle(dr.deepReport('internal', { strict: true }));
+    for (let i = 0; i < 4; i++) {
+      const r = await ask();
+      expect(r.httpStatus).toBe(503);
+      expect(r.dependencies![0]!.reason).toBe('timeout');
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    expect(calls[kind]).toBe(1);
+    release();
+    now[kind] = ok;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await ask()).httpStatus).toBe(200);
+    expect(calls[kind]).toBe(2);
+  });
+
+  it('a caller can join an earlier run; generatedAt is the start of that run', async () => {
+    const { dr, now, calls } = setup();
+    let release = (): void => undefined;
+    now.probe = () => new Promise<void>((r) => (release = r));
+    const startedAt = new Date().toISOString();
+    const first = dr.deepReport('public', { strict: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    const joined = dr.deepReport('public', { strict: true });
+    release();
+    expect((await joined).generatedAt).toBe(startedAt);
+    expect(await first).toEqual(await joined);
+    expect(calls.probe).toBe(1);
+  });
+
+  it('draining shows at once on a reused result', async () => {
+    let draining = false;
+    const { dr, calls } = setup({ isDraining: () => draining });
+    expect((await dr.deepReport('public', { strict: true })).verdict).toBe('ready');
+    draining = true;
+    expect(await dr.deepReport('public', { strict: true })).toMatchObject({ verdict: 'draining', httpStatus: 503, strict: true });
+    expect(calls.probe).toBe(1);
+  });
+
+  it('a throwing client() reaches onProbeError once per run', async () => {
+    const seen: string[] = [];
+    const dr = createDeepReadiness({
+      manifest: declareDependencies({
+        service: 'svc',
+        dependencies: [dep({ name: 'bad', kind: 'custom', criticality: 'critical', scope: 'task', client: boom, probe: ok })],
+      }),
+      bootMode: 'warn',
+      onProbeError: (name) => void seen.push(name),
+    });
+    for (let i = 0; i < 5; i++) expect((await dr.deepReport('public', { strict: true })).httpStatus).toBe(503);
+    expect(seen).toEqual(['bad']);
   });
 
   it('a throwing client() fails its dependency, and the run waits for the others', async () => {

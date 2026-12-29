@@ -41,6 +41,8 @@ interface Rt {
   freshAttemptAt?: number;
   freshInFlight?: Promise<void>;
   freshTimer?: ReturnType<typeof setTimeout>;
+  /** Strict probe calls not settled yet, timed-out ones included. */
+  strictOpen: number;
 }
 
 interface Snapshot {
@@ -90,6 +92,7 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     freshFailed: false,
     freshNeutral: false,
     freshFails: 0,
+    strictOpen: 0,
   }));
   const byName = new Map(rts.map((r) => [r.d.name, r]));
   let startedAt: number | undefined;
@@ -295,18 +298,33 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     let reason: ProbeReason | undefined;
     if (absent && (rt.d.whenAbsent ?? (localLike ? 'skipped' : 'fail')) === 'skipped') state = 'skipped';
     else if (absent) reason = 'not_ready';
+    // A timed-out call keeps its connection until it settles, so do not start another one on top.
+    else if (rt.strictOpen > 0) reason = 'timeout';
     else {
       const probe = rt.d.probe ?? defaultProbe(rt.d);
       const { schemaProbe, freshProbe } = rt.d;
+      const call = (fn: (c: never, s: AbortSignal) => Promise<ProbeOutcome | void>): Promise<ProbeOutcome> =>
+        runProbeFn(
+          rt,
+          async (c, s) => {
+            rt.strictOpen++;
+            try {
+              return await fn(c, s);
+            } finally {
+              rt.strictOpen--;
+            }
+          },
+          client,
+        );
       const pooled = async (): Promise<ProbeOutcome> => {
-        const ping: ProbeOutcome = probe ? await runProbeFn(rt, probe, client) : { ok: false };
+        const ping: ProbeOutcome = probe ? await call(probe) : { ok: false };
         if (!ping.ok || !schemaProbe) return ping;
-        const schema = await runProbeFn(rt, schemaProbe, client);
+        const schema = await call(schemaProbe);
         return schema.ok ? schema : { ok: false, reason: schemaReason(schema) };
       };
       const outcomes: ProbeOutcome[] = await Promise.all([
         pooled(),
-        freshProbe ? runProbeFn(rt, (_c, s) => freshProbe(s), client) : { ok: true },
+        freshProbe ? call((_c, s) => freshProbe(s)) : { ok: true },
       ]);
       const failed = outcomes.find((o) => !o.ok);
       if (failed) reason = failed.reason ?? 'error';
@@ -337,34 +355,41 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     const deps = await Promise.all(
       rts.map((rt) =>
         // A throwing client() or callback fails this dependency only, so the run still waits for the others.
-        strictProbe(rt).catch((): DependencyReport => ({
-          name: rt.d.name,
-          kind: rt.d.kind,
-          criticality: rt.d.criticality,
-          state: 'failing',
-          reason: 'error',
-          consecutiveFailures: failures(rt),
-          level: 'deep',
-        })),
+        strictProbe(rt).catch((err: unknown): DependencyReport => {
+          try {
+            opts.onProbeError?.(rt.d.name, err);
+          } catch {
+            /* onProbeError itself may be what threw */
+          }
+          const scope = scopeOf(rt.d);
+          return {
+            name: rt.d.name,
+            kind: rt.d.kind,
+            criticality: rt.d.criticality,
+            ...(scope ? { scope } : {}),
+            state: 'failing',
+            reason: 'error',
+            consecutiveFailures: failures(rt),
+            level: 'deep',
+          };
+        }),
       ),
     );
     const failing = deps.filter((d) => d.state === 'failing');
-    const verdict: ReadinessVerdict = opts.isDraining?.()
-      ? 'draining'
-      : failing.some((d) => d.criticality === 'critical')
-        ? 'not_ready'
-        : failing.length
-          ? 'degraded'
-          : 'ready';
+    const verdict: ReadinessVerdict = failing.some((d) => d.criticality === 'critical')
+      ? 'not_ready'
+      : failing.length
+        ? 'degraded'
+        : 'ready';
     return { verdict, deps, at, strict: true };
   }
 
-  /** /health/deep is mounted before auth: callers share one run, and its result is reused for deepCacheMs after it ended. */
+  /** Callers share one run, and its result is reused for deepCacheMs after it ended. */
   function strictOnce(): Promise<Snapshot> {
     if (strictInFlight) return strictInFlight;
     if (strictLast && now() - strictLast.doneAt < deepCacheMs) return strictLast.run;
     const run = strictSnapshot();
-    // A rejected run is reused too, or a throwing callback would lift the limit.
+    // A rejected run is reused too.
     const done = (): void => {
       strictLast = { run, doneAt: now() };
       strictInFlight = undefined;
@@ -511,7 +536,11 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     },
 
     async deepReport(level = 'public', options = {}) {
-      if (options.strict) return render(await strictOnce(), level);
+      if (options.strict) {
+        const snap = await strictOnce();
+        // The run may be older than the drain signal.
+        return render(opts.isDraining?.() ? { ...snap, verdict: 'draining' } : snap, level);
+      }
       if (!deepCache || now() - deepCache.at >= deepCacheMs) {
         deepInFlight ??= Promise.all(rts.map((rt) => Promise.all([probeOnce(rt, true, false), freshOnce(rt, false)])))
           .then(() => {

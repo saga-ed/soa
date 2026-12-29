@@ -1,5 +1,5 @@
 export { PostgresProvider } from './postgres-provider.js';
-export { QueryTimeoutError } from './query-timeout-client.js';
+export { QueryTimeoutError, queryTimeoutClient } from './query-timeout-client.js';
 export { PostgresProviderSchema } from './postgres-provider-config.js';
 export type { PostgresProviderConfig } from './postgres-provider-config.js';
 export {

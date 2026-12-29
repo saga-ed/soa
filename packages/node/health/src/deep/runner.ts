@@ -47,6 +47,7 @@ interface Snapshot {
   verdict: ReadinessVerdict;
   deps: DependencyReport[];
   at: number;
+  strict?: true;
 }
 
 const ambientEnv = (): Record<string, string | undefined> =>
@@ -58,6 +59,9 @@ export function parseBootMode(v: string | undefined): BootMode {
 }
 
 const scopeOf = (d: Decl): 'task' | 'shared' | undefined => (d.criticality === 'critical' ? d.scope : undefined);
+
+/** An unclassified schemaProbe failure is a schema problem; a classified one keeps its cause. */
+const schemaReason = (o: ProbeOutcome): ProbeReason => (o.reason === 'error' || !o.reason ? 'schema' : o.reason);
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -93,6 +97,8 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
   let lastVerdict: ReadinessVerdict | undefined;
   let deepCache: Snapshot | undefined;
   let deepInFlight: Promise<Snapshot> | undefined;
+  let strictLast: { snap: Snapshot; doneAt: number } | undefined;
+  let strictInFlight: Promise<Snapshot> | undefined;
 
   const threshold = (rt: Rt): number => rt.d.failureThreshold ?? 2;
   const hasFresh = (rt: Rt): boolean => rt.d.freshProbe !== undefined;
@@ -139,7 +145,7 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
         : { ok: false, reason: 'error' };
       if (outcome.ok && deep && rt.d.schemaProbe) {
         const s = await runProbeFn(rt, rt.d.schemaProbe, client);
-        rt.schemaFailed = s.ok ? undefined : s.reason === 'error' || !s.reason ? 'schema' : s.reason;
+        rt.schemaFailed = s.ok ? undefined : schemaReason(s);
       } else if (deep) {
         rt.schemaFailed = undefined;
       }
@@ -280,6 +286,81 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     return { verdict, deps, at: t };
   }
 
+  /** Reads no cached probe state and writes none: a gate must not see, or cause, a change in /health/ready. */
+  async function strictProbe(rt: Rt): Promise<DependencyReport> {
+    const t0 = now();
+    const client = rt.d.client();
+    const absent = client === null || client === undefined;
+    let state: DependencyState = 'ok';
+    let reason: ProbeReason | undefined;
+    if (absent && (rt.d.whenAbsent ?? (localLike ? 'skipped' : 'fail')) === 'skipped') state = 'skipped';
+    else if (absent) reason = 'not_ready';
+    else {
+      const probe = rt.d.probe ?? defaultProbe(rt.d);
+      const { schemaProbe, freshProbe } = rt.d;
+      const pooled = async (): Promise<ProbeOutcome> => {
+        const ping: ProbeOutcome = probe ? await runProbeFn(rt, probe, client) : { ok: false };
+        if (!ping.ok || !schemaProbe) return ping;
+        const schema = await runProbeFn(rt, schemaProbe, client);
+        return schema.ok ? schema : { ok: false, reason: schemaReason(schema) };
+      };
+      const outcomes: ProbeOutcome[] = await Promise.all([
+        pooled(),
+        freshProbe ? runProbeFn(rt, (_c, s) => freshProbe(s), client) : { ok: true },
+      ]);
+      const failed = outcomes.find((o) => !o.ok);
+      if (failed) reason = failed.reason ?? 'error';
+    }
+    if (reason) {
+      state = 'failing';
+      opts.onEvent?.({ type: 'probe_failure', name: rt.d.name, reason });
+    }
+    const t = now();
+    const scope = scopeOf(rt.d);
+    const lastSuccessAt = state === 'ok' ? t : rt.lastSuccessAt;
+    return {
+      name: rt.d.name,
+      kind: rt.d.kind,
+      criticality: rt.d.criticality,
+      ...(scope ? { scope } : {}),
+      state,
+      ...(reason ? { reason } : {}),
+      latencyMs: Math.max(0, Math.round(t - t0)),
+      ...(lastSuccessAt !== undefined ? { lastSuccessAgeMs: Math.max(0, t - lastSuccessAt) } : {}),
+      consecutiveFailures: failures(rt),
+      level: 'deep',
+    };
+  }
+
+  async function strictSnapshot(): Promise<Snapshot> {
+    const at = now();
+    const deps = await Promise.all(rts.map(strictProbe));
+    const failing = deps.filter((d) => d.state === 'failing');
+    const verdict: ReadinessVerdict = opts.isDraining?.()
+      ? 'draining'
+      : failing.some((d) => d.criticality === 'critical')
+        ? 'not_ready'
+        : failing.length
+          ? 'degraded'
+          : 'ready';
+    return { verdict, deps, at, strict: true };
+  }
+
+  /** Concurrent callers share one run, and a run starts at most once per minProbeGapMs after the last one ended. */
+  function strictOnce(): Promise<Snapshot> {
+    if (strictInFlight) return strictInFlight;
+    if (strictLast && now() - strictLast.doneAt < minProbeGapMs) return Promise.resolve(strictLast.snap);
+    strictInFlight = strictSnapshot()
+      .then((snap) => {
+        strictLast = { snap, doneAt: now() };
+        return snap;
+      })
+      .finally(() => {
+        strictInFlight = undefined;
+      });
+    return strictInFlight;
+  }
+
   function render(snap: Snapshot, level: DetailLevel): ReadinessReport {
     const count = (c: 'critical' | 'optional') => {
       const mine = snap.deps.filter((d) => d.criticality === c);
@@ -294,6 +375,7 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
       build: buildIdentity(undefined, opts.identity),
       generatedAt: new Date(snap.at).toISOString(),
       bootMode,
+      ...(snap.strict ? { strict: true as const } : {}),
       summary: { critical: count('critical'), optional: count('optional') },
     };
     if (level === 'internal') {
@@ -305,7 +387,7 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
         ]),
       );
     }
-    if (lastVerdict !== snap.verdict) {
+    if (!snap.strict && lastVerdict !== snap.verdict) {
       opts.onEvent?.({ type: 'verdict', verdict: snap.verdict, ...(lastVerdict ? { previous: lastVerdict } : {}) });
       lastVerdict = snap.verdict;
     }
@@ -415,7 +497,8 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
       return render(snapshot(false), level);
     },
 
-    async deepReport(level = 'public') {
+    async deepReport(level = 'public', options = {}) {
+      if (options.strict) return render(await strictOnce(), level);
       if (!deepCache || now() - deepCache.at >= deepCacheMs) {
         deepInFlight ??= Promise.all(rts.map((rt) => Promise.all([probeOnce(rt, true, false), freshOnce(rt, false)])))
           .then(() => {

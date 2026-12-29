@@ -70,7 +70,7 @@ After first success these degrade (200 + metric) rather than 503, so a broker bl
 
 1. Dev deploy; `curl /health/ready` and `/health/deep`; confirm `bootMode: block` and every critical dependency `ok`. Check the boot log line.
 2. Kill-test locally (`ss` stack or a sandbox, never shared dev): stop a dependency after first success, expect 200 `degraded` and the metric, not 503.
-3. Prod: deploy to the idle colour, smoke `/health/deep` on the idle colour, flip. Record the rollback image in the PR.
+3. Prod: deploy to the idle colour, smoke `/health/deep?strict=1` (>= 0.6.0) on the idle colour, flip. Require HTTP 200 and `strict: true` in the body: the default `/health/deep` can answer 200 from a cached probe, and older versions ignore the parameter. Record the rollback image in the PR.
 4. Confirm the DD pg-auth and 5xx-guard monitors (iac#939/#948) cover the service.
 
 Order: services with no prior gate first, iam/sis last (they keep the 0.1.x Redis-503 behaviour until they migrate).

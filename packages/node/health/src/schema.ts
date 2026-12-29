@@ -48,6 +48,7 @@ export const readinessReportJsonSchema = {
     },
     generatedAt: { type: 'string', format: 'date-time' },
     bootMode: { enum: ['block', 'warn', 'open'] },
+    strict: { const: true },
     summary: {
       type: 'object',
       required: ['critical', 'optional'],

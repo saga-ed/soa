@@ -60,6 +60,7 @@ CI guard: `assertManifestComplete(manifest, { discover })` in a service unit tes
 | `/health/live` | ECS container healthCheck, ad-hoc curl | Always 200, including while draining. Process-alive only. NOT a restart-storm guard: see section 5, ECS replaces tasks on the ELB check regardless of it. |
 | `/health/ready` | ALB target group | Cache only, zero dependency I/O per request. 200 for `ready` and `degraded`; 503 for `not_ready`, `starting`, `draining`. |
 | `/health/deep` | deploy smoke, idle-colour smoke, `ss`, twin, humans | Fresh active probes incl. `schemaProbe`, rate-limited and coalesced (section 4). Same report. Never a TG path. |
+| `/health/deep?strict=1` | deploy gate | Every declared probe runs now (`schemaProbe`, `freshProbe`); no cached probe state is read. Any critical failure or timeout, `pool_exhausted` included, is `not_ready` (503) regardless of scope or `failureThreshold`; optional failures are `degraded`. Carries `strict: true`. Never changes `/health/ready`. |
 | boot self-test | `boot()` before `listen()` | Same probe set, retried until `bootTimeoutMs`; rejects so the process exits before taking traffic. See override below. |
 
 ### Verdicts
@@ -96,6 +97,7 @@ Invariants, all enforced by the runner so adopters cannot violate them:
 3. `observe(name, 'success'|'failure')` lets real traffic (a Prisma extension, an axios interceptor) refresh state and suppress the next active probe, so busy services add near-zero probe load. Traffic-observed failures are metric-only and never move state or verdict; only an active probe can drive `failing` or clear it.
 4. Per-probe hard timeout (default 2000ms). Where the client supports it (fetch, node-redis, AWS SDK v3) an `AbortSignal` releases the socket; where it does not (Prisma `$queryRaw`) the call is raced and abandoned, and the one-in-flight rule is what bounds the leak to one pooled connection per dependency per task. Timeout < ALB `HealthCheckTimeoutSeconds` (4s in the iam template); since `/ready` is cache-only it answers in microseconds regardless.
 5. `/health/deep`: result cached `deepCacheMs` (default 5s), concurrent callers coalesced, and a global `minProbeGapMs` per dependency shared with the background loop, so an unauthenticated flood cannot exceed ~1 probe/second/dependency/task.
+   `?strict=1` has its own limit on top: concurrent callers share one run, and the next starts no sooner than `minProbeGapMs` after the last one ended. Worst case is two probe timeouts (4s by default), so give the gate's request a longer one.
 6. Probes use the app's pools, so a pool-acquire timeout is classified `pool_exhausted` and is neutral (section 3). Probes must not retry.
 7. Jitter the background interval (+-20%) so a fleet restarted together does not probe in lockstep.
 8. Probes must be cheap and side-effect free (reads only; no writes; no queue publishes; no token-minting calls that have cost or quota).

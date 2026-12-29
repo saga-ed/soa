@@ -146,6 +146,8 @@ export interface ReadinessReport {
   build: BuildIdentity;
   generatedAt: string;
   bootMode: BootMode;
+  /** Present only on a strict deep report. A gate must require it: versions without strict mode ignore the option. */
+  strict?: true;
   summary: { critical: { ok: number; failing: number }; optional: { ok: number; failing: number } };
   /** internal detail only */
   dependencies?: DependencyReport[];
@@ -154,6 +156,14 @@ export interface ReadinessReport {
 }
 
 export type DetailLevel = 'public' | 'internal';
+
+export interface DeepReportOptions {
+  /**
+   * Deploy gate: every declared probe runs now, and any critical failure or timeout is not_ready (503),
+   * whatever its scope or failureThreshold. Never changes what report() answers.
+   */
+  strict?: boolean;
+}
 
 export type ReadinessEvent =
   | { type: 'probe_failure'; name: string; reason: ProbeReason }
@@ -168,7 +178,7 @@ export interface DeepReadiness {
   /** Cache only; zero dependency I/O. */
   report(level?: DetailLevel): ReadinessReport;
   /** Fresh active probes incl. schemaProbe; rate-limited, coalesced, cached. */
-  deepReport(level?: DetailLevel): Promise<ReadinessReport>;
+  deepReport(level?: DetailLevel, options?: DeepReportOptions): Promise<ReadinessReport>;
   /** Traffic success suppresses active probes. Failures are metric-only. */
   observe(name: string, outcome: 'success' | 'failure', reason?: ProbeReason): void;
   readonly bootMode: BootMode;

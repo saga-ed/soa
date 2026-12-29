@@ -9,61 +9,95 @@ export class QueryTimeoutError extends Error {
   }
 }
 
+/** The longest delay setTimeout accepts; above it, the delay becomes 1 ms. */
+export const MAX_QUERY_TIMEOUT_MS = 2_147_483_647;
+
 type AnyFn = (...args: unknown[]) => unknown;
 /** pg.Client without its overloads, so that one override serves them all. */
 type LooseClient = {
   query(...args: unknown[]): unknown;
-  on(event: 'error', listener: () => void): unknown;
+  on(event: 'error' | 'drain', listener: () => void): unknown;
   connection: { stream: { destroy(err: Error): void } };
 };
+type Entry = { timed: boolean };
 
 /**
- * A `pg.Client` that closes its own connection when a query gets no complete answer in time.
- * pg's own `query_timeout` leaves the connection open and busy, and a caller that then releases it
- * without an error (Prisma transactions do) puts it back in the pool.
+ * A `pg.Client` that closes its own connection when a query gets no complete answer in time; 0 gives
+ * the plain client. pg's own `query_timeout` leaves the connection open and busy, and a caller that
+ * then releases it without an error (Prisma transactions do) puts it back in the pool.
  */
 export function queryTimeoutClient(timeoutMs: number): new () => ClientBase {
+  if (timeoutMs === 0) return Client;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_QUERY_TIMEOUT_MS) {
+    throw new RangeError(`Query timeout must be a whole number from 0 to ${MAX_QUERY_TIMEOUT_MS}, got ${timeoutMs}`);
+  }
+
   class QueryTimeoutClient extends (Client as unknown as new (...args: unknown[]) => LooseClient) {
-    private waiting = 0;
+    /** Unfinished queries, oldest first. A connection runs them one at a time, in this order. */
+    private entries: Entry[] = [];
     private timer: ReturnType<typeof setTimeout> | undefined;
 
     constructor(...args: unknown[]) {
       super(...args);
       // The caller gets the error from its query; without a listener the event would end the process.
       this.on('error', () => undefined);
+      // Streams and cursors do not report their end here, but 'drain' means nothing is left.
+      this.on('drain', () => {
+        this.entries = [];
+        this.restart();
+      });
     }
 
     override query(...args: unknown[]): unknown {
-      const first = args[0] as { submit?: unknown } | null | undefined;
+      const first = args[0] as { submit?: unknown; callback?: unknown } | null | undefined;
       // Streams and cursors are read at the caller's pace, so they are not timed.
-      if (typeof first?.submit === 'function') return super.query(...args);
+      const entry: Entry = { timed: typeof first?.submit !== 'function' };
+      const settled = () => this.settled(entry);
+      const wrap = (callback: AnyFn) => (...result: unknown[]) => {
+        settled();
+        callback(...result);
+      };
 
-      const at = args.findIndex((a) => typeof a === 'function');
-      if (at >= 0) {
-        const callback = args[at] as AnyFn;
-        args[at] = (...result: unknown[]) => {
-          this.settled();
-          callback(...result);
-        };
+      let hasCallback = true;
+      if (entry.timed) {
+        const at = typeof args[2] === 'function' ? 2 : 1;
+        if (typeof args[at] === 'function') args[at] = wrap(args[at] as AnyFn);
+        else if (typeof first?.callback === 'function') {
+          args[0] = Object.create(first, { callback: { value: wrap(first.callback as AnyFn), writable: true } });
+        } else hasCallback = false;
       }
-      const result = super.query(...args);
-      if (++this.waiting === 1) this.restart();
-      if (at < 0) (result as Promise<unknown>).then(this.settled, this.settled);
-      return result;
+
+      this.entries.push(entry);
+      if (this.entries[0] === entry) this.restart();
+      try {
+        const result = super.query(...args);
+        if (!hasCallback) void Promise.resolve(result).then(settled, settled);
+        return result;
+      } catch (err) {
+        settled();
+        throw err;
+      }
     }
 
-    private readonly settled = (): void => {
-      this.waiting--;
+    private settled(entry: Entry): void {
+      const at = this.entries.indexOf(entry);
+      if (at < 0) return;
+      this.entries.splice(0, at + 1);
       this.restart();
-    };
+    }
 
-    /** A connection runs its queries one at a time, so each gets the full time from its own start. */
+    /** Gives the oldest query the full time from now, unless it is a stream or cursor. */
     private restart(): void {
       clearTimeout(this.timer);
-      this.timer =
-        this.waiting > 0
-          ? setTimeout(() => this.connection.stream.destroy(new QueryTimeoutError(timeoutMs)), timeoutMs)
-          : undefined;
+      this.timer = undefined;
+      if (!this.entries[0]?.timed) return;
+      const timer = setTimeout(() => {
+        // After a blocked event loop the answer can be waiting in the socket; let it be read first.
+        setImmediate(() => {
+          if (this.timer === timer) this.connection.stream.destroy(new QueryTimeoutError(timeoutMs));
+        });
+      }, timeoutMs);
+      this.timer = timer;
     }
   }
   return QueryTimeoutClient as unknown as new () => ClientBase;

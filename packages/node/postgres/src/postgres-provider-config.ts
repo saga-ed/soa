@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_QUERY_TIMEOUT_MS } from './query-timeout-client.js';
 
 /**
  * TLS options for a static {@link PostgresProviderConfig}. JSON-friendly
@@ -55,12 +56,13 @@ export const PostgresProviderSchema = z.object({
   statementTimeoutMs: z.number().int().nonnegative().default(0),
   lockTimeoutMs: z.number().int().nonnegative().default(0),
 
-  // Client-side deadline per query, off by default. When it passes, the connection is closed and
-  // leaves the pool; the statement may still finish on the server, so the outcome of a write is
-  // unknown. For lost connections, which statementTimeoutMs cannot end. Set it above the pool's
-  // longest query and statementTimeoutMs, and only in the server's entry point: setup code shared
-  // with migrations, exports or backfills would cut those off too.
-  queryTimeoutMs: z.number().int().nonnegative().default(0),
+  // Client-side deadline per query for lost connections; 0 is off. When it passes, the connection is
+  // closed, but the statement may still finish, so the outcome of a write is unknown. Not timed:
+  // streams, cursors, and a query queued right behind one. When on, a connection error between
+  // queries is not raised; the next query on that client fails with "not queryable".
+  // Set it above the pool's longest query, and only in the server's entry point, not in setup code
+  // shared with migrations, exports or backfills.
+  queryTimeoutMs: z.number().int().nonnegative().max(MAX_QUERY_TIMEOUT_MS).default(0),
 
   // Reap connections left `idle in transaction` past this many ms (gh-186). Off by
   // default: on RDS the guard is a per-role server-side GUC, and a client SET pins

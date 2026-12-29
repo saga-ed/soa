@@ -127,7 +127,7 @@ export class PostgresProvider {
           // Detect half-open sockets (RDS failover, NAT/LB idle drops)
           // proactively instead of only on the next query.
           keepAlive: true,
-          ...(this.cfg.queryTimeoutMs > 0 ? { Client: queryTimeoutClient(this.cfg.queryTimeoutMs) } : {}),
+          ...(this.cfg.queryTimeoutMs !== 0 ? { Client: queryTimeoutClient(this.cfg.queryTimeoutMs) } : {}),
         });
 
         // Without this listener, an error on an *idle* pooled client

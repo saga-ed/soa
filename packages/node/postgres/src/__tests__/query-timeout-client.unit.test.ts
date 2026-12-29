@@ -1,9 +1,10 @@
 import 'reflect-metadata';
 import net from 'node:net';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { Client, Pool } from 'pg';
+import { Client, Pool, Query } from 'pg';
 import { PostgresProvider } from '../postgres-provider.js';
 import { PostgresProviderSchema } from '../postgres-provider-config.js';
+import { queryTimeoutClient } from '../query-timeout-client.js';
 
 const message = (type: string, body: Buffer) => {
   const head = Buffer.alloc(5);
@@ -14,7 +15,7 @@ const message = (type: string, body: Buffer) => {
 const ready = message('Z', Buffer.from('I'));
 const answer = Buffer.concat([message('C', Buffer.from('SELECT 0\0')), ready]);
 
-/** Accepts any login. Answers a simple query `wait <ms>` after that time and `hang` never. */
+/** Accepts any login. Answers `wait <ms>` after that time, `block <ms>` before blocking the process, `hang` never. */
 let server: net.Server;
 let port: number;
 let sockets: net.Socket[];
@@ -28,6 +29,13 @@ beforeEach(async () => {
       if (!started) {
         started = true;
         socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]));
+        return;
+      }
+      const block = /block (\d+)/.exec(data.toString());
+      if (block) {
+        socket.write(answer);
+        const end = Date.now() + Number(block[1]);
+        while (Date.now() < end);
         return;
       }
       const wait = /wait (\d+)/.exec(data.toString());
@@ -112,14 +120,74 @@ it('an idle connection, or one used between queries, is not closed', async () =>
   await provider.disconnect();
 });
 
-it('does not time streams and cursors', async () => {
+it('0 gives the plain client, and a value setTimeout cannot hold is refused', () => {
+  expect(queryTimeoutClient(0)).toBe(Client);
+  for (const bad of [NaN, -1, 0.5, Infinity, 2_147_483_648, undefined as unknown as number]) {
+    expect(() => queryTimeoutClient(bad)).toThrow(RangeError);
+  }
+  const config = { instanceName: 't', host: 'h', database: 'd', username: 'u', password: 'p' };
+  expect(PostgresProviderSchema.safeParse({ ...config, queryTimeoutMs: 2_147_483_647 }).success).toBe(true);
+  expect(PostgresProviderSchema.safeParse({ ...config, queryTimeoutMs: 2_147_483_648 }).success).toBe(false);
+});
+
+it('accepts the callback inside the query config, and times that query', async () => {
   const provider = await connect(80);
   const client = await provider.getPool().connect();
-  const errors: unknown[] = [];
-  const stream = { submit: () => undefined, handleError: (e: unknown) => void errors.push(e) };
-  client.query(stream as never);
+  const run = (text: string) =>
+    new Promise<Error | null>((resolve) => {
+      const config = { text, callback: (err: Error | null) => resolve(err) };
+      expect(client.query(config as never)).toBeUndefined();
+    });
+  expect(await run('wait 0')).toBeNull();
   await new Promise((r) => setTimeout(r, 200));
-  expect(errors).toEqual([]);
-  client.release(true);
+  await client.query('wait 0');
+  expect(await run('hang')).toMatchObject(timeout);
+  client.release();
+  await provider.disconnect();
+});
+
+it('a query that throws at once is not counted', async () => {
+  const provider = await connect(80);
+  const client = await provider.getPool().connect();
+  expect(() => client.query(null as never)).toThrow(TypeError);
+  await new Promise((r) => setTimeout(r, 200));
+  await client.query('wait 0');
+  client.release();
+  await provider.disconnect();
+});
+
+it('does not time streams and cursors, or let a query queued behind one close them', async () => {
+  const provider = await connect(100);
+  const client = await provider.getPool().connect();
+  const submitted = (text: string) =>
+    new Promise<void>((resolve, reject) => {
+      client.query(new Query(text)).on('end', () => resolve()).on('error', reject);
+    });
+  await Promise.all([submitted('wait 300'), client.query('wait 0')]);
+  await expect(client.query('hang')).rejects.toMatchObject(timeout);
+  client.release();
+  await provider.disconnect();
+});
+
+it('times queries again after a stream, and those already ahead of one', async () => {
+  const provider = await connect(100);
+  const pool = provider.getPool();
+  let client = await pool.connect();
+  await new Promise<void>((resolve) => client.query(new Query('wait 200')).on('end', () => resolve()));
+  await expect(client.query('hang')).rejects.toMatchObject(timeout);
+  client.release();
+
+  client = await pool.connect();
+  const hang = client.query('hang');
+  client.query(new Query('wait 0')).on('error', () => undefined);
+  await expect(hang).rejects.toMatchObject(timeout);
+  client.release();
+  await provider.disconnect();
+});
+
+it('keeps an answer that arrived while the process was blocked past the deadline', async () => {
+  const provider = await connect(50);
+  await provider.getPool().query('block 200');
+  expect(sockets).toHaveLength(1);
   await provider.disconnect();
 });

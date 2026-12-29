@@ -196,6 +196,8 @@ export interface PostgresPoolConfig {
   connectionTimeoutMs?: number;
   statementTimeoutMs?: number;
   lockTimeoutMs?: number;
+  // Client-side deadline per query; the provider defaults it to 0 (off). See PostgresProviderSchema.
+  queryTimeoutMs?: number;
   // gh-186 guard; the provider defaults it to 0 (off) when omitted.
   idleInTransactionSessionTimeoutMs?: number;
 }

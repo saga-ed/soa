@@ -55,6 +55,13 @@ export const PostgresProviderSchema = z.object({
   statementTimeoutMs: z.number().int().nonnegative().default(0),
   lockTimeoutMs: z.number().int().nonnegative().default(0),
 
+  // Client-side deadline per query, off by default. When it passes, the connection is closed and
+  // leaves the pool; the statement may still finish on the server, so the outcome of a write is
+  // unknown. For lost connections, which statementTimeoutMs cannot end. Set it above the pool's
+  // longest query and statementTimeoutMs, and only in the server's entry point: setup code shared
+  // with migrations, exports or backfills would cut those off too.
+  queryTimeoutMs: z.number().int().nonnegative().default(0),
+
   // Reap connections left `idle in transaction` past this many ms (gh-186). Off by
   // default: on RDS the guard is a per-role server-side GUC, and a client SET pins
   // RDS Proxy (hipponot/iac#850). Set >0 only for a DB without the server-side GUC.

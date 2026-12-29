@@ -29,7 +29,7 @@ const { PoolMock, poolInstance, state } = vi.hoisted(() => {
   return { PoolMock, poolInstance, state };
 });
 
-vi.mock('pg', () => ({ Pool: PoolMock }));
+vi.mock('pg', () => ({ Pool: PoolMock, Client: class {} }));
 
 // vi.mock + vi.hoisted are hoisted above these imports, so PostgresProvider
 // picks up the mocked `pg`.

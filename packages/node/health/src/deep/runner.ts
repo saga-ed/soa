@@ -97,7 +97,7 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
   let lastVerdict: ReadinessVerdict | undefined;
   let deepCache: Snapshot | undefined;
   let deepInFlight: Promise<Snapshot> | undefined;
-  let strictLast: { snap: Snapshot; doneAt: number } | undefined;
+  let strictLast: { run: Promise<Snapshot>; doneAt: number } | undefined;
   let strictInFlight: Promise<Snapshot> | undefined;
 
   const threshold = (rt: Rt): number => rt.d.failureThreshold ?? 2;
@@ -334,7 +334,20 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
 
   async function strictSnapshot(): Promise<Snapshot> {
     const at = now();
-    const deps = await Promise.all(rts.map(strictProbe));
+    const deps = await Promise.all(
+      rts.map((rt) =>
+        // A throwing client() or callback fails this dependency only, so the run still waits for the others.
+        strictProbe(rt).catch((): DependencyReport => ({
+          name: rt.d.name,
+          kind: rt.d.kind,
+          criticality: rt.d.criticality,
+          state: 'failing',
+          reason: 'error',
+          consecutiveFailures: failures(rt),
+          level: 'deep',
+        })),
+      ),
+    );
     const failing = deps.filter((d) => d.state === 'failing');
     const verdict: ReadinessVerdict = opts.isDraining?.()
       ? 'draining'
@@ -349,16 +362,16 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
   /** /health/deep is mounted before auth: callers share one run, and its result is reused for deepCacheMs after it ended. */
   function strictOnce(): Promise<Snapshot> {
     if (strictInFlight) return strictInFlight;
-    if (strictLast && now() - strictLast.doneAt < deepCacheMs) return Promise.resolve(strictLast.snap);
-    strictInFlight = strictSnapshot()
-      .then((snap) => {
-        strictLast = { snap, doneAt: now() };
-        return snap;
-      })
-      .finally(() => {
-        strictInFlight = undefined;
-      });
-    return strictInFlight;
+    if (strictLast && now() - strictLast.doneAt < deepCacheMs) return strictLast.run;
+    const run = strictSnapshot();
+    // A rejected run is reused too, or a throwing callback would lift the limit.
+    const done = (): void => {
+      strictLast = { run, doneAt: now() };
+      strictInFlight = undefined;
+    };
+    run.then(done, done);
+    strictInFlight = run;
+    return run;
   }
 
   function render(snap: Snapshot, level: DetailLevel): ReadinessReport {

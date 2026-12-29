@@ -193,6 +193,58 @@ describe('deepReport strict', () => {
     await dr.deepReport('public', { strict: true });
     expect(calls).toMatchObject({ probe: 2, schema: 2 });
   });
+
+  const boom = (): never => {
+    throw new Error('made-up detail');
+  };
+  it.each([
+    ['onEvent', { onEvent: boom }],
+    ['onProbeError', { onProbeError: boom }],
+    ['isDraining', { isDraining: boom }],
+  ] as const)('a throwing %s does not lift the limit', async (_name, opts) => {
+    const { dr, now, calls } = setup(opts);
+    now.probe = fails(coded('ECONNREFUSED'));
+    const ask = () => dr.deepReport('public', { strict: true }).then((r) => r.httpStatus, () => 503);
+    for (let i = 0; i < 20; i++) expect(await ask()).toBe(503);
+    expect(calls.probe).toBe(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    await ask();
+    expect(calls.probe).toBe(2);
+  });
+
+  it('a throwing client() fails its dependency, and the run waits for the others', async () => {
+    let slow = 0;
+    const dr = createDeepReadiness({
+      manifest: declareDependencies({
+        service: 'svc',
+        dependencies: [
+          dep({ name: 'bad', kind: 'custom', criticality: 'critical', scope: 'task', client: boom, probe: ok }),
+          dep({
+            name: 'slow',
+            kind: 'custom',
+            criticality: 'critical',
+            scope: 'task',
+            client: () => ({}),
+            probe: () => {
+              slow++;
+              return never();
+            },
+          }),
+        ],
+      }),
+      bootMode: 'warn',
+    });
+    const ask = () => dr.deepReport('internal', { strict: true });
+    const first = ask();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = ask();
+    await vi.advanceTimersByTimeAsync(1000);
+    const r = await first;
+    expect(await second).toEqual(r);
+    expect(r.httpStatus).toBe(503);
+    expect(r.dependencies!.map((d) => d.reason)).toEqual(['error', 'timeout']);
+    expect(slow).toBe(1);
+  });
 });
 
 describe('GET /health/deep?strict=1', () => {

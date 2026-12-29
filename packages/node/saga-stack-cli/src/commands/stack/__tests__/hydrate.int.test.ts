@@ -98,8 +98,11 @@ function installHydrateIO(): void {
   vi.spyOn(BaseCommand.prototype as unknown as { getHydrateIO: () => HydrateIO }, 'getHydrateIO').mockReturnValue(io);
 }
 
+const JUMP_ID = 'i-08043e16658b208cc';
+
 /** Canned AWS: SSM params, the master secret, the jump host, and a recorded tunnel. */
-function installEnvAws(opts: { readyRejects?: Error } = {}): void {
+function installEnvAws(opts: { readyRejects?: Error; jumpState?: string; startRejects?: Error; jumpTags?: string[] } = {}): void {
+  let jumpState = opts.jumpState ?? 'running';
   const fake = {
     async json(args: string[]): Promise<unknown> {
       awsCalls.push(args);
@@ -113,8 +116,16 @@ function installEnvAws(opts: { readyRejects?: Error } = {}): void {
         return null;
       }
       if (args[0] === 'secretsmanager') return JSON.stringify({ username: 'saga_admin', password: SECRET });
-      if (args[0] === 'ec2') return ['i-08043e16658b208cc'];
-      if (args[0] === 'ssm' && args[1] === 'describe-instance-information') return ['i-08043e16658b208cc'];
+      if (args[0] === 'ec2' && args[1] === 'start-instances') {
+        if (opts.startRejects !== undefined) throw opts.startRejects;
+        jumpState = 'running';
+        return JUMP_ID;
+      }
+      if (args[0] === 'ec2') {
+        const tags = opts.jumpTags ?? ['dev-db-jump-host'];
+        return tags.some((t) => args.includes(`Name=tag:Name,Values=${t}`)) ? [[JUMP_ID, jumpState]] : [];
+      }
+      if (args[0] === 'ssm' && args[1] === 'describe-instance-information') return [JUMP_ID];
       return null;
     },
     async lambdaInvoke(): Promise<unknown> {
@@ -574,6 +585,53 @@ describe('--source scrubbed — materialises the view, never leaves one', () => 
     execScript = [{ match: 'left(c.relname', result: { stdout: '' } }];
     await StackHydrate.run(['--slot', '2', '--db', 'openfga', '--execute', '--yes', ...WS], config);
     expect(allArgv()).toContain('pg_dump');
+  });
+});
+
+describe('the jump host', () => {
+  const starts = () => awsCalls.filter((c) => c[0] === 'ec2' && c[1] === 'start-instances');
+
+  it('uses the db jump host, and does not start one that is already online', async () => {
+    await StackHydrate.run(['--slot', '2', '--db', 'iam_db', '--execute', '--yes'], config);
+    expect(portForwards.map((p) => p.target)).toEqual([JUMP_ID]);
+    expect(starts()).toHaveLength(0);
+  });
+
+  it('starts a stopped one before it opens the tunnel', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      installEnvAws({ jumpState: 'stopped' });
+      const run = StackHydrate.run(['--slot', '2', '--db', 'iam_db', '--execute', '--yes'], config);
+      const settled = run.then(() => 'ok', (e: Error) => e.message);
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(portForwards).toHaveLength(1);
+      });
+      expect(await settled).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(starts()).toHaveLength(1);
+    expect(events.indexOf('aws:ec2 start-instances')).toBeLessThan(events.findIndex((e) => e.startsWith('tunnel-open:')));
+  });
+
+  it('fails with the start error, opens no tunnel and touches no database', async () => {
+    installEnvAws({ jumpState: 'stopped', startRejects: new Error('AccessDenied') });
+    await expect(StackHydrate.run(['--slot', '2', '--execute', '--yes'], config)).rejects.toThrow(/could not start jump host.*AccessDenied/);
+    expect(portForwards).toHaveLength(0);
+    expect(execs).toHaveLength(0);
+  });
+
+  it('does not fall back to a shared ECS host when the db jump host is missing', async () => {
+    installEnvAws({ jumpTags: ['dev-shared-ecs-instance', 'dev-shared-arm-ecs-instance'] });
+    await expect(StackHydrate.run(['--slot', '2', '--execute', '--yes'], config)).rejects.toThrow(/Name=dev-db-jump-host/);
+    expect(portForwards).toHaveLength(0);
+  });
+
+  it('--jump-host picks another host by its tag', async () => {
+    installEnvAws({ jumpTags: ['custom-jump'] });
+    await StackHydrate.run(['--slot', '2', '--db', 'iam_db', '--execute', '--yes', '--jump-host', 'custom-jump'], config);
+    expect(portForwards).toHaveLength(1);
   });
 });
 

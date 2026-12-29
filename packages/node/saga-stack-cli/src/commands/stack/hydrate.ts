@@ -6,8 +6,9 @@
  * ── WHAT IT ACTUALLY DOES ──────────────────────────────────────────────────
  *   1. resolve the mirror at RUN TIME (SSM `/mirror/current/postgres-rds/*` +
  *      the Secrets Manager master secret),
- *   2. open ONE SSM port-forward through the dev jump host — the child process
- *      IS the tunnel, and it is torn down in a `finally` on every path,
+ *   2. start the dev db jump host if it is stopped, then open ONE SSM
+ *      port-forward through it — the child process IS the tunnel, and it is
+ *      torn down in a `finally` on every path,
  *   3. per database: stream `pg_dump | pg_restore` into a STAGING database, do
  *      the surgery there (view swap, re-own, grant), VERIFY it there, and only
  *      then swap it in by rename.
@@ -92,12 +93,12 @@ import type {
   SourceMode,
 } from '../../core/mirror/index.js';
 import {
+  ensureJumpHost,
   parseFieldPairs,
   parseRealTableRows,
   pgRestoreFailed,
   postgresContainer,
   relativeAge,
-  resolveJumpHost,
   resolveCallerAccount,
 } from '../../runtime/index.js';
 import type { ClaimReadResult, HydrateIO } from '../../runtime/index.js';
@@ -189,7 +190,7 @@ export default class StackHydrate extends BaseCommand {
       description: 'AWS profile for the mirror account (defaults to the ambient credential chain; dev_admin is the usual one).',
     }),
     'jump-host': Flags.string({
-      description: 'override the EC2 Name tag of the SSM jump host (default: the dev environment\'s).',
+      description: 'override the EC2 Name tag of the SSM jump host (default: the dev db jump host). Started if it is stopped.',
     }),
     'keep-previous': Flags.boolean({
       default: false,
@@ -409,25 +410,21 @@ export default class StackHydrate extends BaseCommand {
     const secretArn = await this.fetchParam(MIRROR_SSM.masterSecretArn, awsOpts);
     const { username, password } = await this.fetchMasterSecret(secretArn, awsOpts);
 
-    // The x86 and arm shared-ECS fleets BOTH sit in the mirror SG's 5432 ingress,
-    // and either may be the one that happens to be SSM-Online: measured 2026-08-06,
-    // no `dev-shared-ecs-instance` was Online while two `dev-shared-arm-ecs-instance`
-    // were. Resolving only the registry's tag would have failed for no good reason,
-    // so fall back to the arm fleet before giving up. An explicit --jump-host still
-    // wins outright and is never second-guessed.
-    const explicitJump = flags['jump-host'];
-    const tagsToTry = explicitJump !== undefined ? [explicitJump] : [env.jumpHostNameTag, `${env.jumpHostNameTag.replace(/-ecs-instance$/, '')}-arm-ecs-instance`];
+    // Never fall back to the shared ECS hosts: they are not meant to reach the mirror.
+    const jumpTag = flags['jump-host'] ?? env.dbJumpHostNameTag;
+    if (jumpTag === undefined) this.error(`internal: no db jump host in the '${MIRROR_ENV}' environment`);
     let jump: string | undefined;
-    let nameTag = tagsToTry[0]!;
-    for (const tag of tagsToTry) {
-      jump = await resolveJumpHost(aws, tag, awsOpts);
-      if (jump !== undefined) {
-        nameTag = tag;
-        break;
-      }
+    try {
+      jump = await ensureJumpHost(aws, jumpTag, awsOpts, {
+        log: (m) => {
+          if (human) this.log(`  ${dim(m)}`);
+        },
+      });
+    } catch (err) {
+      this.error(err instanceof Error ? err.message : String(err));
     }
     if (jump === undefined) {
-      this.error(`no running+Online SSM jump host tagged Name=${tagsToTry.join(' or Name=')} — check tier/region/profile.`);
+      this.error(`no SSM jump host tagged Name=${jumpTag} — check tier/region/profile.`);
     }
 
     if (human) {

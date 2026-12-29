@@ -46,8 +46,11 @@ Nothing is memoized across runs, written to the state dir, or added to the env r
 the same stance `ss env connect` takes for the prod RDS endpoint. A value that can drift
 must not be able to drift out of a CLI release.
 
-Reachability is an **SSM port-forward through the dev jump host** (`Name=dev-shared-ecs-instance`),
-whose security group is in the mirror's 5432 ingress. No VPN. The tunnel's local end
+Reachability is an **SSM port-forward through the dev db jump host** (`Name=dev-db-jump-host`,
+iac `ssm_jump_host` stack), the same host `ss env connect` uses. No VPN. It stops itself when idle,
+so hydrate starts it if needed and waits up to ~3 min for it. There is no fallback to the shared
+ECS hosts; `--jump-host <NameTag>` picks another host. The host also powers off every night at
+02:00 UTC even with a tunnel open, so do not start a long hydrate shortly before that. The tunnel's local end
 defaults to **15532** — deliberately not `ss env connect`'s 15432, so an open connect
 session and a hydrate cannot collide.
 

@@ -4765,7 +4765,7 @@
           "type": "option"
         },
         "jump-host": {
-          "description": "override the EC2 Name tag of the SSM jump host (default: the dev environment's).",
+          "description": "override the EC2 Name tag of the SSM jump host (default: the dev db jump host). Started if it is stopped.",
           "hasDynamicHelp": false,
           "multiple": false,
           "name": "jump-host",

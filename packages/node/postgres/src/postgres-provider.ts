@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { injectable } from 'inversify';
 import { Pool, type PoolClient } from 'pg';
 import type { PostgresProviderConfig } from './postgres-provider-config.js';
+import { queryTimeoutClient } from './query-timeout-client.js';
 import type {
   PostgresPoolConfig,
   PostgresSslConfig,
@@ -56,6 +57,7 @@ const POOL_DEFAULTS = {
   connectionTimeoutMs: 10_000,
   statementTimeoutMs: 0,
   lockTimeoutMs: 0,
+  queryTimeoutMs: 0,
   // Off; the gh-186 guard is server-side on RDS (see PostgresProviderSchema).
   idleInTransactionSessionTimeoutMs: 0,
 } as const;
@@ -74,6 +76,7 @@ interface NormalizedConfig {
   connectionTimeoutMs: number;
   statementTimeoutMs: number;
   lockTimeoutMs: number;
+  queryTimeoutMs: number;
   idleInTransactionSessionTimeoutMs: number;
 }
 
@@ -124,6 +127,7 @@ export class PostgresProvider {
           // Detect half-open sockets (RDS failover, NAT/LB idle drops)
           // proactively instead of only on the next query.
           keepAlive: true,
+          ...(this.cfg.queryTimeoutMs !== 0 ? { Client: queryTimeoutClient(this.cfg.queryTimeoutMs) } : {}),
         });
 
         // Without this listener, an error on an *idle* pooled client
@@ -238,6 +242,7 @@ export class PostgresProvider {
         statementTimeoutMs:
           config.statementTimeoutMs ?? POOL_DEFAULTS.statementTimeoutMs,
         lockTimeoutMs: config.lockTimeoutMs ?? POOL_DEFAULTS.lockTimeoutMs,
+        queryTimeoutMs: config.queryTimeoutMs ?? POOL_DEFAULTS.queryTimeoutMs,
         idleInTransactionSessionTimeoutMs:
           config.idleInTransactionSessionTimeoutMs ??
           POOL_DEFAULTS.idleInTransactionSessionTimeoutMs,
@@ -257,6 +262,7 @@ export class PostgresProvider {
       connectionTimeoutMs: config.connectionTimeoutMs,
       statementTimeoutMs: config.statementTimeoutMs,
       lockTimeoutMs: config.lockTimeoutMs,
+      queryTimeoutMs: config.queryTimeoutMs ?? POOL_DEFAULTS.queryTimeoutMs,
       idleInTransactionSessionTimeoutMs: config.idleInTransactionSessionTimeoutMs,
     };
   }

@@ -54,6 +54,13 @@ await dr.boot(); // READINESS_BOOT=block|warn|open
 dr.start();
 ```
 
+### 0.6.0 (soa#598) — strict deep check for deploy gates
+
+- `GET /health/deep?strict=1` (or `deepReport(level, { strict: true })`) runs every declared probe, `schemaProbe` and `freshProbe` included (not on top of an unsettled earlier strict call), and answers 503 when any critical dependency fails or times out, whatever its `scope` or `failureThreshold`. An optional failure is still `degraded` (200).
+- Concurrent callers share one run, and its result is reused for `deepCacheMs` (5s). Compare `generatedAt` with your own start time if you need a newer run.
+- The report carries `strict: true`. A gate must check it: older versions ignore the parameter and answer the default report.
+- Opt-in. `/health/ready` and `/health/deep` without the parameter are unchanged. Semantics: [docs/deep-readiness.md](docs/deep-readiness.md) section 3.
+
 ### 0.5.0 (soa#578) — broker outage helper
 
 - `rabbitDependency({ connection, isConsuming?, budgetMs?, now?, name?, boot? })` returns two declarations for `createDeepReadiness`, structurally typed against soa-rabbitmq's `ConnectionManager` (`isConnected`, `disconnectedSince`, `reconnectGaveUp`, optional `reconnectBudgetMs`):

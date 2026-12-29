@@ -52,6 +52,7 @@ export type {
   DependencyReport,
   DependencyScope,
   DependencyState,
+  DeepReportOptions,
   DetailLevel,
   ProbeOutcome,
   ProbeReason,

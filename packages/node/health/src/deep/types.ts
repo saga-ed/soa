@@ -111,7 +111,7 @@ export interface ProbeScheduleOptions {
   bootRetryDelayMs?: number;
   /** Minimum gap between any two active probes of one dependency, deep calls included (default 1000). */
   minProbeGapMs?: number;
-  /** Deep report cache TTL (default 5000). */
+  /** Deep report cache TTL, strict and default reports each their own (default 5000). */
   deepCacheMs?: number;
   /** No probe attempt or traffic success within this window = stale cache = blocked loop => 503 (default 60000). */
   staleAfterMs?: number;

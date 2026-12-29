@@ -170,7 +170,7 @@ describe('deepReport strict', () => {
 
   it('never changes report(), the default deep report or verdict events', async () => {
     const events: ReadinessEvent[] = [];
-    const { dr, now } = setup({ scope: 'task', minProbeGapMs: 0, onEvent: (e) => events.push(e) });
+    const { dr, now } = setup({ scope: 'task', minProbeGapMs: 0, deepCacheMs: 0, onEvent: (e) => events.push(e) });
     await dr.boot();
     now.probe = fails(coded('ECONNREFUSED'));
     for (let i = 0; i < 5; i++) await dr.deepReport('public', { strict: true });
@@ -181,12 +181,15 @@ describe('deepReport strict', () => {
     expect('strict' in (await dr.deepReport())).toBe(false);
   });
 
-  it('a flood shares one run and starts at most one per minProbeGapMs', async () => {
+  it('a flood shares one run and starts at most one per deepCacheMs', async () => {
     const { dr, calls } = setup();
     await Promise.all(Array.from({ length: 20 }, () => dr.deepReport('public', { strict: true })));
     await dr.deepReport('public', { strict: true });
     expect(calls).toMatchObject({ probe: 1, schema: 1 });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(4999);
+    await dr.deepReport('public', { strict: true });
+    expect(calls).toMatchObject({ probe: 1, schema: 1 });
+    await vi.advanceTimersByTimeAsync(1);
     await dr.deepReport('public', { strict: true });
     expect(calls).toMatchObject({ probe: 2, schema: 2 });
   });

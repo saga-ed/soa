@@ -346,10 +346,10 @@ export function createDeepReadiness(opts: CreateDeepReadinessOptions): DeepReadi
     return { verdict, deps, at, strict: true };
   }
 
-  /** Concurrent callers share one run, and a run starts at most once per minProbeGapMs after the last one ended. */
+  /** /health/deep is mounted before auth: callers share one run, and its result is reused for deepCacheMs after it ended. */
   function strictOnce(): Promise<Snapshot> {
     if (strictInFlight) return strictInFlight;
-    if (strictLast && now() - strictLast.doneAt < minProbeGapMs) return Promise.resolve(strictLast.snap);
+    if (strictLast && now() - strictLast.doneAt < deepCacheMs) return Promise.resolve(strictLast.snap);
     strictInFlight = strictSnapshot()
       .then((snap) => {
         strictLast = { snap, doneAt: now() };

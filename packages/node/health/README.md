@@ -56,7 +56,8 @@ dr.start();
 
 ### 0.6.0 (soa#598) — strict deep check for deploy gates
 
-- `GET /health/deep?strict=1` (or `deepReport(level, { strict: true })`) runs every declared probe now, `schemaProbe` and `freshProbe` included, and answers 503 when any critical dependency fails or times out, whatever its `scope` or `failureThreshold`. An optional failure is still `degraded` (200).
+- `GET /health/deep?strict=1` (or `deepReport(level, { strict: true })`) runs every declared probe, `schemaProbe` and `freshProbe` included, and answers 503 when any critical dependency fails or times out, whatever its `scope` or `failureThreshold`. An optional failure is still `degraded` (200).
+- Callers share one run, and its result is reused for `deepCacheMs` (5s), so outside callers cannot start probes at will.
 - The report carries `strict: true`. A gate must check it: older versions ignore the parameter and answer the default report.
 - Opt-in. `/health/ready` and `/health/deep` without the parameter are unchanged. Semantics: [docs/deep-readiness.md](docs/deep-readiness.md) section 3.
 

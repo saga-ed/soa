@@ -98,7 +98,7 @@ function installHydrateIO(): void {
   vi.spyOn(BaseCommand.prototype as unknown as { getHydrateIO: () => HydrateIO }, 'getHydrateIO').mockReturnValue(io);
 }
 
-const JUMP_ID = 'i-08043e16658b208cc';
+const JUMP_ID = 'i-0123456789abcdef0';
 
 /** Canned AWS: SSM params, the master secret, the jump host, and a recorded tunnel. */
 function installEnvAws(opts: { readyRejects?: Error; jumpState?: string; startRejects?: Error; jumpTags?: string[] } = {}): void {
@@ -372,7 +372,7 @@ describe('--execute — the happy path', () => {
       host: 'saga-postgres-mirror-current.abc.us-west-2.rds.amazonaws.com',
       remotePort: 5432,
       localPort: 15532,
-      target: 'i-08043e16658b208cc',
+      target: JUMP_ID,
     });
   });
 

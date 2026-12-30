@@ -46,11 +46,11 @@ Nothing is memoized across runs, written to the state dir, or added to the env r
 the same stance `ss env connect` takes for the prod RDS endpoint. A value that can drift
 must not be able to drift out of a CLI release.
 
-Reachability is an **SSM port-forward through the dev db jump host** (`Name=dev-db-jump-host`,
-iac `ssm_jump_host` stack), the same host `ss env connect` uses. No VPN. It stops itself when idle,
-so hydrate starts it if needed and waits up to ~3 min for it. There is no fallback to the shared
-ECS hosts; `--jump-host <NameTag>` picks another host. The host also powers off every night at
-02:00 UTC even with a tunnel open, so do not start a long hydrate shortly before that. The tunnel's local end
+Reachability is an **SSM port-forward through the dev db jump host**, the same host
+`ss env connect` uses. No VPN. It stops itself when idle, so hydrate starts it if needed and waits up
+to ~3 min for it. `--jump-host <NameTag>` picks another host; there is no automatic fallback. The host
+also stops once a night even with a tunnel open: a hydrate running then fails with connection errors,
+and running it again starts the host. The tunnel's local end
 defaults to **15532** — deliberately not `ss env connect`'s 15432, so an open connect
 session and a hydrate cannot collide.
 
@@ -246,6 +246,7 @@ That failure surfaces days later as a 500. So hydrate then:
 | --- | --- | --- |
 | `--slot 0` (including a bare `--slot`) is refused | none | `ss stack cold-start` resets slot 0 |
 | non-local target (repointed `$SAGA_MESH_POSTGRES_CONTAINER`, non-loopback host, wrong port) | none | unset the override |
+| jump host missing, not startable, or not online in time | none | a profile that may start it, or `--jump-host <NameTag>` |
 | slot's postgres container not running | none | `ss stack up --slot N` |
 | wrong AWS account | none | a profile resolving to the dev account (`396913734878`) — `dev_admin` is an example name, not an issued profile |
 | a scrubbed database enumerates zero `_real` tables (the daily scrub has not landed yet) | none | wait ~30 min and re-run — see [The scrub gap](#the-scrub-gap) |

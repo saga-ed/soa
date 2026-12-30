@@ -410,7 +410,7 @@ export default class StackHydrate extends BaseCommand {
     const secretArn = await this.fetchParam(MIRROR_SSM.masterSecretArn, awsOpts);
     const { username, password } = await this.fetchMasterSecret(secretArn, awsOpts);
 
-    // Never fall back to the shared ECS hosts: they are not meant to reach the mirror.
+    // No fallback to another host: a missing or unstartable jump host is an error.
     const jumpTag = flags['jump-host'] ?? env.dbJumpHostNameTag;
     if (jumpTag === undefined) this.error(`internal: no db jump host in the '${MIRROR_ENV}' environment`);
     let jump: string | undefined;
